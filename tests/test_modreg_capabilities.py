@@ -14,7 +14,7 @@ from modreg import model, profile as profiles
 from modreg.capabilities import state_point
 from modreg.offer import capabilities as derive_anew
 
-SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
+from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 BASE = "https://smartproductionlab.aau.dk"
 
 

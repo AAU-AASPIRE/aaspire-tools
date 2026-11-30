@@ -28,7 +28,10 @@ from modsync.compare import Candidate
 from modsync.sync import PiDeployer, Refused, candidates, inspect, push
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "aseptic-line" / "cell" / "sim"))
+from conftest import SIM  # noqa: E402
+if not SIM.is_dir():
+    pytest.skip("needs a line's module simulator (AASPIRE_LINE, or aseptic-line beside this repository)", allow_module_level=True)
+sys.path.insert(0, str(SIM))
 from module_sim import separate  # noqa: E402
 from module_ua import ModuleUa  # noqa: E402
 from test_modsync import Recorder, composed  # noqa: E402

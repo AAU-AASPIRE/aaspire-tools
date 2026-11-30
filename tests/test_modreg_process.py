@@ -24,13 +24,15 @@ BOUND = {
 
 @pytest.fixture(scope="module")
 def line():
-    sys.path.insert(0, str(ROOT / "aseptic-line" / "cell" / "examples"))
+    from conftest import EXAMPLES, need_line
+    need_line()
+    sys.path.insert(0, str(EXAMPLES))
     try:
         import example_line
         resources, products = example_line.build()
         return resources, products, example_line.line(resources)
     finally:
-        sys.path.remove(str(ROOT / "aseptic-line" / "cell" / "examples"))
+        sys.path.remove(str(EXAMPLES))
 
 
 def ref(*keys):

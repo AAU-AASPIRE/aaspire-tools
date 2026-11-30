@@ -8,7 +8,7 @@ from modgen import load
 
 from modplan.vocabulary import LAB, PPRL, Vocabulary, local
 
-SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
+from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 # Primitives that serve no capability: RetractPiston draws the piston in after an abort; AwaitJob
 # waits for a robot's job to end.
 SERVING_NONE = {"RetractPiston", "AwaitJob"}

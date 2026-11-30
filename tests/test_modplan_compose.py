@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_modsync import FakeForte, filling                                          # noqa: E402
 from test_modsync_desired import aas                                                 # noqa: E402
 
-SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
+from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 
 
 @pytest.fixture(scope="module")

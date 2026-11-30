@@ -18,7 +18,6 @@ from modpy.run import Runtime, unsupported
 from modpy.st import evaluate
 
 ROBOTS = SPECS / "python"
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "sim"))
 
 
 class Robot:
@@ -179,6 +178,9 @@ def serving(*names, speed: float = 20.0):
 
 def test_two_robot_modules_on_one_server_run_as_generated_modules():
     pytest.importorskip("asyncua")
+    from conftest import SIM, need_line
+    need_line()                                   # the line's OPC UA client of a module
+    sys.path.insert(0, str(SIM))
     from module_ua import ModuleUa
     with serving("loading", "unloading") as port:
         for module in ("Loading", "Unloading"):
