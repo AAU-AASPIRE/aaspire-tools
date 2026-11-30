@@ -171,7 +171,25 @@ class FormulaOperand:
                 "uses": {alias: None if use is None else use.to_canonical() for alias, use in self.uses}}
 
 
-Operand = Union[Literal, SubjectRef, VariableRef, Parameter, Element, State, FormulaOperand]
+@dataclass(frozen=True)
+class MetricValue:
+    """What a Use of a goal's Metric stands for besides a subject's state: the plan's ``total-time`` or ``total-cost`` (8.3)."""
+    metric: str                                             # total-time or total-cost
+
+    def to_canonical(self) -> dict:
+        return {"metric": self.metric}
+
+
+@dataclass(frozen=True)
+class Violations:
+    """The penalty of a Preference of the goal (its Weight times the units that violate it), by the preference's idShort."""
+    preference: str
+
+    def to_canonical(self) -> dict:
+        return {"violations": self.preference}
+
+
+Operand = Union[Literal, SubjectRef, VariableRef, Parameter, Element, State, FormulaOperand, MetricValue, Violations]
 Reference = Union[SubjectRef, VariableRef]
 
 
@@ -199,6 +217,7 @@ class Effect:
     op: Optional[str]
     operand: Optional[Operand] = None
     rate: Optional[Operand] = None
+    rate_path: Optional[str] = None                         # the path of the Rate element, where there is one
 
     def to_canonical(self) -> dict:
         atom = _atom(self)
@@ -357,6 +376,7 @@ class Capability:
     end: tuple[Term, ...] = ()
     duration: Optional[Operand] = None
     features: tuple[str, ...] = ()
+    cost: Optional[Operand] = None                          # draft 2 (5.8)
     realized_by: tuple[ModelReference, ...] = ()
     generalized_by: tuple[ModelReference, ...] = ()
     translation: Optional[Translation] = None
@@ -369,20 +389,120 @@ class Capability:
                for phase in ("pre", "invariant", "post", "start", "during", "end")},
             "duration": None if self.duration is None else self.duration.to_canonical(),
             "features": list(self.features),
+            **({} if self.cost is None else {"cost": self.cost.to_canonical()}),
         }
 
 
 @dataclass(frozen=True)
+class Constraint:
+    """A trajectory constraint of a goal (8.1): ``kind`` is always, sometime, atMostOnce, sometimeBefore, sometimeAfter or
+    within; ``path`` is its idShort path, ``time`` a Within's seconds (None where it is not a number)."""
+    id: str
+    kind: str
+    path: str
+    condition: tuple[Term, ...] = ()
+    trigger: tuple[Term, ...] = ()
+    witness: tuple[Term, ...] = ()
+    time: Optional[float] = None
+    time_path: Optional[str] = None                         # the path of the Time element, None where there is none
+
+    def to_canonical(self) -> dict:
+        found: dict = {"id": self.id, "kind": self.kind}
+        if self.kind in ("sometimeBefore", "sometimeAfter"):
+            found["trigger"] = [t.to_canonical() for t in self.trigger]
+            found["witness"] = [t.to_canonical() for t in self.witness]
+        else:
+            found["condition"] = [t.to_canonical() for t in self.condition]
+        if self.kind == "within" and self.time is not None:
+            found["time"] = self.time
+        return found
+
+
+@dataclass(frozen=True)
+class Preference:
+    """A soft goal (8.2): satisfied where its condition holds at the end; ``weight`` is None where the model has none."""
+    id: str
+    path: str
+    condition: tuple[Term, ...]
+    weight: Optional[float] = None
+
+    def to_canonical(self) -> dict:
+        found: dict = {"id": self.id}
+        if self.weight is not None:
+            found["weight"] = self.weight
+        found["condition"] = [t.to_canonical() for t in self.condition]
+        return found
+
+
+@dataclass(frozen=True)
+class Metric:
+    """What a plan is judged by (8.3): a direction and a formula whose Uses are metric values, penalties and states. A Use
+    that is none of these has the operand None (the validator's ``metric.unknown``)."""
+    direction: Optional[str]
+    operand: Optional[FormulaOperand]
+    path: str = ""
+
+    def to_canonical(self) -> dict:
+        return {"direction": self.direction, "operand": None if self.operand is None else self.operand.to_canonical()}
+
+
+@dataclass(frozen=True)
 class Goal:
-    """What a batch (or any AAS that states a task) wants to hold at the end, for each of its subjects."""
+    """What a batch (or any AAS that states a task) wants to hold at the end, for each of its subjects; since draft 2 also
+    constraints on the whole plan, soft goals and a metric (section 8). ``features`` are those of draft 2's parts and their
+    terms, not of the condition (a reading of draft 1 is unchanged)."""
     aas: str
     path: str
     subjects: tuple[Subject, ...]
     condition: tuple[Term, ...]
+    constraints: tuple[Constraint, ...] = ()
+    preferences: tuple[Preference, ...] = ()
+    metric: Optional[Metric] = None
+    features: tuple[str, ...] = ()
 
     def to_canonical(self) -> dict:
-        return {"aas": self.aas, "subjects": [s.to_canonical() for s in self.subjects],
-                "condition": [t.to_canonical() for t in self.condition]}
+        found: dict = {"aas": self.aas, "subjects": [s.to_canonical() for s in self.subjects],
+                       "condition": [t.to_canonical() for t in self.condition]}
+        if self.constraints:
+            found["constraints"] = [c.to_canonical() for c in self.constraints]
+        if self.preferences:
+            found["preferences"] = [p.to_canonical() for p in self.preferences]
+        if self.metric is not None:
+            found["metric"] = self.metric.to_canonical()
+        if self.features:
+            found["features"] = list(self.features)
+        return found
+
+
+@dataclass(frozen=True)
+class Dynamics:
+    """A Process or an Event of a Knowledge (7.1): what the world does without an action. ``path`` is its idShort path from the
+    Variables submodel; the paths of its terms are the terms' own."""
+    aas: str
+    path: str
+    kind: str                                               # process or event
+    subjects: tuple[Subject, ...]
+    condition: tuple[Term, ...]
+    effects: tuple[Term, ...]
+    features: tuple[str, ...] = ()
+
+    def to_canonical(self) -> dict:
+        return {"aas": self.aas, "kind": self.kind, "subjects": [s.to_canonical() for s in self.subjects],
+                "condition": [t.to_canonical() for t in self.condition], "effects": [t.to_canonical() for t in self.effects],
+                "features": list(self.features)}
+
+
+@dataclass(frozen=True)
+class Derivation:
+    """The terms a derived boolean variable is true exactly when they hold (7.2); ``path`` is the idShort path of its SMC."""
+    path: str
+    subjects: tuple[Subject, ...]
+    holds: tuple[Term, ...]
+    features: tuple[str, ...] = ()
+
+    def to_canonical(self) -> dict:
+        return {"subjects": [s.to_canonical() for s in self.subjects], "holds": [t.to_canonical() for t in self.holds],
+                "features": list(self.features)}
 
 
 @dataclass(frozen=True)
@@ -398,11 +518,15 @@ class Knowledge:
     initial: Optional[Literal]
     kind: str                                               # observed, asserted or derived
     mappings: int = 0
+    derivation: Optional[Derivation] = None                 # draft 2 (7.2)
 
     def to_canonical(self) -> dict:
-        return {"aas": self.aas, "subject": self.subject, "property": _compact(self.property),
-                "valueType": self.value_type, "cardinality": self.cardinality,
-                "initial": None if self.initial is None else self.initial.to_canonical(), "kind": self.kind}
+        found = {"aas": self.aas, "subject": self.subject, "property": _compact(self.property),
+                 "valueType": self.value_type, "cardinality": self.cardinality,
+                 "initial": None if self.initial is None else self.initial.to_canonical(), "kind": self.kind}
+        if self.derivation is not None:
+            found["derivation"] = self.derivation.to_canonical()
+        return found
 
 
 @dataclass(frozen=True)
@@ -412,6 +536,7 @@ class Reading:
     goals: tuple[Goal, ...]
     knowledge: tuple[Knowledge, ...]
     findings: tuple[Finding, ...]
+    dynamics: tuple[Dynamics, ...] = ()
 
     def capability(self, path: str, aas: Optional[str] = None) -> Capability:
         """The capability at ``path`` (of ``aas``, where several AASs have one there); KeyError if there is none."""
@@ -432,10 +557,15 @@ class Reading:
         paths = [c.path for c in self.capabilities]
         unique = len(set(paths)) == len(paths)
         goals = [g.to_canonical() for g in self.goals]
-        return {
+        dynamic_paths = [d.path for d in self.dynamics]
+        dynamic_unique = len(set(dynamic_paths)) == len(dynamic_paths)
+        found = {
             "capabilities": {(c.path if unique else f"{c.aas}#{c.path}"): c.to_canonical() for c in self.capabilities},
             "goal": goals[0] if len(goals) == 1 else (goals or None),
             "knowledge": [k.to_canonical() for k in sorted(
                 self.knowledge, key=lambda k: (k.aas, k.subject or "", _compact(k.property) or ""))],
             "findings": [f.to_canonical() for f in sorted(self.findings, key=lambda f: (f.path, f.code))],
         }
+        if self.dynamics:
+            found["dynamics"] = {(d.path if dynamic_unique else f"{d.aas}#{d.path}"): d.to_canonical() for d in self.dynamics}
+        return found

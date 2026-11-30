@@ -4,12 +4,17 @@ cases of its rules that the fixtures do not reach. Needs aas-model beside this r
 and rdflib. `translation.coverage` (fixture d27) is the line planner's compiler's, not modreg's."""
 from __future__ import annotations
 
+import copy
+import json
+import re
+
 import pytest
 
 from test_modplan_execution import EXAMPLES, FIXTURES, INVALID, VALID, _json, _vocabulary          # noqa: E402
 
+from modplan.execution.model import SEVERITIES                                                     # noqa: E402
 from modplan.execution import (                                                                    # noqa: E402
-    Capability, Condition, Effect, FixedSubject, Literal, OneOf, Outcome, Reading, RuntimeSubject, SubjectRef, Vocabulary,
+    Capability, Condition, Effect, FixedSubject, Literal, OneOf, Outcome, Reading, RuntimeSubject, SubjectRef, Vocabulary, read,
 )
 from modreg import execution                                                                       # noqa: E402
 from modreg.__main__ import report_execution                                                       # noqa: E402
@@ -43,10 +48,21 @@ def test_an_invalid_fixture_has_exactly_its_finding(name):
     assert _findings(name) == _json(FIXTURES / name / "expected.json")["findings"]
 
 
+def _codes_of_section_11() -> set[str]:
+    """The codes of the table of section 11 of the specification."""
+    text = (FIXTURES.parents[2] / "docs" / "execution-model.md").read_text(encoding="utf-8")
+    table = text[text.index("## 11."):text.index("## 12.")]
+    return set(re.findall(r"^\| `([a-z]+\.[a-z-]+)` \| (?:error|warning)", table, re.MULTILINE))
+
+
 def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_all_but_coverage():
-    codes = {_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID}
-    assert len(codes) == len(INVALID) == 29
+    found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
+    codes = set(found)
+    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 38
+    assert [code for code in codes if found.count(code) > 1] == ["formula.linear"]           # d39: min/max over a changing state
+    assert len(INVALID) == 39
     assert codes - {"translation.coverage"} <= set(execution.RULES)
+    assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes - {"translation.coverage"}
 
 
 # ── the examples ─────────────────────────────────────────────────────────────
@@ -66,6 +82,67 @@ def test_the_example_aases_have_the_findings_they_are_known_to_have():
         ("level.incomplete", "warning", f"{base}/Positioning/CapabilityRelations/EffectSet/End"),
         ("level.incomplete", "warning", f"{base}/Weighing/CapabilityRelations/EffectSet/End"),
     ]
+
+
+OPEN_TIME = ("Vial2mLOpenTimeAAS", "StopperingPressAAS", "OpenTimeBatch0001AAS")
+
+
+def _open_time() -> dict:
+    environments = [_json(EXAMPLES / f"{name}.json") for name in OPEN_TIME]
+    return {key: [item for env in environments for item in env.get(key, [])] for key in ("assetAdministrationShells", "submodels")}
+
+
+def test_the_open_time_example_read_as_one_environment_has_no_findings():
+    """The product type with its Process and Event, the press with its Cost and the derived Free, and the batch with its constraint,
+    preference and metric (aas-model's examples/aas, draft 2): every element of the draft in one product, press and batch."""
+    environment = _open_time()
+    assert validate(environment, _vocabulary()) == []
+    reading = read(environment, _vocabulary())
+    assert sorted(d.kind for d in reading.dynamics) == ["event", "process"]
+    assert [c.features for c in reading.capabilities] == [("action-costs", "durative")]
+    (derived,) = [k for k in reading.knowledge if k.derivation is not None]
+    assert derived.derivation.features == ("derived", "existential-conditions", "negative-conditions")
+    assert reading.goal.features == ("metric", "preferences", "trajectory-constraints")
+
+
+# ── draft 2: what a Process, an Event, a Derivation and a Goal say, beyond the fixtures ──────────────────────
+
+def _changed(name: str, change) -> list[tuple[str, str]]:
+    environment = copy.deepcopy(_json(FIXTURES / name / "aas.json"))
+
+    def walk(x):
+        if isinstance(x, dict):
+            change(x)
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(environment)
+    return [(f.code, f.path) for f in validate(environment, _vocabulary(name))]
+
+
+def test_a_min_or_max_over_a_changing_state_is_allowed_where_the_value_is_read_at_one_instant():
+    """d39 is a max over a changing state in an Invariant, which is watched over time; the same formula in a Pre is read at one
+    instant, and allowed (5.5)."""
+    in_pre = _json(FIXTURES / "d39-formula-linear-min-max" / "aas.json")
+    text = json.dumps(in_pre).replace("ConditionSet/Invariant/1/0", "ConditionSet/Pre/1/0")
+    found = validate(json.loads(text), _vocabulary("d39-formula-linear-min-max"))
+    assert [f.code for f in found if f.code == "formula.linear"] == []
+
+
+def test_a_goal_with_a_missing_time_or_a_negative_weight_is_found_where_the_element_is_or_would_be():
+    assert _findings("c11-derivation") == [] and _findings("c05-goal-constraints") == []
+    # A Within with no Time is a goal.time finding at the constraint; a negative weight is preference.weight.
+    def drop_time(x):
+        if isinstance(x.get("value"), list):
+            x["value"] = [e for e in x["value"] if e.get("idShort") != "Time"]
+    assert {c for c, _ in _changed("c05-goal-constraints", drop_time)} == {"goal.time"}
+    def negative(x):
+        if x.get("idShort") == "Weight":
+            x["value"] = "-1.0"
+    assert _changed("c06-goal-preferences", negative) == [("preference.weight", "Goal/Preferences/Capped"),
+                                                          ("preference.weight", "Goal/Preferences/InTolerance")]
 
 
 # ── operators, operands ──────────────────────────────────────────────────────

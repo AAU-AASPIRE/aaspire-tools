@@ -100,6 +100,8 @@ def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = N
               for key in ("assetAdministrationShells", "submodels")}
     reading = model.read(merged)
     names = {a["id"]: a["idShort"] for a in merged["assetAdministrationShells"]}
+    _refuse_world(reading, {env["assetAdministrationShells"][0]["id"] for env in (module, *components)}, names)
+    derived = {(k.subject, k.property) for k in reading.knowledge if k.derivation is not None}
     caps = {}
     for env in (module, *components):
         aas = env["assetAdministrationShells"][0]["id"]
@@ -108,7 +110,7 @@ def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = N
             component = None if capability_set["idShort"] == OFFERED_SET else capability_set["idShort"]
             for container in children(capability_set):
                 path = f"{description['idShort']}/{capability_set['idShort']}/{container['idShort']}"
-                cap = _capability(container, component, spec, voc, _found(reading, path, aas), names)
+                cap = _capability(container, component, spec, voc, _found(reading, path, aas), names, derived)
                 if cap is not None:
                     caps[cap.name if cap.name not in caps else f"{component}{cap.name}"] = cap
     domain = Domain(shell["idShort"], caps)
@@ -121,13 +123,31 @@ def _found(reading: model.Reading, path: str, aas: str):
     return next((c for c in reading.capabilities if c.path == path and c.aas == aas), None)
 
 
-def _capability(container: dict, component: str | None, spec, voc: Vocabulary, found, names: dict[str, str]) -> Capability | None:
+def _refuse_world(reading: model.Reading, aases: set[str], names: dict[str, str]) -> None:
+    """What the execution model says of the world or of a batch that modplan cannot plan with (spec 12: it plans a module's
+    skills for time, with no goal of its own): the Processes and Events of the module's or its components' Knowledge, and a
+    Goal's Constraints, Preferences and Metric, are refused by name."""
+    for dynamics in reading.dynamics:
+        if dynamics.aas in aases:
+            feature = "processes" if dynamics.kind == "process" else "events"
+            raise Unsupported(f"{names.get(dynamics.aas, dynamics.aas)}: modplan does not plan with {feature} ({dynamics.path})")
+    for goal in reading.goals:
+        if goal.aas in aases:
+            for feature, stated in (("trajectory constraints", goal.constraints), ("preferences", goal.preferences),
+                                    ("a metric", goal.metric)):
+                if stated:
+                    raise Unsupported(f"{names.get(goal.aas, goal.aas)}: modplan does not plan with {feature} (a goal of "
+                                      f"{goal.path}: it plans a module's skill and has no batch goal)")
+
+
+def _capability(container: dict, component: str | None, spec, voc: Vocabulary, found, names: dict[str, str],
+                derived: set | None = None) -> Capability | None:
     head = _head(container, component, spec)
     if head is None:
         return None
     cap, meanings = head
     if found is not None:
-        _Terms(cap, found, names, meanings, voc).read()
+        _Terms(cap, found, names, meanings, voc, derived or set()).read()
     if component is None:
         for result in voc.results(cap.meaning):
             cap.results[result] = [Constraint(s.prop, Var(PRODUCT if voc.product(s.prop) else "module", s.prop), s.expression)
@@ -138,8 +158,10 @@ def _capability(container: dict, component: str | None, spec, voc: Vocabulary, f
 class _Terms:
     """The conditions, effects and duration of one capability, read into the constraints of its domain."""
 
-    def __init__(self, cap: Capability, found, names: dict[str, str], meanings: dict[str, str], voc: Vocabulary):
+    def __init__(self, cap: Capability, found, names: dict[str, str], meanings: dict[str, str], voc: Vocabulary,
+                 derived: set = frozenset()):
         self.cap, self.found, self.meanings, self.voc, self.names = cap, found, meanings, voc, names
+        self.derived = derived                                    # (subject identity or None, property) of variables with a Derivation
         self.properties = f"{found.path}/PropertySet/"
         self.subjects = [self.subject(s) for s in found.subjects]
         self.rated: list[tuple[Constraint, str]] = []              # what an End effect's Rate says: the Post and the rate's name
@@ -160,6 +182,9 @@ class _Terms:
         if not isinstance(reference, model.SubjectRef):
             raise self.refuse("a quantifier's variable", where)
         subject = self.subjects[reference.index] if reference.index < len(self.subjects) else None
+        stated = self.found.subjects[reference.index] if reference.index < len(self.subjects) else None
+        if (getattr(stated, "target", None), meant) in self.derived:      # a unit's (type-level) variable has no identity: None
+            raise self.refuse(f"the derived variable {local(meant)} (a Derivation is not expanded)", where)
         if subject is None:
             raise self.refuse(f"the subject {self.found.subjects[reference.index].name!r}, which is not a unit of the product or an AAS", where)
         return Var(subject, local(meant))
@@ -179,6 +204,11 @@ class _Terms:
             raise self.refuse("a Start effect")
         if found.duration is not None:
             cap.after, cap.stated = self.expression("=", found.duration, "Duration"), True      # an explicit Duration wins (spec 5.7)
+        if found.cost is not None:                               # kept, not planned with; one that modplan cannot express is dropped
+            try:
+                cap.cost = self.expression("=", found.cost, "Cost")
+            except Unsupported:
+                cap.cost = None
         # A property that is the rate of what a Post changes: the change goes at that rate (0.10), as the End effect's Rate says.
         for c, rate in self.rated:
             cap.rates[c.var] = rate

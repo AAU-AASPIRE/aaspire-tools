@@ -7,18 +7,20 @@ depends on aas-model only for its constants; the lab vocabulary is read from the
     reading.to_canonical()                 # section 15, as JSON
 """
 
-from modplan.execution.formula import FormulaSyntaxError, aliases, degree, parse
+from modplan.execution.formula import FormulaSyntaxError, aliases, degree, parse, piecewise
 from modplan.execution.model import (
-    And, Capability, CapabilityProperty, Condition, Effect, Element, Exists, Finding, FixedSubject, ForAll,
-    FormulaOperand, Goal, Knowledge, Literal, ModelReference, Not, OneOf, Or, Outcome, Parameter, Reading,
-    RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable, VariableRef, When, compact,
+    And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, Finding,
+    FixedSubject, ForAll, FormulaOperand, Goal, Knowledge, Literal, MetricValue, Metric, ModelReference, Not, OneOf, Or,
+    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
+    VariableRef, Violations, When, compact,
 )
 from modplan.execution.read import read
 from modplan.execution.vocabulary import Vocabulary, VocabularyProperty
 
 __all__ = [
-    "And", "Capability", "CapabilityProperty", "Condition", "Effect", "Element", "Exists", "Finding", "FixedSubject",
-    "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal", "ModelReference", "Not", "OneOf",
-    "Or", "Outcome", "Parameter", "Reading", "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Translation",
-    "Variable", "VariableRef", "Vocabulary", "VocabularyProperty", "When", "aliases", "compact", "degree", "parse", "read",
+    "And", "Capability", "CapabilityProperty", "Condition", "Constraint", "Derivation", "Dynamics", "Effect", "Element",
+    "Exists", "Finding", "FixedSubject", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
+    "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading",
+    "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Translation", "Variable", "VariableRef", "Violations",
+    "Vocabulary", "VocabularyProperty", "When", "aliases", "compact", "degree", "parse", "piecewise", "read",
 ]

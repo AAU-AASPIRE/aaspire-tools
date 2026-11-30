@@ -6,7 +6,9 @@ import sys
 
 import pytest
 
-from aas_model.constants import EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_POST
+from aas_model.constants import (
+    EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_COST, EXECUTION_POST, EXECUTION_TERM_VALUE, STATE_DERIVATION,
+)
 from modplan.domain import PRODUCT, Var
 from modplan.read import Unsupported, read
 
@@ -127,4 +129,101 @@ def test_a_post_condition_that_is_no_equality_is_refused(filling):
     """modplan has goals that are equalities (`plan.goals`); another Post condition has none: refused by name."""
     changed = as_post_condition(filling, "Filling", keep_effect=True, operator="less")
     with pytest.raises(Unsupported, match="Filling: modplan does not plan with the Post condition less"):
+        read(changed[0], changed[1:])
+
+
+# ── draft 2: min/max, a Cost, and what modplan refuses ───────────────────────
+
+FIXTURES = Path(__file__).resolve().parents[2] / "aas-model" / "tests" / "fixtures" / "execution"
+
+
+def _elements(envs, submodel: str, wanted):
+    """The elements (of the AAS environments' submodel) where `wanted` holds, with the collection holding each."""
+    found = []
+    for env in envs:
+        for sm in env["submodels"]:
+            if sm["idShort"] == submodel:
+                def walk(parent):
+                    for child in parent:
+                        if wanted(child):
+                            found.append((child, parent))
+                        if isinstance(child.get("value"), list):
+                            walk(child["value"])
+                walk(sm["submodelElements"])
+    return found
+
+
+def _fixture(name: str, submodel: str, idshort: str) -> dict:
+    import json
+    environment = json.loads((FIXTURES / name / "aas.json").read_text(encoding="utf-8"))
+    return next(e for e, _ in _elements([environment], submodel, lambda e: e.get("idShort") == idshort))
+
+
+def _dosing_relations(envs) -> dict:
+    return next(e for e, _ in _elements(envs, "CapabilityDescription", lambda e: e.get("idShort") == "CapabilityRelations"
+                                        and any(c.get("idShort") == "Duration" for c in e["value"])))
+
+
+def test_a_duration_with_a_max_is_read_and_evaluates(filling):
+    changed = copy.deepcopy(filling)
+    duration = next(c for c in _dosing_relations(changed)["value"] if c["idShort"] == "Duration")
+    formula = next(c for c in duration["value"] if c["idShort"] == "Formula")
+    formula["value"] = "max(2, Volume / FlowRate)"
+    dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
+    assert dosing.stated and str(dosing.after) == "= max(2, Volume / FlowRate)"
+    assert dosing.duration({}, {"Volume": 1.0, "FlowRate": 0.1}) == pytest.approx(10.0)
+    assert dosing.duration({}, {"Volume": 0.1, "FlowRate": 1.0}) == 2.0
+
+
+def test_a_cost_is_kept_on_the_capability_and_not_planned_with(filling):
+    changed = copy.deepcopy(filling)
+    relations = _dosing_relations(changed)
+    relations["value"].append({"idShort": "Cost", "modelType": "SubmodelElementCollection",
+                               "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_COST}]},
+                               "value": [{"idShort": "Value", "modelType": "Property", "valueType": "xs:double", "value": "2.5",
+                                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_TERM_VALUE}]}}]})
+    domain, plain = read(changed[0], changed[1:]), read(filling[0], filling[1:])
+    assert str(domain.capabilities["Dosing"].cost) == "= 2.5" and plain.capabilities["Dosing"].cost is None
+    assert domain.capabilities["Dosing"].post == plain.capabilities["Dosing"].post                  # nothing else changes
+
+
+def _with(envs, aas: int, submodel: str, collection: str, element: dict):
+    changed = copy.deepcopy(envs)
+    next(e for e, _ in _elements([changed[aas]], submodel, lambda e: e.get("idShort") == collection))["value"].append(copy.deepcopy(element))
+    return changed
+
+
+@pytest.mark.parametrize("fixture, element, feature", [
+    ("c09-process", "Processes", "processes (Variables/Knowledge/Processes/OpenClock)"),
+    ("c10-event", "Events", "events (Variables/Knowledge/Events/Spoil)"),
+])
+def test_a_process_or_an_event_of_the_modules_knowledge_is_refused_by_name(filling, fixture, element, feature):
+    changed = _with(filling, 1, "Variables", "Knowledge", _fixture(fixture, "Variables", element))
+    with pytest.raises(Unsupported, match="FillingLinearAxisAAS: modplan does not plan with " + feature.replace("(", r"\(").replace(")", r"\)")):
+        read(changed[0], changed[1:])
+
+
+def test_a_variable_with_a_derivation_that_a_term_reads_is_refused_by_name(filling):
+    """modplan has no derived variables: it does not expand a Derivation (the quantifiers of the usual ones are refused too)."""
+    changed = copy.deepcopy(filling)
+    referenced = next(e for e, _ in _elements([changed[1]], "Variables", lambda e: e.get("idShort") == "Referenced"))
+    referenced["value"].append(_fixture("c11-derivation", "Variables", "Derivation"))
+    assert referenced["value"][-1]["semanticId"]["keys"][0]["value"] == STATE_DERIVATION
+    with pytest.raises(Unsupported, match="does not plan with the derived variable Referenced"):
+        read(changed[0], changed[1:])
+
+
+@pytest.mark.parametrize("fixture, feature", [
+    ("c05-goal-constraints", "trajectory constraints"), ("c06-goal-preferences", "preferences"), ("c07-goal-metric", "preferences"),
+    ("c08-goal-metric-state", "a metric"),
+])
+def test_a_goal_with_constraints_preferences_or_a_metric_is_refused_by_name(filling, fixture, feature):
+    import json
+    environment = json.loads((FIXTURES / fixture / "aas.json").read_text(encoding="utf-8"))
+    goal = next(s for s in environment["submodels"] if s["idShort"] == "Goal")
+    changed = copy.deepcopy(filling)
+    changed[0]["submodels"].append(goal)
+    changed[0]["assetAdministrationShells"][0].setdefault("submodels", []).append(
+        {"type": "ModelReference", "keys": [{"type": "Submodel", "value": goal["id"]}]})
+    with pytest.raises(Unsupported, match="FillingModuleAAS: modplan does not plan with " + feature):
         read(changed[0], changed[1:])

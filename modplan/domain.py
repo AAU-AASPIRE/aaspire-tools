@@ -75,6 +75,7 @@ class Capability:
     rates: dict[Var, str] = field(default_factory=dict)            # a state it changes at the rate a property says
     after: Expression | None = None                                # how long it takes (seconds): the skill's Completion After
     stated: bool = False                                           # `after` is an explicit Duration, which wins over the rates (spec 5.7)
+    cost: Expression | None = None                                 # what one execution costs (spec 5.8): kept, modplan plans for time and ignores it
 
     def __post_init__(self):
         for c in (*self.pre, *self.post, *self.invariant):
@@ -214,12 +215,15 @@ class Domain:
 
     def nonlinear(self) -> list[str]:
         """The constraints whose formula is not linear in the states the capabilities change: a
-        checker that looks at events only could not tell whether they hold in between."""
+        checker that looks at events only could not tell whether they hold in between. A ``min`` or ``max`` over such a state in an
+        Invariant is not linear either (spec 5.5: watched over time); in a Pre, a Post or a Duration it is read at one instant."""
         changed, found = self.changed(), []
         for cap in self.capabilities.values():
             varying = {name for name, var in cap.variables.items() if var in changed}
             for c in (*cap.pre, *cap.post, *cap.invariant):
-                if isinstance(c.expression.operand, Formula) and c.expression.operand.degree(varying) > 1:
+                if isinstance(c.expression.operand, Formula) and (
+                        c.expression.operand.degree(varying) > 1
+                        or c in cap.invariant and c.expression.operand.piecewise(varying)):
                     found.append(f"{cap.name}: {c} is not linear in {', '.join(sorted(varying & set(c.expression.names)))}")
         return found
 

@@ -9,12 +9,14 @@ changes; the text of the vocabulary's constraints (``pprl:expression``) is still
     measured         (Post) the property ends at what the capability measured
     unchanged        (Invariant) nothing else changes the property while the capability runs
 
-A **formula** (since 6 Nov) is numbers and idShorts with + - * / and brackets, and ``pi``:
+A **formula** (since 6 Nov) is numbers and idShorts with + - * / and brackets, ``pi``, and (draft 2 of the execution model) ``min`` and ``max``
+of two or more formulas: ``= max(2, Volume / FlowRate)``:
 ``= LinearAxisPosition - NestPosition + 1000 * ContentVolume / (pi * InnerDiameter * InnerDiameter / 4)``.
 It has to be linear in the states the capabilities change (a product of two of them, or a division
 by one, is refused when the domain is read, ``Formula.degree``): with every rate constant between two
 events, a linear condition holds over a stretch of time if it holds at both its ends, which is what
-lets the checker look at the events only. An Invariant ``=`` a formula about a property nothing else
+lets the checker look at the events only. A ``min`` or ``max`` is piecewise linear, so it is as linear as its arguments, but where a condition is
+watched over time (an Invariant) one over a changing state is refused as well (``Formula.piecewise``, section 5.5's ``formula.linear``). An Invariant ``=`` a formula about a property nothing else
 sets defines it while the capability runs (a derived quantity: how deep the needle is in the liquid).
 
 A planner achieves ``=`` and ``+=`` (it finds a capability whose Post makes them hold) and only
@@ -39,7 +41,7 @@ ALLOWED = {"Pre": COMPARISONS, "Post": ("=", "+=", "given", "measured"), "Invari
 
 @dataclass(frozen=True)
 class Formula:
-    """A formula of numbers and names: a tree of (op, left, right), a number, or a name."""
+    """A formula of numbers and names: a tree of (op, left, right), (``min`` or ``max``, argument, argument, ...), a number, or a name."""
     tree: tuple | float | str
     text: str
 
@@ -75,6 +77,8 @@ class Formula:
                 return None
             if op == "neg":
                 return -values[0]
+            if op in grammar.FUNCTIONS:
+                return min(values) if op == "min" else max(values)
             a, b = values
             if op == "/":
                 return a / b if b != 0 else None
@@ -92,12 +96,29 @@ class Formula:
             ds = [deg(p) for p in parts]
             if op == "neg":
                 return ds[0]
-            if op in "+-":
+            if op in grammar.FUNCTIONS or op in "+-":
                 return max(ds)
             if op == "*":
                 return ds[0] + ds[1]
             return ds[0] if ds[1] == 0 else 2                 # a division by what varies is not linear
         return deg(self.tree)
+
+    def piecewise(self, varying) -> bool:
+        """Whether a ``min`` or ``max`` in it has an argument that depends on a name of ``varying``."""
+        def pw(node) -> bool:
+            if not isinstance(node, tuple):
+                return False
+            op, *parts = node
+            if op in grammar.FUNCTIONS and any(self._depends(p, varying) for p in parts):
+                return True
+            return any(pw(p) for p in parts)
+        return pw(self.tree)
+
+    @staticmethod
+    def _depends(node, varying) -> bool:
+        if isinstance(node, str):
+            return node in varying
+        return isinstance(node, tuple) and any(Formula._depends(p, varying) for p in node[1:])
 
 
 @dataclass(frozen=True)
@@ -173,4 +194,6 @@ def _tree(node) -> tuple | float | str:
         return node.name
     if isinstance(node, grammar.Neg):
         return ("neg", _tree(node.operand))
+    if isinstance(node, grammar.Function):
+        return (node.name, *[_tree(a) for a in node.arguments])
     return (node.op, _tree(node.left), _tree(node.right))

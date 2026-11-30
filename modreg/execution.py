@@ -15,7 +15,7 @@ from typing import Iterator, Optional
 
 from modplan.execution import (
     And, Condition, Effect, Exists, Finding, FixedSubject, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
-    Reading, State, SubjectRef, When, Vocabulary, degree, read,
+    Reading, State, SubjectRef, When, Vocabulary, degree, piecewise, read,
 )
 
 from . import execution_levels, execution_translation
@@ -28,12 +28,15 @@ SEVERITIES = {
     "declaration.vocabulary": "error", "declaration.kind": "error", "declaration.missing": "error",
     "constraint.state": "error", "translation.realized-by": "error",
     "level.widening": "error", "level.incomplete": "warning",
+    "dynamics.rate-missing": "error", "dynamics.operator": "error", "dynamics.event-rate": "error",
+    "derivation.target": "error", "derivation.value-type": "error", "derivation.missing": "error",
+    "goal.time": "error", "preference.weight": "error", "metric.unknown": "error",
 }
 RULES = {
     "structure.kind": "a term's semanticId is a known kind and its children are the kind's",
     "structure.meaning": "an atom has exactly one supplemental semanticId, a vocabulary property",
     "structure.operand": "exactly one operand, or none for measured, unchanged and clear",
-    "structure.rate": "a Rate only on an End effect",
+    "structure.rate": "a Rate only on an End effect or a Process's effect",
     "structure.not-arity": "Not has exactly one term",
     "structure.placement": "condition kinds in conditions, effect kinds in effects, OneOf at End and not nested",
     "structure.subject-name": "every Subjects item has an English displayName",
@@ -48,7 +51,7 @@ RULES = {
     "operator.unchanged": "unchanged only in an Invariant",
     "operator.during": "During allows only assign",
     "operator.equal-measured": "equal on a property that an effect makes measured",
-    "formula.linear": "the formula is not linear in the states that change",
+    "formula.linear": "the formula is not linear in the states that change (and has no min or max over one where it is watched over time)",
     "effect.conflict": "two assigns of one variable in one phase",
     "effect.target": "the effect targets a variable that is not declared",
     "declaration.vocabulary": "value type and cardinality are not the vocabulary's",
@@ -58,6 +61,15 @@ RULES = {
     "translation.realized-by": "a capability with a Translation is not realized by exactly one Operation",
     "level.widening": "a specialization widens or contradicts the capability it specializes",
     "level.incomplete": "a specialization lacks a term of the capability it specializes",
+    "dynamics.rate-missing": "a Process's effect has no Rate",
+    "dynamics.operator": "a Process's effects are increase or decrease only",
+    "dynamics.event-rate": "an Event's effect has a Rate",
+    "derivation.target": "only a variable whose meaning is derived has a Derivation",
+    "derivation.value-type": "a Derivation is on a variable that is not boolean (lab:Location has none)",
+    "derivation.missing": "a derived variable other than lab:Location has no Derivation",
+    "goal.time": "a Within's Time is not a positive number",
+    "preference.weight": "a Preference has no Weight, or a negative one",
+    "metric.unknown": "a Use of the Metric is not total-time, total-cost, a preference of the goal or a subject's state",
 }
 
 PROPERTY_CONSTRAINT_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/PropertyConstraintContainer/1/0"
@@ -69,6 +81,9 @@ SINGLE_OPERATORS = {"equal", "notEqual", "assign", "unchanged", "measured", "cle
 NUMERIC_OPERATORS = {"less", "lessOrEqual", "greater", "greaterOrEqual", "increase", "decrease"}
 SET_OPERATORS = {"contains", "notContains", "add", "remove"}
 CHANGING = {"assign", "increase", "decrease", "measured", "clear", "add", "remove"}
+LOCATION = "https://smartproductionlab.aau.dk/semantics/Location"      # derived, and built in: its rule is section 13's, not terms
+# The phases of the atoms of a Process or an Event (draft 2): its effects, and its condition, which is watched over time.
+WATCHED = ("invariant", "watch")
 
 
 def validate(environment: dict, vocabulary: Optional[Vocabulary] = None) -> list[Finding]:
@@ -80,7 +95,8 @@ def validate(environment: dict, vocabulary: Optional[Vocabulary] = None) -> list
     model = _Model(Environment(environment), reading, vocabulary)
     found = [*reading.findings]
     for rule in (operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
-                 declaration_vocabulary, declaration_kinds, constraints_on_state, translations, specialization):
+                 declaration_vocabulary, declaration_kinds, constraints_on_state, translations, specialization,
+                 dynamics, derivations, goals):
         found += rule(model)
     return sorted(set(found), key=lambda f: (f.path, f.code))
 
@@ -118,6 +134,16 @@ class _Model:
                 found += _atoms(getattr(capability, phase), phase, capability.subjects)
         for goal in self.reading.goals:
             found += _atoms(goal.condition, "goal", goal.subjects)
+            for constraint in goal.constraints:
+                found += _atoms(constraint.condition + constraint.trigger + constraint.witness, "goal", goal.subjects)
+            for preference in goal.preferences:
+                found += _atoms(preference.condition, "goal", goal.subjects)
+        for dynamic in self.reading.dynamics:
+            found += _atoms(dynamic.condition, "watch", dynamic.subjects)
+            found += _atoms(dynamic.effects, dynamic.kind, dynamic.subjects)
+        for variable in self.reading.knowledge:
+            if variable.derivation is not None:
+                found += _atoms(variable.derivation.holds, "goal", variable.derivation.subjects)
         return found
 
     @cached_property
@@ -133,15 +159,20 @@ class _Model:
     def declared(self) -> set[tuple[Optional[str], Optional[str]]]:
         return {(k.subject, k.property) for k in self.reading.knowledge}
 
-    def formulas(self) -> Iterator[tuple[FormulaOperand, str, tuple]]:
-        """Every formula, the path of its element and the subjects it is read against."""
+    def formulas(self) -> Iterator[tuple[FormulaOperand, str, bool]]:
+        """Every formula, the path of its element and whether its condition is watched over time (an Invariant, a Process's or an
+        Event's condition: section 5.5)."""
         for atom in self.atoms:
             for operand in (atom.term.operand, getattr(atom.term, "rate", None)):
                 if isinstance(operand, FormulaOperand):
-                    yield operand, f"{atom.term.path}/Formula", atom.subjects
+                    yield operand, f"{atom.term.path}/Formula", atom.phase in WATCHED
         for capability in self.reading.capabilities:
-            if isinstance(capability.duration, FormulaOperand):
-                yield capability.duration, f"{capability.path}/CapabilityRelations/Duration/Formula", capability.subjects
+            for name, operand in (("Duration", capability.duration), ("Cost", capability.cost)):
+                if isinstance(operand, FormulaOperand):
+                    yield operand, f"{capability.path}/CapabilityRelations/{name}/Formula", False
+        for goal in self.reading.goals:
+            if goal.metric is not None and goal.metric.operand is not None:
+                yield goal.metric.operand, f"{goal.metric.path}/Formula", False
 
     def property(self, iri: Optional[str]):
         """The vocabulary's entry for a property with a value type and a cardinality (that of a state variable), or None."""
@@ -230,11 +261,12 @@ def equal_on_measured(model: _Model) -> list[Finding]:
 # ── Formulas ─────────────────────────────────────────────────────────────────
 
 def linear_formulas(model: _Model) -> list[Finding]:
-    """[`formula.linear`] A formula is linear in every alias that reads a state some effect of the environment changes."""
+    """[`formula.linear`] A formula is linear in every alias that reads a state some effect of the environment changes (an effect of
+    an action, a Process or an Event); a ``min`` or ``max`` over one is not, where the condition is watched over time (5.5)."""
     found = []
-    for formula, path, _ in model.formulas():
+    for formula, path, watched in model.formulas():
         varying = {alias for alias, use in formula.uses if isinstance(use, State) and use.property in model.changed}
-        if formula.ast is not None and degree(formula.ast, varying) > 1:
+        if formula.ast is not None and (degree(formula.ast, varying) > 1 or watched and piecewise(formula.ast, varying)):
             found.append(_finding("formula.linear", path))
     return found
 
@@ -252,6 +284,11 @@ def effect_conflicts(model: _Model) -> list[Finding]:
                 for i, later in enumerate(group):
                     if any(_conflict(earlier, later) for earlier in group[:i]):
                         found.append(_finding("effect.conflict", later.path))
+    for event in (d for d in model.reading.dynamics if d.kind == "event"):            # an Event's effects apply together (7.1)
+        for group in _applied_together(event.effects):
+            for i, later in enumerate(group):
+                if any(_conflict(earlier, later) for earlier in group[:i]):
+                    found.append(_finding("effect.conflict", later.path))
     return found
 
 
@@ -374,3 +411,59 @@ def translations(model: _Model) -> list[Finding]:
 def specialization(model: _Model) -> list[Finding]:
     """[`level.widening`] and [`level.incomplete`] (section 10): see ``execution_levels``."""
     return execution_levels.check(model.reading, model.environment)
+
+
+# ── Processes, events, derivations, goals (draft 2) ──────────────────────────
+
+def dynamics(model: _Model) -> list[Finding]:
+    """[`dynamics.operator`] A Process's effects are ``increase`` or ``decrease``, [`dynamics.rate-missing`] each with a Rate, and
+    [`dynamics.event-rate`] an Event's effects have none (7.1). (An effect with another operator is reported for its operator only.)"""
+    found = []
+    for dynamic in model.reading.dynamics:
+        for atom in _atoms(dynamic.effects, dynamic.kind, dynamic.subjects):
+            term = atom.term
+            if dynamic.kind == "process" and term.op is not None:
+                if term.op not in ("increase", "decrease"):
+                    found.append(_finding("dynamics.operator", f"{term.path}/Operator"))
+                elif term.rate is None and term.rate_path is None:
+                    found.append(_finding("dynamics.rate-missing", term.path))
+            elif dynamic.kind == "event" and term.rate_path is not None:
+                found.append(_finding("dynamics.event-rate", term.rate_path))
+    return found
+
+
+def derivations(model: _Model) -> list[Finding]:
+    """[`derivation.target`] Only a variable whose meaning is derived has a Derivation, [`derivation.value-type`] a boolean one, and
+    [`derivation.missing`] every derived variable but ``lab:Location`` (which is built in) has one (7.2). Not checked without the
+    vocabulary."""
+    if not model.vocabulary.properties:
+        return []
+    found = []
+    for variable in model.reading.knowledge:
+        derived = model.vocabulary.is_derived(variable.property)
+        if variable.derivation is None:
+            if derived and variable.property != LOCATION:
+                found.append(_finding("derivation.missing", variable.path))
+            continue
+        if not derived:
+            found.append(_finding("derivation.target", variable.derivation.path))
+        if variable.value_type != "boolean":
+            found.append(_finding("derivation.value-type", variable.derivation.path))
+    return found
+
+
+def goals(model: _Model) -> list[Finding]:
+    """[`goal.time`] A Within's Time is a positive number, [`preference.weight`] a Preference has a Weight that is not negative, and
+    [`metric.unknown`] every Use of a Metric is total-time, total-cost, a preference of the goal or a subject's state (8)."""
+    found = []
+    for goal in model.reading.goals:
+        for constraint in goal.constraints:
+            if constraint.kind == "within" and not (constraint.time is not None and constraint.time > 0):
+                found.append(_finding("goal.time", constraint.time_path or constraint.path))
+        for preference in goal.preferences:
+            if preference.weight is None or preference.weight < 0:
+                found.append(_finding("preference.weight", preference.path))
+        if goal.metric is not None and goal.metric.operand is not None:
+            found += [_finding("metric.unknown", f"{goal.metric.path}/Uses/{alias}")
+                      for alias, use in goal.metric.operand.uses if use is None]
+    return found

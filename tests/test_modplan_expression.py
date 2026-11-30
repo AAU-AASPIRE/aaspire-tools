@@ -67,3 +67,28 @@ def test_a_capability_runs_as_long_as_its_rates_or_its_completion_say():
     tare = Capability("Taring", "Taring", "Tare", "Scale", after=parse("= 2.0"))
     assert tare.duration({}, {}) == 2.0
     assert Capability("Referencing", "Referencing", "Home", "LinearAxis").duration({}, {}) is None
+
+
+def test_min_and_max_are_formulas_and_evaluate():
+    e = parse("= max(2, Volume / FlowRate, 0.5)", "Post")
+    assert e.names == ("Volume", "FlowRate") and str(e) == "= max(2, Volume / FlowRate, 0.5)"
+    assert e.operand.value({"Volume": 1.0, "FlowRate": 4.0}.get) == 2.0 and e.operand.value({"Volume": 6.0, "FlowRate": 2.0}.get) == 3.0
+    assert parse("= min(Gap, 3) - 1", "Post").operand.value({"Gap": 5.0}.get) == 2.0
+    assert e.operand.value({"Volume": 6.0}.get) is None                                  # a value not known: neither is the maximum
+    for text in ("= max(1)", "= max 1", "= min(1,)"):
+        with pytest.raises(ValueError):
+            parse(text, "Post")
+
+
+def test_a_min_or_max_over_what_changes_is_linear_but_refused_in_an_invariant_that_is_watched_over_time():
+    content = Constraint("ContentVolume", CONTENT, parse("+= Volume"))
+    limit = lambda where: Capability("Dosing", "Dosing", "Dispense", "Pump", post=[content], variables={"ContentVolume": CONTENT},   # noqa: E731
+                                     **{where: [Constraint("OutletImmersion", IMMERSION, parse("= max(2, ContentVolume / 3)", "Invariant")
+                                                           if where == "invariant" else parse("= max(2, ContentVolume / 3)", "Pre"))]})
+    assert parse("= max(2, ContentVolume / 3)").operand.degree({"ContentVolume"}) == 1
+    assert Domain("Filling", {"Dosing": limit("pre")}).nonlinear() == []                 # read at one instant
+    (finding,) = Domain("Filling", {"Dosing": limit("invariant")}).nonlinear()           # watched over time
+    assert "not linear in ContentVolume" in finding
+    constant = Capability("Dosing", "Dosing", "Dispense", "Pump", post=[content], variables={"ContentVolume": CONTENT},
+                          invariant=[Constraint("OutletImmersion", IMMERSION, parse("= max(2, InnerDiameter / 3) + ContentVolume", "Invariant"))])
+    assert Domain("Filling", {"Dosing": constant}).nonlinear() == []                     # over constants it is allowed anywhere

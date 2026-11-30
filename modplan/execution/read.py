@@ -22,9 +22,10 @@ from typing import Optional
 from aas_model import constants as c
 from modplan.execution import formula as formulas
 from modplan.execution.model import (
-    And, Capability, CapabilityProperty, Condition, Effect, Element, Exists, FixedSubject, Finding, ForAll,
-    FormulaOperand, Goal, Knowledge, Literal, ModelReference, Not, OneOf, Operand, Or, Outcome, Parameter, Reading,
-    RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable, VariableRef, When,
+    And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
+    Finding, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
+    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
+    VariableRef, Violations, When,
 )
 from modplan.execution.vocabulary import Vocabulary
 
@@ -58,6 +59,15 @@ NUMBER_TYPES = {f"xs:{name}" for name in (
     "negativeInteger", "nonPositiveInteger", "unsignedLong", "unsignedInt", "unsignedShort", "unsignedByte")}
 CONDITION_PHASES = ((c.EXECUTION_PRE, "pre"), (c.EXECUTION_INVARIANT, "invariant"), (c.EXECUTION_POST, "post"))
 EFFECT_PHASES = ((c.EXECUTION_START, "start"), (c.EXECUTION_DURING, "during"), (c.EXECUTION_END, "end"))
+# Draft 2: the kinds of a goal's trajectory constraints (8.1), and where a Rate may stand: End effects, a Process's, and an
+# Event's (where it is the validator's `dynamics.event-rate`).
+CONSTRAINT_KINDS = {
+    c.GOAL_CONSTRAINT_ALWAYS: "always", c.GOAL_CONSTRAINT_SOMETIME: "sometime", c.GOAL_CONSTRAINT_AT_MOST_ONCE: "atMostOnce",
+    c.GOAL_CONSTRAINT_SOMETIME_BEFORE: "sometimeBefore", c.GOAL_CONSTRAINT_SOMETIME_AFTER: "sometimeAfter",
+    c.GOAL_CONSTRAINT_WITHIN: "within",
+}
+METRIC_VALUES = {c.METRIC_TOTAL_TIME: "total-time", c.METRIC_TOTAL_COST: "total-cost"}
+RATE_PHASES = ("end", "process", "event")
 
 
 def read(environment: dict, vocabulary: Optional[Vocabulary] = None) -> Reading:
@@ -95,6 +105,14 @@ def _find(element: dict, semantic_id: str) -> Optional[dict]:
 def _top(submodel: dict) -> dict:
     """A submodel as the collection of its elements, for the lookups elements have."""
     return {"modelType": "SubmodelElementCollection", "value": submodel.get("submodelElements") or []}
+
+
+def _float(element: Optional[dict]) -> Optional[float]:
+    """The number a Property holds, None where there is none."""
+    try:
+        return None if element is None or element.get("value") is None else float(element["value"])
+    except (TypeError, ValueError):
+        return None
 
 
 def _english(element: dict) -> Optional[str]:
@@ -150,6 +168,7 @@ class _Reader:
                 if reference.get("keys"):
                     self.owners.setdefault(reference["keys"][-1]["value"], []).append(aas["id"])
         self.findings: list[Finding] = []
+        self.dynamics: list[Dynamics] = []
         self.mappings: dict[tuple[str, str, str], int] = {}
 
     def read(self) -> Reading:
@@ -163,7 +182,7 @@ class _Reader:
             if _sid(submodel) == c.SM_GOAL:
                 goals.append(self._goal(submodel))
         findings = sorted(set(self.findings), key=lambda f: (f.path, f.code))
-        return Reading(tuple(capabilities), tuple(goals), tuple(knowledge), tuple(findings))
+        return Reading(tuple(capabilities), tuple(goals), tuple(knowledge), tuple(findings), tuple(self.dynamics))
 
     def report(self, code: str, path: str) -> None:
         self.findings.append(Finding(code, path))
@@ -268,8 +287,15 @@ class _Reader:
             return
         if _sid(element) == c.VARIABLES_KNOWLEDGE:
             for i, variable in enumerate(_children(element)):
+                variable_path = f"{path}/{_named(variable, i)}"
                 if _sid(variable) == c.STATE_VARIABLE:
-                    knowledge.append(self._knowledge(submodel, variable, f"{path}/{_named(variable, i)}"))
+                    knowledge.append(self._knowledge(submodel, variable, variable_path))
+                elif _sid(variable) in (c.STATE_PROCESSES, c.STATE_EVENTS):
+                    process = _sid(variable) == c.STATE_PROCESSES
+                    for j, item in enumerate(_children(variable)):
+                        if _sid(item) == (c.STATE_PROCESS if process else c.STATE_EVENT):
+                            self.dynamics.append(self._dynamics(
+                                submodel, item, f"{variable_path}/{_named(item, j)}", "process" if process else "event"))
             return
         for i, child in enumerate(_children(element)):
             self._scan(submodel, child, f"{path}/{_named(child, i)}", capabilities, knowledge)
@@ -337,11 +363,16 @@ class _Reader:
         duration_operand = None
         if duration is not None:
             duration_operand = self._operand(duration, f"{relations_path}/{duration.get('idShort')}", context, True)
+        cost = _find(relations, c.EXECUTION_COST)
+        cost_operand = None
+        if cost is not None:
+            cost_operand = self._operand(cost, f"{relations_path}/{cost.get('idShort')}", context, True)
         meaning = next((_supplemental(child)[:1] or [None])[0] for child in _children(container)
                        if child.get("modelType") == "Capability")
         return Capability(
             aas=self.owner(submodel["id"]), path=path, meaning=meaning, subjects=subjects, **phases,
-            duration=duration_operand, features=_features(phases, duration_operand),
+            duration=duration_operand, cost=cost_operand,
+            features=_features(phases, duration_operand, cost is not None, cost_operand),
             **self._relations(relations, relations_path),
             properties=self._properties(container, path))
 
@@ -397,7 +428,119 @@ class _Reader:
         context = self._context(submodel, top, path)
         condition = _find(top, c.GOAL_CONDITION)
         terms = self._terms(condition, f"{path}/{condition.get('idShort')}", context, "condition", "goal") if condition else ()
-        return Goal(self.owner(submodel["id"]), path, self._subjects(top, path), terms)
+        subjects = self._subjects(top, path)
+        constraints = self._constraints(_find(top, c.GOAL_CONSTRAINTS), path, context)
+        preferences = self._preferences(_find(top, c.GOAL_PREFERENCES), path, context)
+        metric = self._metric(_find(top, c.GOAL_METRIC), path, context)
+        found: set[str] = set()
+        if constraints:
+            found.add("trajectory-constraints")
+            for constraint in constraints:
+                _collect(found, constraint.condition + constraint.trigger + constraint.witness, "condition")
+        if preferences:
+            found.add("preferences")
+            for preference in preferences:
+                _collect(found, preference.condition, "condition")
+        if metric is not None:
+            found.add("metric")
+            _operand_features(found, metric.operand)
+        return Goal(self.owner(submodel["id"]), path, subjects, terms, constraints, preferences, metric, tuple(sorted(found)))
+
+    def _conditions(self, parent: dict, semantic_id: str, path: str, context: _Context) -> Optional[tuple]:
+        """The condition terms of the child of ``parent`` with this semanticId, or None where it has none."""
+        child = _find(parent, semantic_id)
+        if child is None:
+            return None
+        return self._terms(child, f"{path}/{child.get('idShort')}", context, "condition", "goal")
+
+    def _constraints(self, element: Optional[dict], path: str, context: _Context) -> tuple[Constraint, ...]:
+        found = []
+        for i, item in enumerate(_children(element) if element else ()):
+            item_path = f"{path}/{element.get('idShort')}/{_named(item, i)}"
+            kind = CONSTRAINT_KINDS.get(_sid(item))
+            if kind is None:
+                self.report("structure.kind", item_path)
+                continue
+            shape = ("trigger", "witness") if kind in ("sometimeBefore", "sometimeAfter") else ("condition",)
+            parts = {name: self._conditions(item, {"condition": c.GOAL_CONSTRAINT_CONDITION, "trigger": c.GOAL_CONSTRAINT_TRIGGER,
+                                                   "witness": c.GOAL_CONSTRAINT_WITNESS}[name], item_path, context)
+                     for name in shape}
+            if any(terms is None for terms in parts.values()):
+                self.report("structure.kind", item_path)
+            time = _find(item, c.GOAL_CONSTRAINT_TIME) if kind == "within" else None
+            found.append(Constraint(_named(item, i), kind, item_path, **{k: v or () for k, v in parts.items()},
+                                    time=_float(time), time_path=None if time is None else f"{item_path}/{time.get('idShort')}"))
+        return tuple(found)
+
+    def _preferences(self, element: Optional[dict], path: str, context: _Context) -> tuple[Preference, ...]:
+        found = []
+        for i, item in enumerate(_children(element) if element else ()):
+            item_path = f"{path}/{element.get('idShort')}/{_named(item, i)}"
+            if _sid(item) != c.GOAL_PREFERENCE:
+                self.report("structure.kind", item_path)
+                continue
+            terms = self._conditions(item, c.GOAL_PREFERENCE_CONDITION, item_path, context)
+            if terms is None:
+                self.report("structure.kind", item_path)
+            found.append(Preference(_named(item, i), item_path, terms or (), _float(_find(item, c.GOAL_PREFERENCE_WEIGHT))))
+        return tuple(found)
+
+    def _metric(self, element: Optional[dict], path: str, context: _Context) -> Optional[Metric]:
+        if element is None:
+            return None
+        metric_path = f"{path}/{element.get('idShort')}"
+        direction = _find(element, c.GOAL_METRIC_DIRECTION)
+        value = None if direction is None else direction.get("value")
+        if value not in ("minimize", "maximize"):
+            self.report("structure.kind", metric_path if direction is None else f"{metric_path}/{direction.get('idShort')}")
+        formula = _find(element, c.EXECUTION_TERM_FORMULA)
+        if formula is None:
+            self.report("structure.operand", metric_path)
+        operand = None if formula is None else self._formula(element, formula, metric_path, context, self._metric_use)
+        return Metric(value, operand, metric_path)
+
+    def _metric_use(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
+        """A Use of a Metric (8.3): total-time or total-cost (an external reference), a Preference of this goal, or a subject's
+        state. None for anything else, which is the validator's `metric.unknown`, not the reader's."""
+        reference = _reference_value(element)
+        if reference is None:
+            return None
+        if reference.get("type") != "ModelReference":
+            values = [key["value"] for key in reference["keys"]]
+            return MetricValue(METRIC_VALUES[values[0]]) if len(values) == 1 and values[0] in METRIC_VALUES else None
+        target = self.resolve(reference)
+        if target is None or target.kind != "element":
+            return None
+        if (target.submodel["id"] == context.submodel and len(target.nodes) == 3
+                and _sid(target.nodes[1]) == c.GOAL_PREFERENCES and _sid(target.nodes[2]) == c.GOAL_PREFERENCE):
+            return Violations(target.path[-1])
+        kind, subject = self._classify(target, context)
+        supplemental = _supplemental(element)
+        if kind == "ok" and isinstance(subject, SubjectRef) and supplemental:
+            return State(subject, supplemental[0])
+        return None
+
+    # ── what the world does without an action: processes, events, derivations (draft 2) ──────────────────────
+
+    def _dynamics(self, submodel: dict, element: dict, path: str, kind: str) -> Dynamics:
+        context = self._context(submodel, element, path)
+        subjects = self._subjects(element, path)
+        condition, effects = _find(element, c.STATE_DYNAMICS_CONDITION), _find(element, c.STATE_DYNAMICS_EFFECTS)
+        conditions = self._terms(condition, f"{path}/{condition.get('idShort')}", context, "condition", kind) if condition else ()
+        changes = self._terms(effects, f"{path}/{effects.get('idShort')}", context, "effect", kind) if effects else ()
+        found = {"processes" if kind == "process" else "events"}
+        _collect(found, conditions, "condition")
+        _collect(found, changes, "effect")
+        return Dynamics(self.owner(submodel["id"]), path, kind, subjects, conditions, changes, tuple(sorted(found)))
+
+    def _derivation(self, submodel: dict, element: dict, path: str) -> Derivation:
+        context = self._context(submodel, element, path)
+        subjects = self._subjects(element, path)
+        holds = _find(element, c.STATE_DERIVATION_HOLDS)
+        terms = self._terms(holds, f"{path}/{holds.get('idShort')}", context, "condition", "derivation") if holds else ()
+        found = {"derived"}
+        _collect(found, terms, "condition")
+        return Derivation(path, subjects, terms, tuple(sorted(found)))
 
     # ── terms ────────────────────────────────────────────────────────────────
 
@@ -484,19 +627,19 @@ class _Reader:
             operator = operator_element.get("value")
             if operator not in (CONDITION_OPERATORS if kind == "condition" else EFFECT_OPERATORS):
                 self.report("structure.kind", f"{path}/{operator_element.get('idShort')}")
-        operand = self._operand(element, path, context, operator not in NO_OPERAND)
+        operand = self._operand(element, path, context, operator not in NO_OPERAND and not (phase == "process" and kind == "effect"))
         if kind == "condition":
             rate_element = _find(element, c.EXECUTION_RATE)
             if rate_element is not None:
                 self.report("structure.rate", f"{path}/{rate_element.get('idShort')}")
             return Condition(path, meaning, subject, operator, operand)
-        rate_element, rate = _find(element, c.EXECUTION_RATE), None
+        rate_element, rate, rate_path = _find(element, c.EXECUTION_RATE), None, None
         if rate_element is not None:
             rate_path = f"{path}/{rate_element.get('idShort')}"
-            if phase != "end":
+            if phase not in RATE_PHASES:
                 self.report("structure.rate", rate_path)
             rate = self._reference_operand(rate_element, rate_path, context)
-        return Effect(path, meaning, subject, operator, operand, rate)
+        return Effect(path, meaning, subject, operator, operand, rate, rate_path)
 
     def _classify(self, target: _Target, context: _Context) -> tuple[str, Optional[object]]:
         """Whether ``target`` is a subject or a variable in scope of this context (``ok``, with the reference), a variable
@@ -570,7 +713,7 @@ class _Reader:
             self.report("structure.operand", path)
             return None
 
-    def _formula(self, element: dict, formula: dict, path: str, context: _Context) -> FormulaOperand:
+    def _formula(self, element: dict, formula: dict, path: str, context: _Context, use_reader=None) -> FormulaOperand:
         formula_path = f"{path}/{formula.get('idShort')}"
         text = str(formula.get("value") or "")
         try:
@@ -583,7 +726,7 @@ class _Reader:
         for i, use in enumerate(_children(uses_element) if uses_element else ()):
             if use.get("modelType") == "ReferenceElement":
                 name = _named(use, i)
-                operand = self._reference_operand(use, f"{path}/{uses_element.get('idShort')}/{name}", context)
+                operand = (use_reader or self._reference_operand)(use, f"{path}/{uses_element.get('idShort')}/{name}", context)
                 supplemental = _supplemental(use)
                 if supplemental and isinstance(operand, (SubjectRef, VariableRef)):
                     operand = State(operand, supplemental[0])
@@ -618,24 +761,27 @@ class _Reader:
             found = _find(variable, semantic_id)
             return None if found is None or found.get("value") is None else str(found["value"])
 
+        derivation = _find(variable, c.STATE_DERIVATION)
         initial = _find(variable, c.STATE_VARIABLE_INITIAL)
         mappings = self.mappings.get((aas, submodel["id"], path), 0)
         kind = "observed" if mappings == 1 else "derived" if meaning and self.vocabulary.is_derived(meaning) else "asserted"
         return Knowledge(aas, path, subject, meaning, text(c.STATE_VARIABLE_VALUE_TYPE),
                          text(c.STATE_VARIABLE_CARDINALITY),
                          self._literal(initial, f"{path}/{initial.get('idShort')}") if initial is not None else None,
-                         kind, mappings)
+                         kind, mappings, self._derivation(submodel, derivation, f"{path}/{derivation.get('idShort')}")
+                         if derivation is not None else None)
 
 
 # ── Features (section 12, as section 15 refines them) ────────────────────────
 
-def _features(phases: dict, duration: Optional[Operand]) -> tuple[str, ...]:
-    found: set[str] = set()
+def _operand_features(found: set, value) -> None:
+    """`numeric` where a formula reads a subject's state (a `min` or `max` over one included)."""
+    if isinstance(value, FormulaOperand) and any(isinstance(use, State) for _, use in value.uses):
+        found.add("numeric")
 
-    def operand(value) -> None:
-        if isinstance(value, FormulaOperand) and any(isinstance(use, State) for _, use in value.uses):
-            found.add("numeric")
 
+def _collect(found: set, terms, mode: str) -> None:
+    """The features of terms (`condition` or `effect` mode)."""
     def walk(term, mode: str) -> None:
         if isinstance(term, (Condition, Effect)):
             if term.op in NUMERIC_OPERATORS:
@@ -646,10 +792,10 @@ def _features(phases: dict, duration: Optional[Operand]) -> tuple[str, ...]:
                 found.add("locks")
             if term.op == "measured":
                 found.add("non-deterministic")
-            operand(term.operand)
+            _operand_features(found, term.operand)
             if isinstance(term, Effect) and term.rate is not None:
                 found.add("continuous")
-                operand(term.rate)
+                _operand_features(found, term.rate)
         elif isinstance(term, (And, Or, Not)):
             if isinstance(term, Or):
                 found.add("disjunctive-conditions")
@@ -674,10 +820,18 @@ def _features(phases: dict, duration: Optional[Operand]) -> tuple[str, ...]:
                 for part in outcome.effects:
                     walk(part, "effect")
 
+    for term in terms:
+        walk(term, mode)
+
+
+def _features(phases: dict, duration: Optional[Operand], has_cost: bool = False, cost: Optional[Operand] = None) -> tuple[str, ...]:
+    found: set[str] = set()
     for name, terms in phases.items():
-        for term in terms:
-            walk(term, "condition" if name in ("pre", "invariant", "post") else "effect")
-    operand(duration)
+        _collect(found, terms, "condition" if name in ("pre", "invariant", "post") else "effect")
+    _operand_features(found, duration)
+    if has_cost:
+        found.add("action-costs")
+        _operand_features(found, cost)
     if phases["invariant"] or phases["during"] or phases["start"] or duration is not None:
         found.add("durative")
     return tuple(sorted(found))

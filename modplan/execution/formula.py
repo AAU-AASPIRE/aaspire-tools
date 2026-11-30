@@ -2,14 +2,15 @@
 
     Formula ::= Term (("+" | "-") Term)*
     Term    ::= Factor (("*" | "/") Factor)*
-    Factor  ::= Number | "pi" | Alias | "(" Formula ")" | "-" Factor
+    Factor  ::= Number | "pi" | Alias | Function | "(" Formula ")" | "-" Factor
+    Function ::= ("min" | "max") "(" Formula ("," Formula)+ ")"     two or more arguments
     Number  ::= Digit+ ("." Digit+)? ([eE] [+-]? Digit+)?
-    Alias   ::= [A-Za-z_] [A-Za-z0-9_]*          an idShort in the term's Uses; "pi" is not an alias
+    Alias   ::= [A-Za-z_] [A-Za-z0-9_]*          an idShort in the term's Uses; "pi", "min" and "max" are not aliases
 
 Whitespace between tokens is ignored. ``parse`` gives the tree section 15 writes as JSON (``to_canonical``), operators
 left-associative as parsed; a formula that does not parse raises a ``FormulaSyntaxError`` that says where.
 ``aliases`` are the names a formula uses and ``degree`` its degree in some of them, which is what the linearity rule of
-the validator (``formula.linear``) asks.
+the validator (``formula.linear``) asks; ``piecewise`` says whether a ``min`` or ``max`` is over such an alias (draft 2, 5.5).
 """
 
 from __future__ import annotations
@@ -69,7 +70,18 @@ class Binary:
         return {self.op: [self.left.to_canonical(), self.right.to_canonical()]}
 
 
-Node = Union[Number, Pi, Alias, Neg, Binary]
+@dataclass(frozen=True)
+class Function:
+    """``min`` or ``max`` of two or more arguments (draft 2)."""
+    name: str                   # min max
+    arguments: tuple["Node", ...]
+
+    def to_canonical(self) -> dict:
+        return {self.name: [a.to_canonical() for a in self.arguments]}
+
+
+FUNCTIONS = ("min", "max")
+Node = Union[Number, Pi, Alias, Neg, Binary, Function]
 
 
 def _tokens(text: str) -> list[tuple[str, str, int]]:
@@ -79,7 +91,7 @@ def _tokens(text: str) -> list[tuple[str, str, int]]:
         if match is None:                                   # only trailing whitespace is left
             break
         kind = match.lastgroup
-        if kind == "other" and match.group(kind) not in "+-*/()":
+        if kind == "other" and match.group(kind) not in "+-*/(),":
             raise FormulaSyntaxError(f"{match.group(kind)!r} is not part of a formula", match.start(kind))
         found.append((kind, match.group(kind), match.start(kind)))
         at = match.end()
@@ -121,6 +133,8 @@ class _Parser:
         if kind == "number":
             return Number(float(value))
         if kind == "alias":
+            if value in FUNCTIONS:
+                return self.function(value, position)
             return Pi() if value == "pi" else Alias(value)
         if value == "-":
             return Neg(self.factor())
@@ -131,6 +145,22 @@ class _Parser:
             self.take()
             return node
         raise FormulaSyntaxError(f"{value!r} where a value belongs", position)
+
+
+    def function(self, name: str, position: int) -> Node:
+        if not self.is_symbol("("):
+            raise FormulaSyntaxError(f"{name!r} is a function: it needs its arguments in brackets", self.peek()[2])
+        self.take()
+        arguments = [self.formula()]
+        while self.is_symbol(","):
+            self.take()
+            arguments.append(self.formula())
+        if not self.is_symbol(")"):
+            raise FormulaSyntaxError("a bracket is not closed", self.peek()[2])
+        if len(arguments) < 2:
+            raise FormulaSyntaxError(f"{name!r} needs two or more arguments", self.peek()[2])
+        self.take()
+        return Function(name, tuple(arguments))
 
 
 def parse(text: str) -> Node:
@@ -155,6 +185,9 @@ def aliases(node: Node) -> tuple[str, ...]:
         elif isinstance(n, Binary):
             walk(n.left)
             walk(n.right)
+        elif isinstance(n, Function):
+            for argument in n.arguments:
+                walk(argument)
 
     walk(node)
     return tuple(found)
@@ -170,6 +203,8 @@ def degree(node: Node, varying: Iterable[str]) -> int:
             return int(n.name in varying)
         if isinstance(n, Neg):
             return deg(n.operand)
+        if isinstance(n, Function):
+            return max(deg(a) for a in n.arguments)         # piecewise linear: as linear as its arguments
         if isinstance(n, Binary):
             left, right = deg(n.left), deg(n.right)
             if n.op in "+-":
@@ -180,3 +215,16 @@ def degree(node: Node, varying: Iterable[str]) -> int:
         return 0
 
     return deg(node)
+
+
+def piecewise(node: Node, varying: Iterable[str]) -> bool:
+    """Whether a ``min`` or ``max`` has an argument that depends on one of the aliases ``varying`` (a state that changes):
+    linear pieces, but not a linear formula, where the condition is watched over time (section 5.5)."""
+    varying = frozenset(varying)
+    if isinstance(node, Function):
+        return degree(node, varying) > 0 or any(piecewise(a, varying) for a in node.arguments)
+    if isinstance(node, Neg):
+        return piecewise(node.operand, varying)
+    if isinstance(node, Binary):
+        return piecewise(node.left, varying) or piecewise(node.right, varying)
+    return False

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from modplan.execution import FormulaSyntaxError, Vocabulary, aliases, degree, parse, read
+from modplan.execution import FormulaSyntaxError, Vocabulary, aliases, degree, parse, piecewise, read
 from modplan.execution.model import SEVERITIES
 from modplan.execution.vocabulary import DEFAULT_FILE
 
@@ -110,6 +110,40 @@ def test_pi_is_not_an_alias_but_a_name_that_begins_with_it_is():
     assert _ast("2 * pi") == {"*": [n(2), {"pi": True}]}
     assert _ast("pi2") == {"alias": "pi2"}
     assert aliases(parse("pi * r * r + r")) == ("r",)
+
+
+def test_min_and_max_take_two_or_more_arguments_and_list_every_one():
+    assert _ast("max(2, a / b)") == {"max": [n(2), {"/": [{"alias": "a"}, {"alias": "b"}]}]}
+    assert _ast("max(2, a / b, 0.5)") == {"max": [n(2), {"/": [{"alias": "a"}, {"alias": "b"}]}, n(0.5)]}
+    assert _ast("min ( 1 ,2 )") == {"min": [n(1), n(2)]}
+    assert _ast("min(max(1, x), 3) - y") == {"-": [{"min": [{"max": [n(1), {"alias": "x"}]}, n(3)]}, {"alias": "y"}]}
+    assert _ast("2 * max(1, 2) + 1") == {"+": [{"*": [n(2), {"max": [n(1), n(2)]}]}, n(1)]}
+
+
+def test_min_and_max_are_not_aliases_but_a_name_that_begins_with_them_is():
+    assert _ast("minimum + max2") == {"+": [{"alias": "minimum"}, {"alias": "max2"}]}
+    assert aliases(parse("max(a, min(b, a)) + c")) == ("a", "b", "c")
+
+
+@pytest.mark.parametrize("text, position", [
+    ("max(1)", 5), ("min()", 4), ("min(1,)", 6), ("max 1", 4), ("max", 3), ("min(1, 2", 8), ("min(1 2)", 6), ("1, 2", 1), ("max(,1)", 4),
+])
+def test_a_syntax_error_in_a_function_carries_its_position(text, position):
+    with pytest.raises(FormulaSyntaxError) as raised:
+        parse(text)
+    assert raised.value.position == position
+
+
+def test_a_min_or_max_is_as_linear_as_its_arguments_and_piecewise_over_a_state_that_changes():
+    varying = {"V"}
+    assert degree(parse("max(2, V / 3)"), varying) == 1
+    assert degree(parse("max(2, V * V)"), varying) == 2
+    assert degree(parse("max(2, K / V)"), varying) == 2
+    assert degree(parse("min(K, 4) * 2"), varying) == 0
+    assert piecewise(parse("max(2, V / 3) + 1"), varying) is True
+    assert piecewise(parse("1 - min(V, 3)"), varying) is True
+    assert piecewise(parse("max(2, K / 3) + V"), varying) is False
+    assert piecewise(parse("V + 1"), varying) is False
 
 
 @pytest.mark.parametrize("text, value", [("1.5e-3", 0.0015), ("2E+2", 200.0), ("1e3", 1000.0), ("007", 7.0), ("0.25", 0.25)])
