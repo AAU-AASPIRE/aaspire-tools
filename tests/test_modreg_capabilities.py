@@ -33,27 +33,6 @@ def resolve(envs: list[dict], reference: dict) -> dict | None:
     return None
 
 
-def _text(node, parent: int = 0) -> str:
-    """The formula of an Expression's tree as text: a leaf by its name (a property of the capability, a parameter, a state's meaning)."""
-    if isinstance(node, execution.Apply):
-        if node.op in ("min", "max"):
-            return f"{node.op}({', '.join(_text(a) for a in node.args)})"
-        if node.op == "neg":
-            return "-" + _text(node.args[0], 3)
-        precedence = 1 if node.op in "+-" else 2
-        text = f" {node.op} ".join(_text(a, precedence if i == 0 else precedence + 1) for i, a in enumerate(node.args))
-        return f"({text})" if precedence < parent else text
-    if isinstance(node, execution.Pi):
-        return "pi"
-    if isinstance(node, execution.Literal):
-        return f"{node.value:g}"
-    if isinstance(node, execution.Element):
-        return node.path.split("/")[-2]
-    if isinstance(node, execution.State):
-        return node.property.rsplit("/", 1)[-1]
-    return node.variable
-
-
 def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, str]]:
     """What the capability ``item``/``name`` needs, does and keeps, as the execution model says it: (phase, the property of the
     state, the operator, the operand: a value, the property or parameter it names, or the formula), sorted."""
@@ -66,7 +45,7 @@ def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, s
             return str(o.value).lower() if isinstance(o.value, bool) else str(o.value)
         if isinstance(o, execution.Element):
             return o.path.split("/")[-2]
-        return _text(o.root) if isinstance(o, execution.FormulaOperand) else o.variable
+        return o.text if isinstance(o, execution.FormulaOperand) else o.variable
     found = [(phase, t.property.rsplit("/", 1)[-1], t.op, operand(t.operand))
              for phase in ("pre", "invariant", "during", "end") for t in getattr(capability, phase)]
     return sorted(found)
@@ -137,7 +116,7 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
     its rim, and how deep it is in the liquid; and still), as conditions and effects: no state is a property of the capability."""
     dosing = at(capabilities_of(filling, "Pump"), "Pump", "Dosing")
     assert terms(filling, "Pump", "Dosing") == [
-        ("during", "OutletImmersion", "assign", "Position - NestPosition + InnerBottomHeight + 1000 * ContentVolume / "
+        ("during", "OutletImmersion", "assign", "LinearAxisPosition - NestPosition + InnerBottomHeight + 1000 * ContentVolume / "
                                                 "(pi * InnerDiameter * InnerDiameter / 4)"),
         ("end", "ContentVolume", "increase", "Volume"), ("end", "Weighed", "assign", "false"),
         ("invariant", "Position", "geq", "NestPosition - RimHeight + InsertDepth"),

@@ -1,6 +1,6 @@
 """modplan's reader of the execution model (``modplan.execution``) against the shared fixtures in aas-model
-(``tests/fixtures/execution/``, section 15 of its ``docs/execution-model.md``), what the validator asks of an Expression's tree, and
-aas-model's example AASs. Needs aas-model beside this repository (or $AAS_MODEL), the lab vocabulary (ontologies beside it, or
+(``tests/fixtures/execution/``, section 15 of its ``docs/execution-model.md``), the formula functions of the validator (``modplan.grammar``), and aas-model's
+example AASs. Needs aas-model beside this repository (or $AAS_MODEL), the lab vocabulary (ontologies beside it, or
 $LAB_VOCABULARY) and rdflib."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from modplan.execution import Apply, Literal, Pi, State, SubjectRef, Vocabulary, degree, piecewise, read
+from modplan.execution import Vocabulary, aliases, degree, parse, piecewise, read
 from modplan.execution.model import SEVERITIES
 from modplan.execution.vocabulary import DEFAULT_FILE
 
@@ -79,56 +79,52 @@ def test_the_reader_does_not_raise_on_what_is_not_an_environment():
         assert read(broken, Vocabulary()).to_canonical()["capabilities"] == {}
 
 
-# ── what the validator asks of an Expression's tree ─────────────────────────
+# ── the formula parser ───────────────────────────────────────────────────────
 
-def _tree(ast: dict):
-    """The tree of the reading for the canonical AST ``ast``, whose leaves are numbers, ``{"pi": True}`` and ``{"state": name}``."""
-    key, value = next(iter(ast.items()))
-    if key == "number":
-        return Literal("number", value, "xs:double")
-    if key == "pi":
-        return Pi()
-    if key == "state":
-        return State(SubjectRef(0), value)
-    return Apply(key, tuple(_tree(a) for a in ([value] if key == "neg" else value)))
-
-
-def _varying(*names):
-    return lambda leaf: isinstance(leaf, State) and leaf.property in names
-
-
-def _state(name: str) -> dict:
-    return {"state": name}
-
-
-def test_a_min_or_max_is_as_linear_as_its_arguments_and_piecewise_over_a_state_that_changes():
-    v, k = _state("V"), _state("K")
-    varying = _varying("V")
-    assert degree(_tree({"max": [n(2), {"/": [v, n(3)]}]}), varying) == 1
-    assert degree(_tree({"max": [n(2), {"*": [v, v]}]}), varying) == 2
-    assert degree(_tree({"max": [n(2), {"/": [k, v]}]}), varying) == 2
-    assert degree(_tree({"*": [{"min": [k, n(4)]}, n(2)]}), varying) == 0
-    assert piecewise(_tree({"+": [{"max": [n(2), {"/": [v, n(3)]}]}, n(1)]}), varying) is True
-    assert piecewise(_tree({"-": [n(1), {"min": [v, n(3)]}]}), varying) is True
-    assert piecewise(_tree({"+": [{"max": [n(2), {"/": [k, n(3)]}]}, v]}), varying) is False
-    assert piecewise(_tree({"+": [v, n(1)]}), varying) is False
-
-
-def test_the_degree_is_in_the_leaves_that_vary():
-    v, w, k, l = _state("V"), _state("W"), _state("K"), _state("L")
-    varying = _varying("V", "W")
-    assert degree(_tree({"+": [{"*": [n(2), v]}, k]}), varying) == 1
-    assert degree(_tree({"/": [{"*": [k, l, n(4)]}, n(4)]}), varying) == 0
-    assert degree(_tree({"*": [v, w]}), varying) == 2
-    assert degree(_tree({"*": [v, n(2), w]}), varying) == 2                   # a times of several adds up
-    assert degree(_tree({"/": [k, v]}), varying) == 2
-    assert degree(_tree({"/": [v, k]}), varying) == 1
-    assert degree(_tree({"*": [{"neg": {"+": [v, n(1)]}}, k]}), varying) == 1
-    assert degree(_tree({"*": [{"pi": True}, n(3)]}), varying) == 0
+def _ast(text: str) -> dict:
+    return parse(text).to_canonical()
 
 
 def n(x: float) -> dict:
     return {"number": x}
+
+
+def test_pi_is_not_an_alias_but_a_name_that_begins_with_it_is():
+    assert _ast("2 * pi") == {"*": [n(2), {"pi": True}]}
+    assert _ast("pi2") == {"alias": "pi2"}
+    assert aliases(parse("pi * r * r + r")) == ("r",)
+
+
+def test_min_and_max_are_not_aliases_but_a_name_that_begins_with_them_is():
+    assert _ast("minimum + max2") == {"+": [{"alias": "minimum"}, {"alias": "max2"}]}
+    assert aliases(parse("max(a, min(b, a)) + c")) == ("a", "b", "c")
+
+
+def test_a_min_or_max_is_as_linear_as_its_arguments_and_piecewise_over_a_state_that_changes():
+    varying = {"V"}
+    assert degree(parse("max(2, V / 3)"), varying) == 1
+    assert degree(parse("max(2, V * V)"), varying) == 2
+    assert degree(parse("max(2, K / V)"), varying) == 2
+    assert degree(parse("min(K, 4) * 2"), varying) == 0
+    assert piecewise(parse("max(2, V / 3) + 1"), varying) is True
+    assert piecewise(parse("1 - min(V, 3)"), varying) is True
+    assert piecewise(parse("max(2, K / 3) + V"), varying) is False
+    assert piecewise(parse("V + 1"), varying) is False
+
+
+def test_the_degree_is_in_the_aliases_that_vary():
+    varying = {"V", "W"}
+    assert degree(parse("2 * V + K"), varying) == 1
+    assert degree(parse("K * L / 4"), varying) == 0
+    assert degree(parse("V * W"), varying) == 2
+    assert degree(parse("K / V"), varying) == 2
+    assert degree(parse("V / K"), varying) == 1
+    assert degree(parse("-(V + 1) * K"), varying) == 1
+    assert degree(parse("pi * 3"), varying) == 0
+
+
+def test_the_aliases_are_listed_in_order_each_once():
+    assert aliases(parse("b + a * b - c")) == ("b", "a", "c")
 
 
 # ── the examples ─────────────────────────────────────────────────────────────

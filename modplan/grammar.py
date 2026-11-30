@@ -1,24 +1,24 @@
-"""The text grammar of formulas: the authoring grammar of section 5.5 of ``docs/execution-model.md`` (it is not a model rule: no
-reader of an AAS parses text), and the vocabulary's constraints (``modplan.expression``).
+"""The text grammar of formulas (section 5.5 of ``docs/execution-model.md``): the formula of an AAS (the reader of ``modplan.execution``
+and the validator), a module specification's, and the vocabulary's constraints (``modplan.expression``).
 
     Formula ::= Term (("+" | "-") Term)*
     Term    ::= Factor (("*" | "/") Factor)*
     Factor  ::= Number | "pi" | Name | Function | "(" Formula ")" | "-" Factor
     Function ::= ("min" | "max") "(" Formula ("," Formula)+ ")"     two or more arguments
     Number  ::= Digit+ ("." Digit+)? ([eE] [+-]? Digit+)?
-    Name    ::= [A-Za-z_] [A-Za-z0-9_]*          bound by the format to what it stands for; "pi", "min" and "max" are not names
+    Name    ::= [A-Za-z_] [A-Za-z0-9_]*          an idShort in the formula's Arguments; "pi", "min" and "max" are not names
 
 Whitespace between tokens is ignored. ``parse`` gives the tree, operators left-associative as parsed (``Binary.bracketed`` marks a
-group the text put in brackets); a formula that does not parse raises a ``FormulaSyntaxError`` that says where. modreg turns the tree
-into the Expression of the AAS when it writes a module specification (``modreg.expressions``), and modplan's ``expression`` into the
-tuples of its constraints.
+group the text put in brackets); a formula that does not parse raises a ``FormulaSyntaxError`` that says where. ``aliases`` are
+the names a formula uses, ``degree`` its degree in some of them (what the validator's ``formula.linear`` asks) and ``piecewise`` whether a
+``min`` or ``max`` is over one.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from typing import Union
+from typing import Iterable, Union
 
 _TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>\S))")
 
@@ -50,7 +50,7 @@ class Name:
     name: str
 
     def to_canonical(self) -> dict:
-        return {"name": self.name}
+        return {"alias": self.name}
 
 
 @dataclass(frozen=True)
@@ -173,3 +173,60 @@ def parse(text: str) -> Node:
     if kind is not None:
         raise FormulaSyntaxError(f"{value!r} after the end of the formula", position)
     return node
+
+
+def aliases(node: Node) -> tuple[str, ...]:
+    """The names the formula uses, in order of appearance, each once (``pi`` is none)."""
+    found: list[str] = []
+
+    def walk(n: Node) -> None:
+        if isinstance(n, Name) and n.name not in found:
+            found.append(n.name)
+        elif isinstance(n, Neg):
+            walk(n.operand)
+        elif isinstance(n, Binary):
+            walk(n.left)
+            walk(n.right)
+        elif isinstance(n, Function):
+            for argument in n.arguments:
+                walk(argument)
+
+    walk(node)
+    return tuple(found)
+
+
+def degree(node: Node, varying: Iterable[str]) -> int:
+    """The degree of the formula in the names ``varying``: 0 for a constant, 1 for a linear formula; a product of two of them has
+    degree 2, and so has a division by one."""
+    varying = frozenset(varying)
+
+    def deg(n: Node) -> int:
+        if isinstance(n, Name):
+            return int(n.name in varying)
+        if isinstance(n, Neg):
+            return deg(n.operand)
+        if isinstance(n, Function):
+            return max(deg(a) for a in n.arguments)         # piecewise linear: as linear as its arguments
+        if isinstance(n, Binary):
+            left, right = deg(n.left), deg(n.right)
+            if n.op in "+-":
+                return max(left, right)
+            if n.op == "*":
+                return left + right
+            return left if right == 0 else 2
+        return 0
+
+    return deg(node)
+
+
+def piecewise(node: Node, varying: Iterable[str]) -> bool:
+    """Whether a ``min`` or ``max`` has an argument that depends on one of the names ``varying`` (a state that changes): linear
+    pieces, but not a linear formula, where the condition is watched over time (section 5.5)."""
+    varying = frozenset(varying)
+    if isinstance(node, Function):
+        return degree(node, varying) > 0 or any(piecewise(a, varying) for a in node.arguments)
+    if isinstance(node, Neg):
+        return piecewise(node.operand, varying)
+    if isinstance(node, Binary):
+        return piecewise(node.left, varying) or piecewise(node.right, varying)
+    return False

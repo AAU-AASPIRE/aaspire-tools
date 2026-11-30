@@ -24,30 +24,30 @@ def test_multiplication_binds_tighter_than_addition_and_brackets_override():
 def test_operators_of_one_level_are_left_associative():
     assert _ast("8 - 3 - 2") == {"-": [{"-": [n(8), n(3)]}, n(2)]}
     assert _ast("8 / 4 / 2") == {"/": [{"/": [n(8), n(4)]}, n(2)]}
-    assert _ast("a * b / c") == {"/": [{"*": [{"name": "a"}, {"name": "b"}]}, {"name": "c"}]}
+    assert _ast("a * b / c") == {"/": [{"*": [{"alias": "a"}, {"alias": "b"}]}, {"alias": "c"}]}
 
 
 def test_a_unary_minus_belongs_to_the_factor_after_it():
     assert _ast("-2 * 3") == {"*": [{"neg": n(2)}, n(3)]}
     assert _ast("2 - -3") == {"-": [n(2), {"neg": n(3)}]}
-    assert _ast("--x") == {"neg": {"neg": {"name": "x"}}}
+    assert _ast("--x") == {"neg": {"neg": {"alias": "x"}}}
 
 
 def test_pi_is_not_a_name_but_a_name_that_begins_with_it_is():
     assert _ast("2 * pi") == {"*": [n(2), {"pi": True}]}
-    assert _ast("pi2") == {"name": "pi2"}
+    assert _ast("pi2") == {"alias": "pi2"}
 
 
 def test_min_and_max_take_two_or_more_arguments_and_list_every_one():
-    assert _ast("max(2, a / b)") == {"max": [n(2), {"/": [{"name": "a"}, {"name": "b"}]}]}
-    assert _ast("max(2, a / b, 0.5)") == {"max": [n(2), {"/": [{"name": "a"}, {"name": "b"}]}, n(0.5)]}
+    assert _ast("max(2, a / b)") == {"max": [n(2), {"/": [{"alias": "a"}, {"alias": "b"}]}]}
+    assert _ast("max(2, a / b, 0.5)") == {"max": [n(2), {"/": [{"alias": "a"}, {"alias": "b"}]}, n(0.5)]}
     assert _ast("min ( 1 ,2 )") == {"min": [n(1), n(2)]}
-    assert _ast("min(max(1, x), 3) - y") == {"-": [{"min": [{"max": [n(1), {"name": "x"}]}, n(3)]}, {"name": "y"}]}
+    assert _ast("min(max(1, x), 3) - y") == {"-": [{"min": [{"max": [n(1), {"alias": "x"}]}, n(3)]}, {"alias": "y"}]}
     assert _ast("2 * max(1, 2) + 1") == {"+": [{"*": [n(2), {"max": [n(1), n(2)]}]}, n(1)]}
 
 
 def test_min_and_max_are_not_names_but_a_name_that_begins_with_them_is():
-    assert _ast("minimum + max2") == {"+": [{"name": "minimum"}, {"name": "max2"}]}
+    assert _ast("minimum + max2") == {"+": [{"alias": "minimum"}, {"alias": "max2"}]}
 
 
 @pytest.mark.parametrize("text, position", [
@@ -83,3 +83,4 @@ def test_a_group_in_brackets_is_marked_and_a_chain_is_not():
     assert not chain.left.bracketed and group.right.bracketed and not group.bracketed
     assert parse("(a + b) + c").left.bracketed
     assert chain != group
+

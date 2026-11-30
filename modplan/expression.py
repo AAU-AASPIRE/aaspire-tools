@@ -185,26 +185,6 @@ def formula(text: str) -> Formula:
     return Formula(_tree(node), " ".join(text.split()))
 
 
-PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2, "neg": 3}
-
-
-def written(node, parent: int = 0) -> str:
-    """The text of a tree in the grammar (``formula`` reads it back to the same tree): brackets only where the tree needs them."""
-    if isinstance(node, float):
-        return f"{node:g}"
-    if isinstance(node, str):
-        return node
-    op, *parts = node
-    if op in grammar.FUNCTIONS:
-        return f"{op}({', '.join(written(p) for p in parts)})"
-    precedence = PRECEDENCE[op]
-    if op == "neg":
-        text = "-" + written(parts[0], precedence)
-    else:       # left-associative: the right argument of the same level needs brackets
-        text = f"{written(parts[0], precedence)} {op} {written(parts[1], precedence + 1)}"
-    return f"({text})" if precedence < parent else text
-
-
 def _tree(node) -> tuple | float | str:
     if isinstance(node, grammar.Number):
         return float(node.value)

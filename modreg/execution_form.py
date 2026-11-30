@@ -10,16 +10,15 @@ in the capability's CapabilityRelations:
   `unchanged`: a Condition `unchanged`;
 - a Post `= v`: an Effect `assign` in EffectSet/End; `+= x`: `increase`; `measured`: `measured`; `given`: `assign` of the value of
   the realizing Operation's parameter;
-- an Invariant `= formula` that no Post sets (a defined quantity: OutletImmersion): an Effect `assign` with the Expression in
+- an Invariant `= formula` that no Post sets (a defined quantity: OutletImmersion): an Effect `assign` with the Formula in
   EffectSet/During;
 - a property that is the rate of what an End effect changes (lab:rateOf): the Rate of that effect;
-- a primitive's Completion After: the Duration, a Value or an Expression over the skill's parameters.
+- a primitive's Completion After: the Duration, a Value or a Formula over the skill's parameters.
 
 Who a term is about is a **subject** of the capability (its Subjects): the component's own AAS for its state, another
 component's AAS for the state of that one, the products' asset type for a property of the unit being processed. A name of a constraint
-that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula is written as an
-Expression (`modreg.expressions`: the module spec's text parsed once into the tree), such a name becoming a reference to the subject
-with the property as its supplemental semantic id. Every state of a fixed subject that a term
+that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
+text, such a name becoming an Argument that references the subject, with the property as its supplemental semantic id. Every state of a fixed subject that a term
 reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`): **observed** where the module publishes it as a
 data point (the axis's position and homed flag, the scale's weight), the AAS's AIMC mapping (`Describer.observed`) then
 reading the data point and sinking it into the variable (a component's AAS has its own mapping, reading the module's interface: the
@@ -35,8 +34,8 @@ import re
 
 from aas_model.submodel_templates.execution import (
     SYMBOL_NAMES, ConditionOperator, ConditionSet, DuringTerms, EffectOperator, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject,
-    ExprReference, InvariantTerms, PreTerms, Rate, StateCondition, StateEffect, Subjects, TermSubject, TermValue,
-    TermValueReference,
+    FormulaArgument, FormulaArguments, InvariantTerms, PreTerms, Rate, StateCondition, StateEffect, Subjects, TermFormula,
+    TermSubject, TermValue, TermValueReference,
 )
 from aas_model.submodel_templates.knowledge import Knowledge, StateVariable, StateVariableCardinality, StateVariableValueType
 from aas_model.constants import PRODUCT_ASSET_TYPE
@@ -46,7 +45,6 @@ from modgen.spec import Skill
 from modplan.execution import Vocabulary as StateVocabulary
 from modplan.expression import Formula, parse
 
-from .expressions import expression
 from .profile import SKILLS, SMC, component_identity, meaning, text
 
 SELF, UNIT = "self", "unit"        # the subjects that are no component: the capability's own resource, the unit of the product
@@ -201,19 +199,19 @@ class Form:
             return None
         return self.operation_variable(name) or self.box.at((SMC, "PropertySet"), (SMC, name), self.box.value_of(name))
 
-    def bind(self, name: str) -> ExprReference:
-        """The reference for a name of a formula: a property of the capability, or a property of a subject."""
+    def argument(self, name: str) -> FormulaArgument:
+        """The Argument for a name of a formula: a property of the capability, or a property of a subject."""
         if name in self.box.properties:
-            return ExprReference(value=self.reference(name))
+            return FormulaArgument(value=self.reference(name))
         if name in self.states:
             subject, meant = self.states[name]
             self.declare(subject, meant)
-            return ExprReference(value=self.subject_ref(subject), supplemental_semantic_ids=[meaning(meant)])
+            return FormulaArgument(value=self.subject_ref(subject), supplemental_semantic_ids=[meaning(meant)])
         raise ValueError(f"{self.box.name}: {name} is neither a property of the capability nor a state it is about")
 
     def operand(self, e, duration: bool = False) -> dict:
-        """The operand of an atom for the expression `e`: a literal, a reference, or an Expression written from the formula's text (a
-        Duration has no reference: a name is a formula of its own)."""
+        """The operand of an atom for the expression `e`: a literal, a reference, or a formula with its Arguments (a Duration has no
+        reference: a name is a formula of its own)."""
         o = e.operand
         if isinstance(o, bool):
             return {"Value": TermValue(value=text(o), value_type="xs:boolean")}
@@ -222,9 +220,9 @@ class Form:
         if isinstance(o, str) and o in self.box.properties and not duration:
             return {"ValueReference": TermValueReference(value=self.reference(o))}
         if isinstance(o, str):                                # a name that is a state, or a Duration's: a formula of its own
-            return {"Expression": expression(o, self.bind)}
+            return {"Formula": TermFormula(value=o), "Arguments": FormulaArguments(argument={o: self.argument(o)})}
         assert isinstance(o, Formula)
-        return {"Expression": expression(o.text, self.bind)}
+        return {"Formula": TermFormula(value=o.text), "Arguments": FormulaArguments(argument={name: self.argument(name) for name in o.names})}
 
     # -- constraints ------------------------------------------------------------------------
 

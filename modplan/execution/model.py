@@ -10,7 +10,7 @@ set, the number of mappings that sink into a variable) is in the fields beside.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional, Union
 
 from aas_model.constants import BASE_URL, LAB
@@ -24,6 +24,7 @@ SEVERITIES = {
     "structure.kind": "error", "structure.meaning": "error", "structure.operand": "error", "structure.rate": "error",
     "structure.not-arity": "error", "structure.placement": "error", "structure.subject-name": "error",
     "reference.unresolved": "error", "reference.subject": "error", "reference.scope": "error",
+    "formula.syntax": "error", "formula.alias": "error", "formula.unused": "warning",
 }
 
 
@@ -148,8 +149,7 @@ class Element:
 
 @dataclass(frozen=True)
 class State:
-    """The property (a meaning) of a subject, read as a leaf of an Expression: a reference to the subject with the meaning as its
-    supplemental semanticId."""
+    """The property (a meaning) of a subject, read in a formula's Arguments."""
     subject: Union[SubjectRef, VariableRef]
     property: str
 
@@ -160,41 +160,20 @@ class State:
 
 
 @dataclass(frozen=True)
-class Pi:
-    """The Symbol ``nums1#pi`` of an Expression."""
-
-    def to_canonical(self) -> dict:
-        return {"pi": True}
-
-
-@dataclass(frozen=True)
-class Apply:
-    """An operation of an Expression (MathML ``apply``), by the key of the reading: ``+`` ``-`` ``*`` ``/`` ``neg`` ``min``
-    ``max``; its arguments in order, each an Apply, a Pi, or a leaf (a Literal, an operand; None where the leaf did not read)."""
-    op: str
-    args: tuple
-
-    def to_canonical(self) -> dict:
-        parts = [None if a is None else a.to_canonical() for a in self.args]
-        return {"neg": parts[0]} if self.op == "neg" else {self.op: parts}
-
-
-@dataclass(frozen=True)
 class FormulaOperand:
-    """An Expression (5.5): the tree of its one node (None where the tree is malformed, which the reader has reported), and its
-    ``leaves``, each with the idShort path of its element, in reading order (None: it did not resolve). The path is for the
-    validator's findings and is no part of what a formula is."""
-    root: Optional[object]                                  # an Apply, a Pi, or a leaf operand
-    leaves: tuple[tuple[str, Optional["Operand"]], ...] = field(default=(), compare=False)
-    path: str = field(default="", compare=False)
+    """A formula (``text``, and ``ast`` where it parses) and the operand each of its names stands for (its Arguments)."""
+    text: str
+    ast: Optional[object]                                   # a grammar.Node
+    arguments: tuple[tuple[str, Optional["Operand"]], ...]
 
     def to_canonical(self) -> dict:
-        return {"formula": None if self.root is None else self.root.to_canonical()}
+        return {"formula": None if self.ast is None else self.ast.to_canonical(),
+                "arguments": {name: None if argument is None else argument.to_canonical() for name, argument in self.arguments}}
 
 
 @dataclass(frozen=True)
 class MetricValue:
-    """What a Use of a goal's Metric stands for besides a subject's state: the plan's ``total-time`` or ``total-cost`` (8.3)."""
+    """What an Argument of a goal's Metric stands for besides a subject's state: the plan's ``total-time`` or ``total-cost`` (8.3)."""
     metric: str                                             # total-time or total-cost
 
     def to_canonical(self) -> dict:
@@ -457,7 +436,7 @@ class Preference:
 
 @dataclass(frozen=True)
 class Metric:
-    """What a plan is judged by (8.3): a direction and a formula whose leaves are metric values, penalties and states. A leaf
+    """What a plan is judged by (8.3): a direction and a formula whose Arguments are metric values, penalties and states. An Argument
     that is none of these has the operand None (the validator's ``metric.unknown``)."""
     direction: Optional[str]
     operand: Optional[FormulaOperand]
