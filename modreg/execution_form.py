@@ -18,9 +18,13 @@ Who a term is about is a **subject** of the capability (its Subjects): the compo
 component's AAS for the state of that one, the products' asset type for a property of the unit being processed. A name of the
 old form that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
 text, such a name becoming the alias of a Use that reads the subject's property. Every state of a fixed subject that a term
-reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`) as an asserted variable: whether the old
-SameProperty link to a data point becomes an AIMC sink into the variable (observed) is for later. What stays in the
-ConstraintSet is what is for matching: a constraint about a property that is no state (rule `constraint.state`).
+reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`): **observed** where the old form linked it to a
+data point with SameProperty (the axis's position and homed flag, the scale's weight), the AAS's AIMC mapping (`Describer.observed`) then
+reading the data point and sinking it into the variable (a component's AAS has its own mapping, reading the module's interface: the
+validator wants the one mapping in the same AAS); **asserted** otherwise (what only effects change: a scale's Tared). A Duration is
+written where the skill's Completion is an After (the device runs for exactly that time, so it is the action's duration, spec 5.7);
+a move or a closed-loop run has none, and its time is what its Rates imply. What stays in the ConstraintSet is what is for matching: a
+constraint about a property that is no state (rule `constraint.state`).
 """
 from __future__ import annotations
 
@@ -81,12 +85,18 @@ class Declarations:
     """The state variables the terms of a module's capabilities read or change, by the component whose AAS declares them (None:
     the module's): the meanings (local names) in the order the terms found them."""
     found: dict[str | None, dict[str, None]] = field(default_factory=dict)
+    points: dict[tuple[str | None, str], str] = field(default_factory=dict)      # (item, meaning) -> the data point that is its value
 
     def add(self, item: str | None, prop: str) -> None:
         self.found.setdefault(item, {})[prop] = None
 
+    def observed(self, item: str | None) -> dict[str, str]:
+        """The variables of `item` that are observed: each with the data point whose mapping sinks into it (the old form's
+        SameProperty link of the state to a data point)."""
+        return {prop: self.points[(item, prop)] for prop in self.found.get(item, ()) if (item, prop) in self.points}
+
     def knowledge(self, item: str | None) -> Knowledge | None:
-        """The Knowledge that declares `item`'s variables (an asserted variable each), with the value type and cardinality the
+        """The Knowledge that declares `item`'s variables (asserted, or observed if a mapping sinks into it: `observed`), with the value type and cardinality the
         vocabulary gives its meaning (what it does not give is left out); None if there are none."""
         if not self.found.get(item):
             return None
@@ -163,9 +173,12 @@ class Form:
         return self.box.at((SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"),
                            ("ReferenceElement", str(self.subject(key))))
 
-    def state(self, name: str, subject: str, meant: str | None) -> None:
-        """The name `name` of the old form is the property `meant` of `subject`."""
+    def state(self, name: str, subject: str, meant: str | None, point: str | None = None) -> None:
+        """The name `name` of the old form is the property `meant` of `subject`; `point`: the data point that is its value (the
+        old form linked the state to it), which makes the variable observed."""
         self.states[name] = (SELF if subject == self.own else subject, meant or name)
+        if point is not None:
+            self.execution.declared.points[(self.own if subject in (SELF, self.own) else subject, meant or name)] = point
 
     def declare(self, key: str, prop: str) -> None:
         """The state `prop` of a fixed subject is declared in its AAS (a unit's are its product type's)."""

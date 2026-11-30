@@ -96,7 +96,7 @@ class Container:
         self.properties[name] = container
         if self.form is not None:
             if field is not None:                                   # one that the module publishes: it is a state of the component too
-                self.form.state(name, SELF, property_meaning(container, name))
+                self.form.state(name, SELF, property_meaning(container, name), field.key[-1].value)
             return
         if field is not None:
             container.SameProperty = {"SameProperty": model.SameAs(
@@ -107,7 +107,7 @@ class Container:
         no property of the capability but the property ``meant`` of ``subject`` (SELF, UNIT or an item)."""
         if self.form is not None:
             if name not in self.properties:
-                self.form.state(name, subject, meant)
+                self.form.state(name, subject, meant, field.key[-1].value if field is not None else None)
             return
         kind = XSD.get(vocabulary().value_type(meant) or "number", "xs:double")
         self.add(name, model.StatedProperty(PropertyProperty={"Value": cd.PropertyProperty(

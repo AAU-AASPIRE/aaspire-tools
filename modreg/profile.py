@@ -838,6 +838,28 @@ class Describer:
         return Aimc(id_short="AssetInterfacesMappingConfiguration",
                     MappingConfigurations=AimcMappingConfigurations(value=mappings))
 
+    def observed(self, item: str | None):
+        """The mapping of the AAS of `item` (None: the module's) that keeps its observed state in the state store (execution
+        model, D36): each variable its Knowledge declares as observed is the value of a data point the module publishes, and the
+        mapping reads that point's property of the interface and sinks it into the variable (a DmpSink to
+        Variables/Knowledge/<variable>, the mapping's Lua returning the value under that SinkId). A component's AAS has no
+        interface of its own: its mapping reads the module's, and is the one mapping of the component's AAS that sinks into
+        its variables (the validator's `declaration.kind`: exactly one per variable, in the same AAS)."""
+        if self.written is None or not (found := self.written.declared.observed(item)):
+            return None
+        interface = AID.replace("{aas_id}", self.module_id) if item is not None else AID
+        sources, sinks, lines = [], [], []
+        for prop, point in found.items():
+            key = self.datapoints[point][0]
+            sources.append(source(point, path(interface, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"),
+                                              (SMC, key))))
+            sinks.append(sink(prop, path(DATA, (SMC, "Knowledge"), (SMC, prop))))
+            lines.append(f"        {prop} = sources.{point},")
+        return mapping_configuration(
+            id_short="ObservedState", sources=sources, sinks=sinks,
+            transformation=("-- The observed state of the AAS: each variable of its Knowledge is the value of the data point it is linked to\n"
+                            "function aimc_main(sources)\n    return {\n" + "\n".join(lines) + "\n    }\nend\n"))
+
     def capabilities(self) -> tuple[model.ModuleCapabilityDescription | None, dict[str, model.ModuleCapabilityDescription]]:
         """The Capability Descriptions (IDTA 02020): the module's, with the capabilities it offers,
         derived from its skills (``offers``), the facts of the machine the spec states for each, and
@@ -959,6 +981,12 @@ class Describer:
                     part.variables = Variables(id_short="Variables", Knowledge=knowledge)
             asset.variables.Knowledge = self.written.declared.knowledge(None)
         asset.asset_interfaces_mapping_configuration = self.mappings()
+        if (state := self.observed(None)) is not None:
+            asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(state)
+        for item, part in parts.items():
+            if (state := self.observed(item)) is not None:
+                part.asset_interfaces_mapping_configuration = Aimc(
+                    id_short="AssetInterfacesMappingConfiguration", MappingConfigurations=AimcMappingConfigurations(value=[state]))
         return [(Module.model_validate(asset.model_dump()), asset_id),
                 *[(Component.model_validate(part.model_dump()), component_identity(spec, item)[2])
                   for item, part in parts.items()]]
