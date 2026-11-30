@@ -247,24 +247,10 @@ def composed(module: dict, components: list[dict]) -> dict[str, dict]:
     return composition(described(module, components), realized, aas_ids) if realized else {}
 
 
-EXECUTION_RELATIONS = {"Subjects", "ConditionSet", "EffectSet"}
-
-
-def uses_execution(module: dict, components: list[dict]) -> bool:
-    """Whether the capabilities of the module or its components are written in the execution model (``modreg profile --execution``:
-    Subjects, ConditionSet and EffectSet in their CapabilityRelations) and not as the ConstraintSet of the old form."""
-    for env in (module, *components):
-        for held in children(submodel(env, "CapabilityDescription")):
-            for box in children(held):
-                if EXECUTION_RELATIONS & {r.get("idShort") for r in children(at(box, "CapabilityRelations"))}:
-                    return True
-    return False
-
-
 def domain_of(module: dict, components: list[dict], vocabulary=None):
-    """The planning domain of the module from its AAS, read in the form its capabilities are written in."""
-    from modplan.read import read, read_execution
-    return (read_execution if uses_execution(module, components) else read)(module, components, vocabulary)
+    """The planning domain of the module from its AAS, read from the execution model its capabilities are written in."""
+    from modplan.read import read
+    return read(module, components, vocabulary)
 
 
 def reached_offers(module: dict, components: list[dict], found: list[Offer]) -> list[Offer]:
@@ -318,12 +304,10 @@ def planned_offers(module: dict, components: list[dict], derived: set[str]) -> l
 
 
 def written(module: dict, components: list[dict], found: list[Offer]):
-    """What writing the offered capabilities in the execution model needs (``execution_form.Execution``), if the module is
-    described in it: the properties some Post sets, as ``Describer.capabilities`` finds them; None for the old form."""
+    """What writing the offered capabilities in the execution model needs (``execution_form.Execution``): the properties some Post
+    sets, as ``Describer.capabilities`` finds them."""
     from .capabilities import vocabulary
     from .execution_form import Execution, posted
-    if not uses_execution(module, components):
-        return None
     spec = described(module, components)
     classes = {vocabulary().realized(name) for name in spec.skills} | {o.name for o in found}
     return Execution(posted(spec, classes - {None}), module["assetAdministrationShells"][0]["id"])

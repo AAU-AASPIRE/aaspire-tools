@@ -1,4 +1,6 @@
-"""The language of a constraint: what a BasicConstraint holds (IDTA 02020; ARSO 0.11).
+"""The language of a constraint of a planning domain: the vocabulary's constraints of a capability's class and what a Domain holds.
+It was the language of the BasicConstraint of IDTA 02020 (ARSO 0.11), which the execution model replaced for what a capability needs and
+changes; the text of the vocabulary's constraints (``pprl:expression``) is still in it.
 
     <op> <operand>   op one of = != < <= > >= +=; the operand a number, true or false, the idShort
                      of another property of the capability (a parameter, a named value or a state),

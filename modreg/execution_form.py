@@ -1,9 +1,10 @@
 """A capability's conditions and effects in the execution model (docs/execution-model.md in aas-model), written from the
 constraints the module spec and the vocabulary state for it (Phase 2 of the execution plan).
 
-The old form is a ConstraintSet of BasicConstraint strings (`modreg.capabilities.Container`): each a Pre, Post or Invariant
-about a property of the capability, a state of the module or of the product being a property too. The new form says the same in
-the capability's CapabilityRelations:
+The constraints are first stated as the vocabulary and the module spec give them (`modreg.capabilities.Container`, the strings of
+`modplan.expression`): each a Pre, Post or Invariant about a property of the capability, a state of the module or of the product
+being a property too (the form of the BasicConstraint of IDTA 02020, which was the only form until 30 Nov 2026). They are written
+in the capability's CapabilityRelations:
 
 - a Pre or an Invariant comparison: a Condition of ConditionSet/Pre or /Invariant with the same operator; an Invariant
   `unchanged`: a Condition `unchanged`;
@@ -15,11 +16,11 @@ the capability's CapabilityRelations:
 - a primitive's Completion After: the Duration, a Value or a Formula over the skill's parameters.
 
 Who a term is about is a **subject** of the capability (its Subjects): the component's own AAS for its state, another
-component's AAS for the state of that one, the products' asset type for a property of the unit being processed. A name of the
-old form that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
+component's AAS for the state of that one, the products' asset type for a property of the unit being processed. A name of a constraint
+that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
 text, such a name becoming the alias of a Use that reads the subject's property. Every state of a fixed subject that a term
-reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`): **observed** where the old form linked it to a
-data point with SameProperty (the axis's position and homed flag, the scale's weight), the AAS's AIMC mapping (`Describer.observed`) then
+reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`): **observed** where the module publishes it as a
+data point (the axis's position and homed flag, the scale's weight), the AAS's AIMC mapping (`Describer.observed`) then
 reading the data point and sinking it into the variable (a component's AAS has its own mapping, reading the module's interface: the
 validator wants the one mapping in the same AAS); **asserted** otherwise (what only effects change: a scale's Tared). A Duration is
 written where the skill's Completion is an After (the device runs for exactly that time, so it is the action's duration, spec 5.7);
@@ -91,8 +92,7 @@ class Declarations:
         self.found.setdefault(item, {})[prop] = None
 
     def observed(self, item: str | None) -> dict[str, str]:
-        """The variables of `item` that are observed: each with the data point whose mapping sinks into it (the old form's
-        SameProperty link of the state to a data point)."""
+        """The variables of `item` that are observed: each with the data point whose mapping sinks into it (the data point the module publishes of the state)."""
         return {prop: self.points[(item, prop)] for prop in self.found.get(item, ()) if (item, prop) in self.points}
 
     def knowledge(self, item: str | None) -> Knowledge | None:
@@ -134,7 +134,7 @@ class Form:
 
     def __init__(self, box, spec, own: str | None, skill: str | None, decl: Skill | None, execution: Execution):
         self.box, self.spec, self.own, self.skill, self.decl, self.execution = box, spec, own, skill, decl, execution
-        self.states: dict[str, tuple[str, str]] = {}          # a name of the old form that is a state -> (subject, meaning)
+        self.states: dict[str, tuple[str, str]] = {}          # a name a constraint uses that is a state -> (subject, meaning)
         self.subjects: list[ExecutionSubject] = []
         self.index: dict[str, int] = {}
         self.pre: list = []
@@ -174,8 +174,8 @@ class Form:
                            ("ReferenceElement", str(self.subject(key))))
 
     def state(self, name: str, subject: str, meant: str | None, point: str | None = None) -> None:
-        """The name `name` of the old form is the property `meant` of `subject`; `point`: the data point that is its value (the
-        old form linked the state to it), which makes the variable observed."""
+        """The name `name` of a constraint is the property `meant` of `subject`; `point`: the data point that is its value (the module
+        publishes it), which makes the variable observed."""
         self.states[name] = (SELF if subject == self.own else subject, meant or name)
         if point is not None:
             self.execution.declared.points[(self.own if subject in (SELF, self.own) else subject, meant or name)] = point

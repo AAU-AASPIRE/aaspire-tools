@@ -1,8 +1,8 @@
 """A module's planning domain: its state, and its capabilities with what they need, do and keep.
 
-A **state variable** (``Var``) is a property of something: the data point of the module's
-Operational Data that a capability property names with SameProperty, the product in the module, or
-a component (ARSO 0.11, capabilities module). The capabilities of the module's components are the
+A **state variable** (``Var``) is a property of something: of the AAS of a resource (a component, or the
+module) or of the unit of the product (docs/execution-model.md: a Condition's or an Effect's subject and
+property, as ``modplan.read`` reads them). The capabilities of the module's components are the
 **actions**: each is realized by a primitive and states its preconditions (Pre), effects (Post)
 and invariants, each about one of its properties. An offered (process) capability is a **task**:
 its Pre and Post say what it needs of the product and does to it.
@@ -113,10 +113,9 @@ class Capability:
         return self.lookup(name, args, state)
 
     def duration(self, state: dict, args: dict) -> float | None:
-        """How long it runs from ``state`` with ``args``, in seconds. Read from the constraints (the old form): the longest of the
-        changes it makes at a rate (a move's way at its speed, a dose at its flow rate) and what its skill's Completion says
-        (``after``). Read from the execution model (``stated``, spec 5.7): the Duration, if it states one, whatever the rates
-        imply, else the longest of the rates' times. None if nothing tells."""
+        """How long it runs from ``state`` with ``args``, in seconds. With a Duration (``stated``, spec 5.7): the Duration, whatever the
+        rates imply; else the longest of the changes it makes at a rate (a move's way at its speed, a dose at its flow rate). None if
+        nothing tells."""
         found = None
         if self.stated and self.after is not None:
             took = self.operand(self.after, args, state)

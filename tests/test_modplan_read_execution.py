@@ -1,5 +1,5 @@
-"""The planning domain read from the execution model (`modplan.read.read_execution`): what it reads of a capability, and what it refuses.
-(That it is the domain the constraints give is test_modplan_roundtrip.)"""
+"""The planning domain read from the execution model (`modplan.read`): what it reads of a capability, and what it refuses.
+(The plans it gives are test_modplan_plans.)"""
 import copy
 from pathlib import Path
 import sys
@@ -8,7 +8,7 @@ import pytest
 
 from aas_model.constants import EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_POST
 from modplan.domain import PRODUCT, Var
-from modplan.read import Unsupported, read_execution
+from modplan.read import Unsupported, read
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_modreg_execution_form import built                                                      # noqa: E402
@@ -16,12 +16,12 @@ from test_modreg_execution_form import built                                    
 
 @pytest.fixture(scope="module")
 def filling():
-    _, _, envs = built("filling")
+    _, envs = built("filling")
     return envs
 
 
 def test_a_capability_is_read_from_its_terms(filling):
-    domain = read_execution(filling[0], filling[1:])
+    domain = read(filling[0], filling[1:])
     axis, dosing = Var("FillingLinearAxisAAS", "Position"), domain.capabilities["Dosing"]
     assert sorted(domain.capabilities) == ["Dosing", "Filling", "Positioning", "Referencing", "Taring", "Weighing"]
     assert (dosing.skill, dosing.component) == ("Dispense", "Pump")
@@ -53,7 +53,7 @@ def refuse(envs, change) -> str:
                 walk(v)
     walk(changed)
     with pytest.raises(Unsupported) as e:
-        read_execution(changed[0], changed[1:])
+        read(changed[0], changed[1:])
     return str(e.value)
 
 
@@ -109,8 +109,8 @@ def test_a_post_condition_is_a_goal_as_the_post_of_the_old_form_was(filling):
     (plan.goals). A Post condition `= v` is read as such a goal: Filling's `ContentVolume = FillVolume` as a Post condition instead of
     an End effect is the same constraint, and the same goals."""
     from modplan.plan import goals
-    domain = read_execution(filling[0], filling[1:])
-    moved = read_execution(*(lambda e: (e[0], e[1:]))(as_post_condition(filling, "Filling", keep_effect=False)))
+    domain = read(filling[0], filling[1:])
+    moved = read(*(lambda e: (e[0], e[1:]))(as_post_condition(filling, "Filling", keep_effect=False)))
     assert [(c.var, str(c.expression)) for c in moved.capabilities["Filling"].post] == [(Var(PRODUCT, "ContentVolume"), "= FillVolume")]
     assert moved.capabilities["Filling"].post == domain.capabilities["Filling"].post
     assert goals(moved, "Filling", {"FillVolume": 2.0}) == goals(domain, "Filling", {"FillVolume": 2.0}) == [(Var(PRODUCT, "ContentVolume"), 2.0)]
@@ -118,8 +118,8 @@ def test_a_post_condition_is_a_goal_as_the_post_of_the_old_form_was(filling):
 
 def test_a_post_condition_that_an_end_effect_establishes_adds_nothing(filling):
     """The check of an effect (same state, same value) is the effect: one constraint, so one goal."""
-    domain = read_execution(filling[0], filling[1:])
-    both = read_execution(*(lambda e: (e[0], e[1:]))(as_post_condition(filling, "Filling", keep_effect=True)))
+    domain = read(filling[0], filling[1:])
+    both = read(*(lambda e: (e[0], e[1:]))(as_post_condition(filling, "Filling", keep_effect=True)))
     assert both.capabilities["Filling"].post == domain.capabilities["Filling"].post
 
 
@@ -127,4 +127,4 @@ def test_a_post_condition_that_is_no_equality_is_refused(filling):
     """modplan has goals that are equalities (`plan.goals`); another Post condition has none: refused by name."""
     changed = as_post_condition(filling, "Filling", keep_effect=True, operator="less")
     with pytest.raises(Unsupported, match="Filling: modplan does not plan with the Post condition less"):
-        read_execution(changed[0], changed[1:])
+        read(changed[0], changed[1:])

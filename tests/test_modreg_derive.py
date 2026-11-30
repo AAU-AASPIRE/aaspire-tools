@@ -15,7 +15,6 @@ from modreg.offer import capabilities                                       # no
 from modreg.profile import lean                                             # noqa: E402
 from modreg.projection import project                                       # noqa: E402
 from test_modsync import composed                                           # noqa: E402
-from modreg import model, profile as profiles                               # noqa: E402
 from modsync import desired                                                 # noqa: E402
 from modsync.aasjson import at, submodel                                    # noqa: E402
 from test_modreg_execution_form import NAMES, built as execution_built      # noqa: E402
@@ -104,9 +103,10 @@ def test_a_skill_described_in_the_aas_gets_a_capability_of_its_own(delivered):
     double = found["Filling_DoubleDose"]
     assert marks(double, "Capability") == {"CapabilityRoleQualifier/Offered": "true", "Derived": "true",
                                            "Availability": "AfterReconfiguration"}
+    assert {"ConditionSet", "EffectSet", "Subjects"} <= relations(double) and "ConstraintSet" not in relations(double)
     facts = {c["idShort"] for c in next(c for c in double["value"] if c["idShort"] == "PropertySet")["value"]}
-    # The facts, what it sets, and the state of the product its constraints are about (ContentVolume).
-    assert facts == {"ContainerType", "GraspDiameter", "AbsoluteFillError", "FillVolume", "ContentVolume"}
+    # The facts and what it sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
+    assert facts == {"ContainerType", "GraspDiameter", "AbsoluteFillError", "FillVolume"}
     assert marks(double, "PropertySet", "FillVolume", "Value")["Derived"] == "true"
     realized = next(c for c in double["value"] if c["idShort"] == "CapabilityRelations")["value"][0]["second"]
     assert realized["keys"][-1]["value"] == "DoubleDose"
@@ -116,12 +116,14 @@ def test_a_capability_written_by_hand_stays_and_one_no_skill_offers_goes(deliver
     module, components = delivered
     module = copy.deepcopy(module)
     boxes = next(s for s in module["submodels"] if s["idShort"] == "CapabilityDescription")["submodelElements"][0]["value"]
-    by_hand = copy.deepcopy(boxes[0])
+    by_hand, gone = copy.deepcopy(boxes[0]), copy.deepcopy(boxes[0])
+    for box in (by_hand, gone):                               # written by hand: its terms refer to the capability they were copied from
+        relations = next(c for c in box["value"] if c["idShort"] == "CapabilityRelations")
+        relations["value"] = [r for r in relations["value"] if r["idShort"] not in ("Subjects", "ConditionSet", "EffectSet", "Duration")]
     by_hand["idShort"] = "Weighing"
     capability = next(c for c in by_hand["value"] if c["idShort"] == "Capability")
     capability["supplementalSemanticIds"][0]["keys"][0]["value"] = f"{BASE}/semantics/Weighing"
     capability["qualifiers"] = [q for q in capability["qualifiers"] if q["type"] != "Derived"]
-    gone = copy.deepcopy(boxes[0])
     gone["idShort"] = "Stoppering"
     next(c for c in gone["value"] if c["idShort"] == "Capability")["supplementalSemanticIds"][0]["keys"][0]["value"] = \
         f"{BASE}/semantics/Stoppering"
@@ -143,73 +145,28 @@ def test_a_flow_offers_what_its_steps_on_every_path_contribute():
     assert ("Flow", "Filling") not in {(o.skill_name, o.name) for o in offers(project(lean(maybe), structure=False))}
 
 
-# The execution model: a module described with `modreg profile --execution` is re-derived the same way ------------------
+# What is written in the execution model is derived anew unchanged -------------------------------------------------------
 
 def relations(box: dict) -> set[str]:
     return {e["idShort"] for e in next(c for c in box["value"] if c["idShort"] == "CapabilityRelations")["value"]}
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_a_module_in_the_execution_model_derives_what_it_was_described_with(name):
-    """Reconfiguration reads the planning domain from the form the capabilities are written in (offer.uses_execution) and writes the
-    offered capabilities in it: the module's Capability Description is derived anew, unchanged."""
-    _, _, new = execution_built(name)
-    module, components = new[0], new[1:]
+def test_a_module_derives_what_it_was_described_with(name):
+    """Reconfiguration reads the planning domain from the execution model the capabilities are written in and writes the offered
+    capabilities in it: the module's Capability Description is derived anew, unchanged."""
+    _, envs = execution_built(name)
+    module, components = envs[0], envs[1:]
     found = capability_set(capabilities(module, components))
     assert found == capability_set(module)
-    for box in found.values():                                    # in the new form: effects and conditions, no ConstraintSet
+    for box in found.values():                                    # effects and conditions, no ConstraintSet
         assert {"ConditionSet", "EffectSet", "Subjects"} <= relations(box) and "ConstraintSet" not in relations(box)
 
 
-def test_the_ranges_a_skill_reaches_are_the_same_from_either_form():
-    """The offered ranges follow the capabilities' Posts (`reached_offers`): read from the execution model they are those the
-    constraints give."""
-    old, new = execution_built("filling")[1:]
-    for envs in (old, new):
-        (box,) = capability_set(capabilities(envs[0], envs[1:])).values()
-        ranges = {c["idShort"]: (c["value"][0].get("min"), c["value"][0].get("max"))
-                  for c in next(c for c in box["value"] if c["idShort"] == "PropertySet")["value"] if c["value"][0]["modelType"] == "Range"}
-        assert ranges["FillVolume"] == ("0.5", "10.0")
-
-
-def test_a_skill_described_in_a_module_of_the_execution_model_gets_a_capability_of_its_own():
-    """As the same with the constraints (above): DoubleDose described, not built, offers Filling in a container of its own, written in
-    the execution model, with the facts and ranges the old form gives it."""
-    spec = composed().spec
-    _, _, delivered = execution_built("filling")
-    module, *components = [model.build(p) for p in profiles.describe_all(spec, "pi", execution=True)]
-    have = {s["idShort"] for s in desired.skills_in(submodel(delivered[0], "Skills"))}
-    for skill in desired.skills_in(submodel(module, "Skills")):
-        if skill["idShort"] not in have:
-            at(skill, "Deployment")["value"] = "Described"
-    module["submodels"] = [next(s for s in delivered[0]["submodels"] if s["idShort"] == "CapabilityDescription")
-                           if s["idShort"] == "CapabilityDescription" else s for s in module["submodels"]]
-    found = capability_set(capabilities(module, components))
-    assert list(found) == ["Filling", "Filling_DoubleDose"]
-    assert found["Filling"] == capability_set(delivered[0])["Filling"]
-    double = found["Filling_DoubleDose"]
-    assert marks(double, "Capability")["Availability"] == "AfterReconfiguration"
-    assert {"ConditionSet", "EffectSet", "Subjects"} <= relations(double) and "ConstraintSet" not in relations(double)
-    facts = {c["idShort"] for c in next(c for c in double["value"] if c["idShort"] == "PropertySet")["value"]}
-    assert facts == {"ContainerType", "GraspDiameter", "AbsoluteFillError", "FillVolume"}        # the state ContentVolume is no property
-    old_double = capability_set(capabilities(*aas_of(spec)))["Filling_DoubleDose"]
-    assert facts - {"ContentVolume"} == {c["idShort"] for c in next(c for c in old_double["value"] if c["idShort"] == "PropertySet")["value"]} - {"ContentVolume"}
-
-
-def aas_of(spec):
-    module, *components = [model.build(p) for p in profiles.describe_all(spec, "pi")]
-    delivered_module, _ = aas(load(SPECS / "filling.yaml"))
-    have = {s["idShort"] for s in desired.skills_in(submodel(delivered_module, "Skills"))}
-    for skill in desired.skills_in(submodel(module, "Skills")):
-        if skill["idShort"] not in have:
-            at(skill, "Deployment")["value"] = "Described"
-    module["submodels"] = [next(s for s in delivered_module["submodels"] if s["idShort"] == "CapabilityDescription")
-                           if s["idShort"] == "CapabilityDescription" else s for s in module["submodels"]]
-    return module, components
-
-
-def test_the_projection_of_the_execution_model_derives_the_offers_of_the_constraints():
-    old, new = execution_built("filling")[1:]
-    shape = lambda envs: [(o.capability, o.skill, o.built, [(p.meaning, p.minimum, p.maximum, p.value) for p in o.properties])   # noqa: E731
-                          for o in offers(project(envs))]
-    assert shape(new) == shape(old) != []
+def test_the_ranges_a_skill_reaches_follow_the_effects_of_its_capabilities():
+    """The offered ranges follow the capabilities' Posts (`reached_offers`), read from the execution model."""
+    envs = execution_built("filling")[1]
+    (box,) = capability_set(capabilities(envs[0], envs[1:])).values()
+    ranges = {c["idShort"]: (c["value"][0].get("min"), c["value"][0].get("max"))
+              for c in next(c for c in box["value"] if c["idShort"] == "PropertySet")["value"] if c["value"][0]["modelType"] == "Range"}
+    assert ranges["FillVolume"] == ("0.5", "10.0")

@@ -10,6 +10,9 @@ from modgen import load
 from modgen.spec import ModuleSpec
 from modsync.aasjson import at, children, submodel
 
+from modplan import execution
+from modplan.execution import read
+
 from modreg import model, profile as profiles
 from modreg.capabilities import state_point
 from modreg.offer import capabilities as derive_anew
@@ -30,14 +33,26 @@ def resolve(envs: list[dict], reference: dict) -> dict | None:
     return None
 
 
-def constraints(container: dict) -> dict[str, tuple[str, str, str]]:
-    """idShort -> (kind, the property it is about, the expression)."""
-    found = {}
-    for record in children(at(container, "CapabilityRelations", "ConstraintSet")):
-        (relation,) = children(at(record, "ConstraintPropertyRelations"))
-        found[record["idShort"]] = (at(record, "PropertyConditionalType")["value"], relation["second"]["keys"][-2]["value"],
-                                    at(record, "BasicConstraint")["value"])
-    return found
+def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, str]]:
+    """What the capability ``item``/``name`` needs, does and keeps, as the execution model says it: (phase, the property of the
+    state, the operator, the operand: a value, the property or parameter it names, or the formula), sorted."""
+    capability = read(merged(envs)).capability(f"CapabilityDescription/{item}/{name}")
+
+    def operand(o):
+        if o is None:
+            return ""
+        if isinstance(o, execution.Literal):
+            return str(o.value).lower() if isinstance(o.value, bool) else str(o.value)
+        if isinstance(o, execution.Element):
+            return o.path.split("/")[-2]
+        return o.text if isinstance(o, execution.FormulaOperand) else o.variable
+    found = [(phase, t.property.rsplit("/", 1)[-1], t.op, operand(t.operand))
+             for phase in ("pre", "invariant", "during", "end") for t in getattr(capability, phase)]
+    return sorted(found)
+
+
+def merged(envs: list[dict]) -> dict:
+    return {key: [item for env in envs for item in env[key]] for key in ("assetAdministrationShells", "submodels")}
 
 
 @pytest.fixture(scope="module")
@@ -97,46 +112,47 @@ def test_offers_derived_anew_are_composed_as_built(filling):
 
 
 def test_a_capability_says_what_it_needs_does_and_keeps(filling):
-    """The vocabulary's (Dosing adds to the content, the vial is no longer weighed) and the module's
-    (the needle in the vial, below its rim, and how deep it is in the liquid; and still)."""
+    """The vocabulary's (Dosing adds to the content, the vial is no longer weighed) and the module's (the needle in the vial, below
+    its rim, and how deep it is in the liquid; and still), as conditions and effects: no state is a property of the capability."""
     dosing = at(capabilities_of(filling, "Pump"), "Pump", "Dosing")
-    assert sorted(constraints(dosing).values()) == [
-        ("Invariant", "LinearAxisPosition", ">= NestPosition - RimHeight + InsertDepth"),
-        ("Invariant", "OutletImmersion", "= LinearAxisPosition - NestPosition + InnerBottomHeight + 1000 * ContentVolume / "
-                                         "(pi * InnerDiameter * InnerDiameter / 4)"),
-        ("Post", "ContentVolume", "+= Volume"), ("Post", "Weighed", "= false"), ("Pre", "LinearAxisPosition", ">= FillPosition")]
+    assert terms(filling, "Pump", "Dosing") == [
+        ("during", "OutletImmersion", "assign", "LinearAxisPosition - NestPosition + InnerBottomHeight + 1000 * ContentVolume / "
+                                                "(pi * InnerDiameter * InnerDiameter / 4)"),
+        ("end", "ContentVolume", "increase", "Volume"), ("end", "Weighed", "assign", "false"),
+        ("invariant", "Position", "greaterOrEqual", "NestPosition - RimHeight + InsertDepth"),
+        ("pre", "Position", "greaterOrEqual", "FillPosition")]
     assert at(dosing, "PropertySet", "FillPosition", "Value")["value"] == "40.0"
-    # The container's geometry is the product's: states of it with no value here, no data point.
-    diameter = at(dosing, "PropertySet", "InnerDiameter")
-    assert at(diameter, "Value").get("value") is None and at(diameter, "SameProperty") is None
+    # The container's geometry is the product's: a state of it is no property of the capability, so no property here has no value.
+    assert at(dosing, "PropertySet", "InnerDiameter") is None and at(dosing, "PropertySet", "ContentVolume") is None
+    assert at(dosing, "CapabilityRelations", "ConstraintSet") is None                          # nothing there is for matching
     positioning = at(capabilities_of(filling, "LinearAxis"), "LinearAxis", "Positioning")
     assert at(positioning, "PropertySet", "Speed", "Value")["value"] == "12.5"           # the axis's, its rate
     volume = at(dosing, "PropertySet", "Volume", "Value")
     assert (volume["modelType"], volume["min"], volume["max"]) == ("Range", "0.5", "10.0")
     assert volume["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/Volume"   # a dose
-    weighing = at(capabilities_of(filling, "Scale"), "Scale", "Weighing")
-    assert sorted(constraints(weighing).values()) == [
-        ("Invariant", "LinearAxisPosition", "unchanged"), ("Post", "Weighed", "= true"), ("Post", "Weight", "measured"),
-        ("Pre", "LinearAxisPosition", "= 0.0"), ("Pre", "Tared", "= true")]
+    assert terms(filling, "Scale", "Weighing") == [
+        ("end", "Weighed", "assign", "true"), ("end", "Weight", "measured", ""), ("invariant", "Position", "unchanged", ""),
+        ("pre", "Position", "equal", "0.0"), ("pre", "Tared", "equal", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
-    assert sorted(constraints(offered).values()) == [("Post", "ContentVolume", "= FillVolume"), ("Pre", "ContentVolume", "= 0.0")]
+    assert terms(filling, "OfferedCapabilities", "Filling") == [("end", "ContentVolume", "assign", "FillVolume"),
+                                                                ("pre", "ContentVolume", "equal", "0.0")]
+    assert at(offered, "CapabilityRelations", "ConstraintSet") is None
 
 
-def test_a_state_of_the_module_names_its_data_point(filling):
-    """The axis's position is one state, whichever capability names it: the data point it is, in the
-    module's AAS, also from a component's."""
-    description = {"value": [s for item in ("LinearAxis", "Pump", "Scale") for s in capabilities_of(filling, item)["value"]]}
-    points = {}
-    for path_ in (("LinearAxis", "Positioning", "PropertySet", "Position"), ("LinearAxis", "Referencing", "PropertySet", "Position"),
-                  ("Pump", "Dosing", "PropertySet", "LinearAxisPosition"), ("Scale", "Weighing", "PropertySet", "LinearAxisPosition")):
-        same = at(description, *path_, "SameProperty")
-        assert same["second"]["keys"][0]["value"].endswith("FillingModuleAAS/submodels/Variables")
-        points[path_] = resolve(filling, same["second"])["idShort"]
-    assert set(points.values()) == {"LinearAxis_ActualPosition"}
-    assert resolve(filling, at(description, "Scale", "Weighing", "PropertySet", "Weight", "SameProperty")["second"])["idShort"] == "Scale_Weight"
-    # The scale's Tared has no data point (it is the scale's state); ContentVolume is the product's.
-    assert at(description, "Scale", "Taring", "PropertySet", "Tared", "SameProperty") is None
-    assert at(description, "Pump", "Dosing", "PropertySet", "ContentVolume", "SameProperty") is None
+def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capability_names_it(filling):
+    """The axis's position is one state, whichever capability names it: the property Position of the axis's AAS, declared there and
+    observed from the module's data point (the scale's weight the same)."""
+    reading = read(merged(filling))
+    axis = next(a["id"] for env in filling for a in env["assetAdministrationShells"] if a["idShort"] == "FillingLinearAxisAAS")
+    for item, name in (("LinearAxis", "Positioning"), ("LinearAxis", "Referencing"), ("Pump", "Dosing"), ("Scale", "Weighing")):
+        capability = reading.capability(f"CapabilityDescription/{item}/{name}")
+        about = {capability.subjects[t.subject.index].target for phase in ("pre", "invariant", "end") for t in getattr(capability, phase)
+                 if t.property.endswith("/Position")}
+        assert about == {axis}, (item, name)
+    kinds = {(k.aas, k.property.rsplit("/", 1)[-1]): k.kind for k in reading.knowledge}
+    assert kinds[(axis, "Position")] == "observed" and kinds[(axis, "Referenced")] == "observed"
+    scale = next(a["id"] for env in filling for a in env["assetAdministrationShells"] if a["idShort"] == "FillingScaleAAS")
+    assert kinds[(scale, "Weight")] == "observed" and kinds[(scale, "Tared")] == "asserted"      # only effects change it
 
 
 def test_a_condition_on_a_state_no_item_publishes_is_refused():

@@ -3,16 +3,13 @@ component's in its own AAS, a Capability Description with one set named after it
 capabilities its primitives realize (role NotAssigned: no product asks for them); the module's
 offered ones composed of them (``composition``); and the constraints of every capability.
 
-A capability's constraints are what the vocabulary says of its class wherever it is used and, for a
+A capability's conditions and effects are what the vocabulary says of its class wherever it is used and, for a
 component's capability, what the module spec says holds on this module (a skill's ``capability``:
-named values, conditions on another item's state). Each is a BasicConstraint about a property of the
-capability. A property that is a state of the module names its data point in Operational Data with
-SameProperty, so that the capabilities naming one data point talk about one state. The data points
-are the module's (its Variables), so a component's capability names them in the module's AAS.
-
-With ``execution`` (``modreg profile --execution``) what a capability needs and changes is written in the execution model instead
-(``execution_form``): Subjects, ConditionSet, EffectSet and Duration beside the properties, no state among them, and the states
-declared in the Knowledge of their subject's AAS.
+named values, conditions on another item's state). They are written in the execution model (``execution_form``,
+docs/execution-model.md): Subjects, ConditionSet, EffectSet and Duration in the capability's CapabilityRelations, no state
+among its properties, and the states declared in the Knowledge of their subject's AAS. What stays in the ConstraintSet (a
+BasicConstraint about a property of the capability, IDTA 02020) is what is for matching: a requirement on the capability's own
+properties alone, never a state (rule ``constraint.state``).
 """
 from __future__ import annotations
 
@@ -28,13 +25,12 @@ from modplan.vocabulary import Vocabulary
 
 from . import model
 from .execution_form import SELF, UNIT, Execution, Form, property_meaning
-from .profile import (CAPABILITIES, CAPABILITY, SKILLS, SMC, capability_property, component_identity, field_ref, identity, meaning,
+from .profile import (CAPABILITIES, CAPABILITY, SKILLS, SMC, capability_property, field_ref, identity, meaning,
                       path)
 
 NOT_ASSIGNED = "https://admin-shell.io/idta/CapabilityDescription/CapabilityRoleQualifier/NotAssigned/1/0"
 # What an item with a position publishes of its state (the signals modgen gives it).
 SIGNALS = {"Position": "ActualPosition", "Referenced": "Homed"}
-XSD = {"number": "xs:double", "boolean": "xs:boolean", "string": "xs:string"}
 DOTTED = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z][A-Za-z0-9_]*)\b")
 
 
@@ -62,22 +58,19 @@ def state_field(spec: ModuleSpec, item: str, meant: str) -> ModelReference | Non
 
 
 class Container:
-    """One capability container being written: its properties, then its constraints about them."""
+    """One capability container being written: its properties, the constraints among them that are for matching, and what it
+    needs and changes in the execution model (`execution_form`): a state is no property of the capability."""
 
-    def __init__(self, set_name: str, name: str, properties: dict[str, model.StatedProperty] | None = None):
+    def __init__(self, set_name: str, name: str, properties: dict[str, model.StatedProperty] | None, execution: Execution,
+                 spec: ModuleSpec | None = None, own: str | None = None, skill: str | None = None, decl: Skill | None = None):
         self.set_name, self.name = set_name, name
         self.properties = dict(properties or {})
         self.constraints: dict[str, model.BasicConstraintContainer] = {}
-        self.form: Form | None = None          # the execution model, if it is written (see `execution_form`)
-
-    def written(self, spec: ModuleSpec | None, own: str | None, skill: str | None, decl: Skill | None, execution: Execution) -> None:
-        """Write what the capability needs and changes in the execution model (`execution_form`), not as a ConstraintSet of the
-        states: a state is no property of the capability then, and no data point is its property's SameProperty."""
         self.form = Form(self, spec, own, skill, decl, execution)
 
     def relations(self) -> dict:
-        """The fields of the CapabilityRelations the execution model adds (none in the old form)."""
-        return self.form.finish() if self.form is not None else {}
+        """The fields of the CapabilityRelations the execution model adds: Subjects, ConditionSet, EffectSet, Duration."""
+        return self.form.finish()
 
     def at(self, *steps: tuple[str, str]) -> ModelReference:
         return path(CAPABILITIES, (SMC, self.set_name), (SMC, self.name), *steps)
@@ -94,29 +87,19 @@ class Container:
         if name in self.properties:
             return
         self.properties[name] = container
-        if self.form is not None:
-            if field is not None:                                   # one that the module publishes: it is a state of the component too
-                self.form.state(name, SELF, property_meaning(container, name), field.key[-1].value)
-            return
-        if field is not None:
-            container.SameProperty = {"SameProperty": model.SameAs(
-                first=self.at((SMC, "PropertySet"), (SMC, name), self.value_of(name)), second=field)}
+        if field is not None:                                       # one that the module publishes: it is a state of the component too
+            self.form.state(name, SELF, property_meaning(container, name), field.key[-1].value)
 
     def state(self, name: str, meant: str, field: ModelReference | None = None, subject: str = SELF) -> None:
-        """A property that is a state: no value of its own; the record field ``field`` if it is one. In the execution model it is
-        no property of the capability but the property ``meant`` of ``subject`` (SELF, UNIT or an item)."""
-        if self.form is not None:
-            if name not in self.properties:
-                self.form.state(name, subject, meant, field.key[-1].value if field is not None else None)
-            return
-        kind = XSD.get(vocabulary().value_type(meant) or "number", "xs:double")
-        self.add(name, model.StatedProperty(PropertyProperty={"Value": cd.PropertyProperty(
-            id_short="Value", value_type=kind, supplemental_semantic_ids=[meaning(meant)], display_name={"en": name})}), field)
+        """A property that is a state: no property of the capability but the property ``meant`` of ``subject`` (SELF, UNIT or an
+        item); ``field``: the record field of the module's Variables that is its value, if it is one."""
+        if name not in self.properties:
+            self.form.state(name, subject, meant, field.key[-1].value if field is not None else None)
 
     def constrain(self, kind: str, prop: str, expression: str) -> None:
         """A constraint of ``kind`` (Pre, Post, Invariant) about the property ``prop``."""
         named = parse(expression, kind).names                  # of the language, and of its kind
-        if self.form is not None and not self.matching(kind, prop, named):
+        if not self.matching(kind, prop, named):
             return self.form.constrain(kind, prop, expression)
         for needed in (prop, *named):
             if needed and needed not in self.properties:
@@ -147,7 +130,7 @@ class Container:
             if self.properties else {}
 
 
-def component_sets(spec: ModuleSpec, execution: Execution | None = None) -> dict[str, model.ModuleCapabilitySet]:
+def component_sets(spec: ModuleSpec, execution: Execution) -> dict[str, model.ModuleCapabilitySet]:
     """One CapabilitySet per component, named like it, with the capabilities its primitives realize."""
     sets = {}
     for item in [i for i in spec.equipment if any(d.equipment == i for d in spec.skills.values())]:
@@ -163,7 +146,7 @@ def component_sets(spec: ModuleSpec, execution: Execution | None = None) -> dict
     return sets
 
 
-def component_descriptions(spec: ModuleSpec, execution: Execution | None = None) -> dict[str, model.ModuleCapabilityDescription]:
+def component_descriptions(spec: ModuleSpec, execution: Execution) -> dict[str, model.ModuleCapabilityDescription]:
     """The Capability Description of each component that has capabilities: its set (``component_sets``)."""
     return {item: model.ModuleCapabilityDescription(id_short="CapabilityDescription", CapabilitySet={item: held})
             for item, held in component_sets(spec, execution).items()}
@@ -197,12 +180,11 @@ def composition(spec: ModuleSpec, realized: dict[str, tuple[str, str, str]], aas
 
 
 def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, cls: str,
-                         execution: Execution | None = None) -> model.ModuleCapabilityContainer:
-    """The capability ``cls`` of ``item``, realized by its primitive ``skill``; in the execution model (``execution_form``) if
-    ``execution`` is given."""
-    voc, box, use = vocabulary(), Container(item, cls), decl.capability
-    if execution is not None:
-        box.written(spec, item, skill, decl, execution)
+                         execution: Execution) -> model.ModuleCapabilityContainer:
+    """The capability ``cls`` of ``item``, realized by its primitive ``skill``, with what it needs and changes in the execution
+    model (``execution_form``; ``execution`` collects the declarations its terms make)."""
+    voc, use = vocabulary(), decl.capability
+    box = Container(item, cls, None, execution, spec, item, skill, decl)
     # What it is given: the skill's parameters, as the property of the vocabulary of that name if
     # one describes the capability (a dose is a Volume), else as the parameter means.
     for name, p in decl.parameters.items():
@@ -259,13 +241,11 @@ def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, c
                                                             ConstraintSet=box.constraint_set(), **box.relations()))
 
 
-def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, cls: str, execution: Execution | None = None) -> None:
-    """Add to an offered capability what the vocabulary says it needs and does to the product: as constraints, or in the execution
-    model (``execution_form``) if ``execution`` is given."""
+def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, cls: str, execution: Execution) -> None:
+    """Add to an offered capability what the vocabulary says it needs and does to the product, in the execution model
+    (``execution_form``)."""
     sets = container.PropertySet.get("PropertySet")
-    box = Container(set_name, container.id_short, sets.PropertyContainer if sets else {})
-    if execution is not None:
-        box.written(None, None, None, None, execution)
+    box = Container(set_name, container.id_short, sets.PropertyContainer if sets else {}, execution)
     stated = vocabulary().constraints(cls)
     for s in stated:
         for name in filter(None, (s.prop, *s.expression.names)):

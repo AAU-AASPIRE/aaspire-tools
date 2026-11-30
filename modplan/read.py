@@ -1,35 +1,32 @@
-"""A module's planning domain from its AAS alone (ARSO 0.11; docs/skill-planning.md, sections 2 to 4).
+"""A module's planning domain from its AAS alone (ARSO 0.11; docs/skill-planning.md, sections 2 to 4; docs/execution-model.md).
 
 - The Capability Descriptions: each component's, in its own AAS, holds in a set named after it the
   component's capabilities, the actions; the module's OfferedCapabilities hold the tasks. A
   capability is realized by the skill its CapabilityRealizedBy names. (A module's AAS written before
   the components had their own holds their sets itself; those are read as well.)
 - A capability's properties: one with a Range is a parameter (its default the realizing skill's);
-  one with a value is a named value; one a constraint is about is a state variable: the data point
-  its SameProperty names, else the product's if its meaning is a property of the product, else the
-  component's whose set holds it.
-- Its constraints: the BasicConstraint of each PropertyConstraintContainer, about the property its
-  ConstraintHasProperty names.
+  one with a value is a named value.
+- What a capability needs and changes is read from the execution model: its Subjects, ConditionSet, EffectSet and Duration, as
+  ``modplan.execution`` reads them. A state variable (``Var``) is a property (a meaning) of a subject, the AAS of a fixed subject
+  or the product's unit; the constraints of a ConstraintSet are for matching only (``modreg.match``) and are not read here.
 - The results a task can give: the vocabulary's properties of its class that say when they are
   known (a fill weight: once the container is weighed).
 - The rest state: what the module's Reset procedure leaves (``Domain.after`` its steps).
-- The same from the execution model instead (``read_execution``): Subjects, ConditionSet, EffectSet and Duration of each capability, as
-  ``modplan.execution`` reads them; the properties, the vocabulary's results and the rest state are read as above.
 - Time (vocabulary 0.10): a property whose meaning is the rate of another (a Speed, a FlowRate) makes
-  the capability change the state of that meaning at that rate; a primitive's Completion ``After``
-  (its skill in the component's Skills submodel) says how long it takes if no rate does.
+  the capability change the state of that meaning at that rate (the Rate of an End effect); a Duration, an explicit time, wins over
+  the time the rates imply (specification 5.7).
 """
 from __future__ import annotations
 
 import re
 
 from aas_model.constants import PRODUCT_ASSET_TYPE
-from modsync.aasjson import at, children, skills_in, submodel
+from modsync.aasjson import at, children, submodel
 from modsync.described import described
 
 from . import execution as model
 from .domain import PRODUCT, Capability, Constraint, Domain, Parameter, Var
-from .expression import Expression, Formula, formula, parse
+from .expression import Expression, Formula, formula
 from .vocabulary import Vocabulary, local
 
 OFFERED_SET = "OfferedCapabilities"
@@ -50,31 +47,9 @@ def _value(element: dict):
     return float(text) if kind in ("xs:double", "xs:float", "xs:decimal") else text
 
 
-def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = None) -> Domain:
-    """The planning domain of the module ``module`` (its AAS, as JSON) with its ``components``."""
-    voc = vocabulary or Vocabulary()
-    spec = described(module, components)
-    shell = module["assetAdministrationShells"][0]
-    completions = {skill["idShort"]: after for env in components for skill in skills_in(submodel(env, "Skills"))
-                   if (after := (at(skill, "Completion", "After") or {}).get("value")) not in (None, "")}
-    caps = {}
-    held = [s for env in (module, *components) for s in children(submodel(env, "CapabilityDescription"))]
-    for capability_set in held:
-        component = None if capability_set["idShort"] == OFFERED_SET else capability_set["idShort"]
-        for container in children(capability_set):
-            cap = _capability(container, component, spec, voc, completions)
-            if cap is not None:
-                caps[cap.name if cap.name not in caps else f"{component}{cap.name}"] = cap
-    domain = Domain(shell["idShort"], caps)
-    reset = spec.procedures.get(RESET, [])
-    domain.rest = domain.after([(step.skill, {k: v for k, v in step.bind.items() if not isinstance(v, str)}) for step in reset])
-    return domain
-
-
-def _head(container: dict, component: str | None, spec) -> tuple[Capability, dict | None, dict[str, str], dict[str, tuple[dict, dict]]] | None:
-    """What both forms say of a capability: its name, class and skill, its parameters (a Range: the realizing skill's default is the
-    parameter's) and named values. Also its CapabilityRelations, the meaning of each property of its PropertySet, and the
-    properties (the container and its value element), each by idShort."""
+def _head(container: dict, component: str | None, spec) -> tuple[Capability, dict[str, str]] | None:
+    """What a container says of a capability beside its conditions and effects: its name, class and skill, its parameters (a Range:
+    the realizing skill's default is the parameter's) and named values; also the meaning of each property of its PropertySet."""
     element = at(container, "Capability")
     if element is None:
         return None
@@ -84,68 +59,24 @@ def _head(container: dict, component: str | None, spec) -> tuple[Capability, dic
     cap = Capability(name=container["idShort"], meaning=_meaning(element) or container["idShort"], skill=skill, component=component)
     decl = spec.skills.get(skill) or spec.composites.get(skill)
     meanings: dict[str, str] = {}
-    properties: dict[str, tuple[dict, dict]] = {}
     for prop in children(at(container, "PropertySet")):
         value = at(prop, "Value")
         if value is None:
             continue
         name, meant = prop["idShort"], _meaning(value) or prop["idShort"]
         meanings[name] = meant
-        properties[name] = (prop, value)
         if value.get("modelType") == "Range":
             given = decl.parameters.get(name) if decl is not None else None
             cap.parameters[name] = Parameter(_number(value.get("min")), _number(value.get("max")),
                                              given.default if given is not None else None)
         elif value.get("value") is not None:
             cap.values[name] = _value(value)
-    return cap, relations, meanings, properties
-
-
-def _capability(container: dict, component: str | None, spec, voc: Vocabulary, completions: dict | None = None) -> Capability | None:
-    """The capability of a container whose conditions and effects are the constraints of its ConstraintSet (the old form)."""
-    head = _head(container, component, spec)
-    if head is None:
-        return None
-    cap, relations, meanings, properties = head
-    skill = cap.skill
-    variables: dict[str, Var] = {}
-    for name, (prop, value) in properties.items():
-        meant = meanings[name]
-        same = at(prop, "SameProperty")
-        if same is not None and same.get("second"):
-            variables[name] = Var(same["second"]["keys"][-1]["value"], meant)
-        elif voc.product(meant):
-            variables[name] = Var(PRODUCT, meant)
-        else:
-            variables[name] = Var(component or "module", meant)
-    for record in children(at(relations, "ConstraintSet")):
-        kind = at(record, "PropertyConditionalType")["value"]
-        expression = parse(at(record, "BasicConstraint")["value"], kind)
-        (has,) = [r for r in children(at(record, "ConstraintPropertyRelations")) if r.get("second")]
-        prop = has["second"]["keys"][-2]["value"]
-        constraint = Constraint(prop, variables[prop], expression)
-        {"Pre": cap.pre, "Post": cap.post, "Invariant": cap.invariant}[kind].append(constraint)
-    cap.variables = {**variables, **cap.variables}
-    # A property that is the rate of what a Post changes: the change goes at that rate (0.10).
-    for name, meant in meanings.items():
-        of = voc.rate_of(meant)
-        for c in cap.post:
-            if of is not None and c.var.meaning == of and c.expression.op in ("=", "+=", "given"):
-                cap.rates[c.var] = name
-    if skill is not None and (completions or {}).get(skill) is not None:
-        cap.after = parse(f"= {completions[skill]}")
-    if component is None:
-        for result in voc.results(cap.meaning):
-            cap.results[result] = [Constraint(s.prop, Var(PRODUCT if voc.product(s.prop) else "module", s.prop), s.expression)
-                                   for s in voc.needs(result)]
-    return cap
+    return cap, meanings
 
 
 def _number(text) -> float | None:
     return None if text is None else float(text)
 
-
-# The execution model ---------------------------------------------------------------------------
 
 class Unsupported(ValueError):
     """The execution model says something a module's planning domain cannot hold (docs/execution-model.md, section 12: what modplan
@@ -155,9 +86,9 @@ class Unsupported(ValueError):
 CONDITIONS = {"equal": "=", "notEqual": "!=", "less": "<", "lessOrEqual": "<=", "greater": ">", "greaterOrEqual": ">="}
 
 
-def read_execution(module: dict, components: list[dict], vocabulary: Vocabulary | None = None) -> Domain:
+def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = None) -> Domain:
     """The planning domain of the module ``module`` (its AAS, as JSON) with its ``components``, from what the execution model says of
-    each capability (the reading of ``modplan.execution``) where ``read`` takes the constraints of its ConstraintSet.
+    each capability (the reading of ``modplan.execution``).
 
     A state variable (``Var``) is a property (its meaning) of a subject: the name of the AAS of a fixed subject, or ``PRODUCT`` for
     the products' unit. A capability's ``variables`` name the states its formulas read (the alias of a Use) and its constraints are
@@ -177,7 +108,7 @@ def read_execution(module: dict, components: list[dict], vocabulary: Vocabulary 
             component = None if capability_set["idShort"] == OFFERED_SET else capability_set["idShort"]
             for container in children(capability_set):
                 path = f"{description['idShort']}/{capability_set['idShort']}/{container['idShort']}"
-                cap = _capability_of_execution(container, component, spec, voc, _found(reading, path, aas), names)
+                cap = _capability(container, component, spec, voc, _found(reading, path, aas), names)
                 if cap is not None:
                     caps[cap.name if cap.name not in caps else f"{component}{cap.name}"] = cap
     domain = Domain(shell["idShort"], caps)
@@ -190,11 +121,11 @@ def _found(reading: model.Reading, path: str, aas: str):
     return next((c for c in reading.capabilities if c.path == path and c.aas == aas), None)
 
 
-def _capability_of_execution(container: dict, component: str | None, spec, voc: Vocabulary, found, names: dict[str, str]) -> Capability | None:
+def _capability(container: dict, component: str | None, spec, voc: Vocabulary, found, names: dict[str, str]) -> Capability | None:
     head = _head(container, component, spec)
     if head is None:
         return None
-    cap, _, meanings, _ = head
+    cap, meanings = head
     if found is not None:
         _Terms(cap, found, names, meanings, voc).read()
     if component is None:
@@ -295,7 +226,7 @@ class _Terms:
 
     def formula(self, operand: model.FormulaOperand, where: str):
         """A formula over the names its Uses give: a property, a parameter, the state of a subject; a formula of one name (or a
-        number) is that name (or number), as an expression of the old form says it."""
+        number) is that name (or number), as the vocabulary's expressions say it."""
         if operand.ast is None:
             raise self.refuse("a formula that does not parse", where)
         renamed = {}
@@ -325,7 +256,7 @@ class _Terms:
         self.add(kind, var, e)
 
     def post_condition(self, term: model.Condition) -> None:
-        """A Post condition (checked, not caused: spec 5.6). The old form's Post was both what a capability does and what it has to
+        """A Post condition (checked, not caused: spec 5.6). A Post was once both what a capability does and what it has to
         reach, and the planner's goals are its ``=`` Posts (``plan.goals``): a Post condition ``= v`` is read as such a goal, planned
         for and not checked afterwards; one that an End effect of the capability already establishes (the same state, the same
         value) is that effect's check and adds nothing. Another operator has no goal in modplan: refused."""

@@ -117,13 +117,18 @@ def b64(identifier: str) -> str:
 
 
 def mapped_last(items: list[dict]) -> list[dict]:
-    """AASs, or their profiles, in the order to publish them: those with a mapping configuration (a
-    module's AIMC, which refers to its components' Operations) after the others. The DMP resolves a
-    mapping when it reads the AIMC and does not come back to one whose references were missing."""
+    """AASs, or their profiles, in the order to publish them: those with a mapping configuration after the others, and of
+    those the module's last (its AIMC refers to its components' Operations; a component's, which keeps its observed state, reads the
+    module's interface). The DMP resolves a mapping when it reads the AIMC and does not come back to one whose references were
+    missing."""
     def holds(item: dict) -> bool:
         return (any(sm.get("idShort") == "AssetInterfacesMappingConfiguration" for sm in item.get("submodels", []))
                 or bool(item.get("asset_interfaces_mapping_configuration")))
-    return sorted(items, key=holds)
+
+    def module(item: dict) -> bool:                                  # only a module has an interface of its own
+        return (any(sm.get("idShort") == "AssetInterfacesDescription" for sm in item.get("submodels", []))
+                or bool(item.get("asset_interfaces_description")))
+    return sorted(items, key=lambda item: (holds(item), module(item)))
 
 
 def given(values) -> dict:

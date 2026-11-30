@@ -51,9 +51,9 @@ def test_the_pddl_is_the_modules_actions(domains):
     assert [line.split()[1] for line in text.splitlines() if line.strip().startswith("(:action")] == [
         "referencing", "positioning", "dosing", "taring", "weighing"]
     assert "(increase (product_contentvolume) (amount ?volume))" in text
-    assert "(>= (linearaxis_actualposition_position) 40.0)" in text          # the needle in the vial
+    assert "(>= (fillinglinearaxisaas_position) 40.0)" in text          # the needle in the vial
     assert "(:goal (and (= (product_contentvolume) 2.0) (product_weighed)" in problem
-    assert {str(var): kind for var, kind in kinds(domains["filling"]).items()}["Scale_Weight.Weight"] == "measured"
+    assert {str(var): kind for var, kind in kinds(domains["filling"]).items()}["FillingScaleAAS.Weight"] == "measured"
 
 
 def test_the_hddl_has_the_tasks_and_methods(domains):

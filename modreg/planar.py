@@ -161,7 +161,9 @@ class PlanarDescriber(Describer):
                       [("Submodel", skills), ("SubmodelElementCollection", "MoveToPosition")])
         custody = [Offer(meaning("Receiving"), "", True, [Property(meaning("Capacity"), value=1.0)]),
                    Offer(meaning("Releasing"), "", True)]
-        return capability_description([offer, *custody], {}), {}
+        from .execution_form import Execution
+        self.written = Execution(frozenset(), identity(self.spec)[1])        # Holding and Occupancy are declared in the shuttle's AAS
+        return capability_description([offer, *custody], {}, execution=self.written), {}
 
     def errors(self, held: arso.Errors) -> None:
         super().errors(held)

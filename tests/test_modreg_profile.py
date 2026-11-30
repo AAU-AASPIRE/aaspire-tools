@@ -64,10 +64,17 @@ def references(element: dict, path: str):
 def resolve(env: dict | list, reference: dict) -> dict | None:
     """The element a model reference names, in an AAS or in several (a module and its components)."""
     keys = reference["keys"]
-    node = next((s for e in (env if isinstance(env, list) else [env]) for s in e["submodels"] if s["id"] == keys[0]["value"]), None)
+    envs = env if isinstance(env, list) else [env]
+    if keys[0]["type"] == "AssetAdministrationShell":                  # a subject of a capability: an AAS
+        return next((a for e in envs for a in e["assetAdministrationShells"] if a["id"] == keys[0]["value"]), None) if len(keys) == 1 else None
+    node = next((s for e in envs for s in e["submodels"] if s["id"] == keys[0]["value"]), None)
     for key in keys[1:]:
         if node is None:
             return None
+        if node["modelType"] == "SubmodelElementList" and key["value"].isdigit():              # an item of a list, by its index
+            items = children(node)
+            node = items[int(key["value"])] if int(key["value"]) < len(items) else None
+            continue
         node = next((c for c in children(node) if c.get("idShort") == key["value"] and c["modelType"] == key["type"]), None)
     return node
 
@@ -226,7 +233,9 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     # What kind of component it is, every axis shares; which one it is, is its own.
     assert shell["assetInformation"]["assetType"] == f"{BASE}/Resource/Component/LinearAxis"
     assert shell["assetInformation"]["globalAssetId"] == f"{BASE}/assets/StopperingLinearAxis"
-    assert sorted(s["idShort"] for s in axis["submodels"]) == ["CapabilityDescription", "Skills"]
+    # Beside its capabilities and skills, the states of its capabilities' terms are declared in it (Knowledge) and observed (the mapping).
+    assert sorted(s["idShort"] for s in axis["submodels"]) == ["AssetInterfacesMappingConfiguration", "CapabilityDescription", "Skills", "Variables"]
+    assert names(submodel(axis, "Variables")) == ["Knowledge"]
     assert names(submodel(axis, "Skills")) == ["Home", "MoveAxis", "Errors"]
     move, decl = at(submodel(axis, "Skills"), "MoveAxis"), spec.skills["MoveAxis"]
     assert ids(move) == [f"{BASE}/skill", f"{BASE}/skill/Primitive", f"{BASE}/skills/MoveAxis"] and "Steps" not in names(at(move, "Start"))
@@ -479,8 +488,8 @@ def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
     data.pop("capabilities")
     [bare] = offered_capabilities(model.build(profiles.describe(ModuleSpec.model_validate(data), "pi")))
-    # What its skill sets, and the state of the product its constraints are about.
-    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/ContentVolume"]
+    # What its skill sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
+    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume"]
     env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
     capability = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling")
     marked = lambda element: {q["type"]: q["value"] for q in element.get("qualifiers", [])}  # noqa: E731
@@ -647,12 +656,14 @@ def test_a_module_that_was_read_shows_what_runs_there():
 
 def test_every_resource_is_the_labs_resource(stoppering_all):
     """A line, a module and a component are aas-model's Resource; what ARSO's Skills replace (the
-    Control Component Instance) is not in their AAS, and a component has no Variables."""
+    Control Component Instance) is not in their AAS, and a component's Variables hold only the Knowledge of its states."""
     for cls in (model.Module, model.Component, model.ProductionSystem):
         assert issubclass(cls, Resource)
     for name, env in stoppering_all.items():
         held = set(names({"submodelElements": env["submodels"]}))
-        assert "ControlComponentInstance" not in held and ("Variables" in held) == name.endswith("ModuleAAS"), name
+        assert "ControlComponentInstance" not in held and ("Variables" in held or not name.endswith("ModuleAAS")), name
+        if not name.endswith("ModuleAAS") and "Variables" in held:
+            assert names(submodel(env, "Variables")) == ["Knowledge"], name
 
 
 def test_the_labs_own_resources_go_the_same_way():
