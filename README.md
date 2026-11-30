@@ -54,7 +54,7 @@ The generated projects are built into a FORTE by [forte-runtime](https://github.
 modsync talks to FORTE with [iec61499-mgmt-py](https://github.com/AAU-AASPIRE/iec61499-mgmt-py); the
 AASs are built with the lab's model ([aas-model](https://github.com/AAU-AASPIRE/aas-model)) and checked
 against ARSO ([ontologies](https://github.com/AAU-AASPIRE/ontologies)); the agents
-([AAS-MAS](https://github.com/AAU-AASPIRE/AAS-MAS)) run their steps with modlink.
+([aaspire-mas](https://github.com/AAU-AASPIRE/aaspire-mas)) run their steps with modlink.
 
 Until 25 November 2026 the packages were repositories of their own (modreg, modsync, modplan, modlink,
 module-py, iec61499-skill-lib); their histories are this one's.

@@ -1,6 +1,6 @@
 """Capability matching: does a resource offer the capability a product's step requires, and with
 which skill. The one matcher of the lab: the skill service's ``POST /match`` (the web UI's Match
-resources and Match and plan), the line's agents (``lineagents.aas.offer``), the plan check
+resources and Match and plan), the line's agents (``aaspire_mas.line.aas.offer``), the plan check
 (``plancheck.step_fits``) and the CIRP paper's evaluation (``cell/eval/q4.py``) all call it.
 
 It reads Capability Descriptions (IDTA 02020) as an AAS server holds them, the meaning of a capability
