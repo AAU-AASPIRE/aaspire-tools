@@ -140,8 +140,8 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("during", "OutletImmersion", "assign", "Position - NestPosition + InnerBottomHeight + 1000 * ContentVolume / "
                                                 "(pi * InnerDiameter * InnerDiameter / 4)"),
         ("end", "ContentVolume", "increase", "Volume"), ("end", "Weighed", "assign", "false"),
-        ("invariant", "Position", "greaterOrEqual", "NestPosition - RimHeight + InsertDepth"),
-        ("pre", "Position", "greaterOrEqual", "FillPosition")]
+        ("invariant", "Position", "geq", "NestPosition - RimHeight + InsertDepth"),
+        ("pre", "Position", "geq", "FillPosition")]
     assert at(dosing, "PropertySet", "FillPosition", "Value")["value"] == "40.0"
     # The container's geometry is the product's: a state of it is no property of the capability, so no property here has no value.
     assert at(dosing, "PropertySet", "InnerDiameter") is None and at(dosing, "PropertySet", "ContentVolume") is None
@@ -153,10 +153,10 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
     assert volume["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/Volume"   # a dose
     assert terms(filling, "Scale", "Weighing") == [
         ("end", "Weighed", "assign", "true"), ("end", "Weight", "measured", ""), ("invariant", "Position", "unchanged", ""),
-        ("pre", "Position", "equal", "0.0"), ("pre", "Tared", "equal", "true")]
+        ("pre", "Position", "eq", "0.0"), ("pre", "Tared", "eq", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
     assert terms(filling, "OfferedCapabilities", "Filling") == [("end", "ContentVolume", "assign", "FillVolume"),
-                                                                ("pre", "ContentVolume", "equal", "0.0")]
+                                                                ("pre", "ContentVolume", "eq", "0.0")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
 
 

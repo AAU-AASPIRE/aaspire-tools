@@ -19,7 +19,7 @@ from modplan.execution import (
 from .environment import Environment
 
 PHASES = ("pre", "invariant", "post", "start", "during", "end")
-COMPARISONS = {"equal", "less", "lessOrEqual", "greater", "greaterOrEqual"}
+COMPARISONS = {"eq", "lt", "leq", "gt", "geq"}
 
 
 def check(reading: Reading, environment: Environment) -> list[Finding]:
@@ -132,7 +132,7 @@ def _comparable(general, specific) -> bool:
         return False
     if isinstance(general, Effect):
         return general.op == specific.op
-    return {general.op, specific.op} <= COMPARISONS | {"notEqual"}
+    return {general.op, specific.op} <= COMPARISONS | {"neq"}
 
 
 def _covers(general, specific, corresponding: dict[int, int]) -> bool:
@@ -152,22 +152,22 @@ def _same_operand(general, specific, corresponding: dict[int, int]) -> bool:
 
 def _within(general: Condition, specific: Condition) -> bool:
     """Whether every value the specific condition admits, the general one does: comparisons of numbers as intervals, a
-    ``notEqual`` as the one value left out, anything else a literal that must be the same."""
-    if general.op == "notEqual":
-        return specific.op == "equal" and specific.operand.value != general.operand.value \
-            or specific.op == "notEqual" and specific.operand.value == general.operand.value
+    ``neq`` as the one value left out, anything else a literal that must be the same."""
+    if general.op == "neq":
+        return specific.op == "eq" and specific.operand.value != general.operand.value \
+            or specific.op == "neq" and specific.operand.value == general.operand.value
     if not (general.op in COMPARISONS and specific.op in COMPARISONS):
         return False
     if general.operand.type == specific.operand.type == "number":
         return _inside(_interval(specific), _interval(general))
-    return general.op == specific.op == "equal" and general.operand.value == specific.operand.value
+    return general.op == specific.op == "eq" and general.operand.value == specific.operand.value
 
 
 def _interval(condition: Condition) -> tuple[float, bool, float, bool]:
     """(low, low open, high, high open) of the numbers a comparison admits."""
     x, op = condition.operand.value, condition.op
-    low, high = (x, x) if op == "equal" else (x, math.inf) if op in ("greater", "greaterOrEqual") else (-math.inf, x)
-    return low, op == "greater", high, op == "less"
+    low, high = (x, x) if op == "eq" else (x, math.inf) if op in ("gt", "geq") else (-math.inf, x)
+    return low, op == "gt", high, op == "lt"
 
 
 def _inside(inner: tuple, outer: tuple) -> bool:

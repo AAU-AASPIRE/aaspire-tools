@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 import re
 
 from aas_model.submodel_templates.execution import (
-    ConditionOperator, ConditionSet, DuringTerms, EffectOperator, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject,
+    SYMBOL_NAMES, ConditionOperator, ConditionSet, DuringTerms, EffectOperator, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject,
     ExprReference, InvariantTerms, PreTerms, Rate, StateCondition, StateEffect, Subjects, TermSubject, TermValue,
     TermValueReference,
 )
@@ -50,7 +50,7 @@ from .expressions import expression
 from .profile import SKILLS, SMC, component_identity, meaning, text
 
 SELF, UNIT = "self", "unit"        # the subjects that are no component: the capability's own resource, the unit of the product
-CONDITIONS = {"=": "equal", "!=": "notEqual", "<": "less", "<=": "lessOrEqual", ">": "greater", ">=": "greaterOrEqual"}
+CONDITIONS = {"=": "eq", "!=": "neq", "<": "lt", "<=": "leq", ">": "gt", ">=": "geq"}   # the names of the symbols (relation1)
 
 
 def words(name: str) -> str:
@@ -244,11 +244,11 @@ class Form:
         if kind == "Post":
             self.end.append(self.effect(atom, prop, e))
         elif e.op == "unchanged":
-            self.invariant.append(StateCondition(**atom, Operator=ConditionOperator(value="unchanged")))
+            self.invariant.append(StateCondition(**atom, Operator=ConditionOperator.of("unchanged")))
         elif kind == "Invariant" and e.op == "=" and isinstance(e.operand, Formula) and meant not in self.execution.changed:
-            self.during.append(StateEffect(**atom, Operator=EffectOperator(value="assign"), **self.operand(e)))
+            self.during.append(StateEffect(**atom, Operator=EffectOperator.of("assign"), **self.operand(e)))
         else:
-            condition = StateCondition(**atom, Operator=ConditionOperator(value=CONDITIONS[e.op]), **self.operand(e))
+            condition = StateCondition(**atom, Operator=ConditionOperator.of(CONDITIONS[e.op]), **self.operand(e))
             (self.pre if kind == "Pre" else self.invariant).append(condition)
 
     def effect(self, atom: dict, prop: str, e) -> StateEffect:
@@ -256,10 +256,10 @@ class Form:
             reference = self.operation_variable(prop)
             if reference is None:
                 raise ValueError(f"{self.box.name}: Post {prop} given: {self.skill} has no parameter {prop}")
-            return StateEffect(**atom, Operator=EffectOperator(value="assign"), ValueReference=TermValueReference(value=reference))
+            return StateEffect(**atom, Operator=EffectOperator.of("assign"), ValueReference=TermValueReference(value=reference))
         if e.op == "measured":
-            return StateEffect(**atom, Operator=EffectOperator(value="measured"))
-        return StateEffect(**atom, Operator=EffectOperator(value="assign" if e.op == "=" else "increase"), **self.operand(e))
+            return StateEffect(**atom, Operator=EffectOperator.of("measured"))
+        return StateEffect(**atom, Operator=EffectOperator.of("assign" if e.op == "=" else "increase"), **self.operand(e))
 
     # -- what the capability adds up to -----------------------------------------------------
 
@@ -270,7 +270,7 @@ class Form:
         for name, container in self.box.properties.items():
             of = vocabulary().rate_of(property_meaning(container, name))
             for effect in self.end:
-                if of is not None and effect.supplemental_semantic_ids[0] == meaning(of) and effect.Operator.value in ("assign", "increase"):
+                if of is not None and effect.supplemental_semantic_ids[0] == meaning(of) and SYMBOL_NAMES.get(effect.Operator.value) in ("assign", "increase"):
                     effect.Rate = Rate(value=self.reference(name))
 
     def duration(self) -> ExecutionDuration | None:

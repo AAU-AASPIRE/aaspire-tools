@@ -59,8 +59,8 @@ def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_che
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
     assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 35
-    assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "structure.kind"]   # d39, d40 and d41
-    assert len(INVALID) == 38
+    assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "structure.kind"]   # d39, d40, d41 and d42
+    assert len(INVALID) == 39
     assert codes - {"translation.coverage"} <= set(execution.RULES)
     assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes - {"translation.coverage"}
 
@@ -148,14 +148,14 @@ def test_a_goal_with_a_missing_time_or_a_negative_weight_is_found_where_the_elem
 # ── operators, operands ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("op, cardinality, value_type, suits", [
-    ("equal", "single", "string", True), ("notEqual", "single", "boolean", True), ("assign", "single", "reference", True),
+    ("eq", "single", "string", True), ("neq", "single", "boolean", True), ("assign", "single", "reference", True),
     ("unchanged", "single", "number", True), ("measured", "single", "string", True), ("clear", "single", "reference", True),
-    ("less", "single", "number", True), ("increase", "single", "number", True), ("decrease", "single", "number", True),
-    ("less", "single", "string", False), ("greaterOrEqual", "single", "boolean", False), ("increase", "single", "string", False),
-    ("contains", "single", "number", False), ("add", "single", "reference", False), ("remove", "single", "string", False),
-    ("contains", "set", "reference", True), ("notContains", "set", "string", True), ("add", "set", "reference", True),
+    ("lt", "single", "number", True), ("increase", "single", "number", True), ("decrease", "single", "number", True),
+    ("lt", "single", "string", False), ("geq", "single", "boolean", False), ("increase", "single", "string", False),
+    ("in", "single", "number", False), ("add", "single", "reference", False), ("remove", "single", "string", False),
+    ("in", "set", "reference", True), ("notin", "set", "string", True), ("add", "set", "reference", True),
     ("remove", "set", "number", True),
-    ("equal", "set", "reference", False), ("assign", "set", "reference", False), ("increase", "set", "number", False),
+    ("eq", "set", "reference", False), ("assign", "set", "reference", False), ("increase", "set", "number", False),
     ("unchanged", "set", "reference", False), ("clear", "set", "reference", False),
 ])
 def test_an_operator_suits_the_cardinality_and_value_type_of_the_table_of_5_4(op, cardinality, value_type, suits):
@@ -169,29 +169,29 @@ def _condition(op: str, x: float) -> Condition:
 
 
 @pytest.mark.parametrize("general, specific, within", [
-    (("greaterOrEqual", 3), ("greaterOrEqual", 5), True),        # a tighter bound
-    (("greaterOrEqual", 3), ("greaterOrEqual", 3), True),        # an equal one
-    (("greaterOrEqual", 5), ("greaterOrEqual", 3), False),       # a wider one
-    (("greaterOrEqual", 3), ("greater", 3), True),
-    (("greater", 3), ("greaterOrEqual", 3), False),              # 3 itself is admitted now
-    (("greater", 3), ("greaterOrEqual", 3.5), True),
-    (("lessOrEqual", 10), ("less", 10), True),
-    (("less", 10), ("lessOrEqual", 10), False),
-    (("lessOrEqual", 10), ("lessOrEqual", 12), False),
-    (("greaterOrEqual", 3), ("equal", 4), True),                 # a value inside the bound
-    (("greaterOrEqual", 3), ("equal", 2), False),                # a value outside it contradicts it
-    (("equal", 1), ("equal", 1), True), (("equal", 1), ("equal", 2), False),
-    (("greaterOrEqual", 3), ("lessOrEqual", 5), False),          # an upper bound does not tighten a lower one
-    (("notEqual", 1), ("equal", 2), True), (("notEqual", 1), ("equal", 1), False), (("notEqual", 1), ("notEqual", 1), True),
+    (("geq", 3), ("geq", 5), True),        # a tighter bound
+    (("geq", 3), ("geq", 3), True),        # an equal one
+    (("geq", 5), ("geq", 3), False),       # a wider one
+    (("geq", 3), ("gt", 3), True),
+    (("gt", 3), ("geq", 3), False),              # 3 itself is admitted now
+    (("gt", 3), ("geq", 3.5), True),
+    (("leq", 10), ("lt", 10), True),
+    (("lt", 10), ("leq", 10), False),
+    (("leq", 10), ("leq", 12), False),
+    (("geq", 3), ("eq", 4), True),                 # a value inside the bound
+    (("geq", 3), ("eq", 2), False),                # a value outside it contradicts it
+    (("eq", 1), ("eq", 1), True), (("eq", 1), ("eq", 2), False),
+    (("geq", 3), ("leq", 5), False),          # an upper bound does not tighten a lower one
+    (("neq", 1), ("eq", 2), True), (("neq", 1), ("eq", 1), False), (("neq", 1), ("neq", 1), True),
 ])
 def test_a_specific_bound_is_equal_or_tighter_where_it_admits_nothing_the_general_one_does_not(general, specific, within):
     assert _within(_condition(*general), _condition(*specific)) is within
 
 
 def test_an_interval_is_inside_another_at_its_open_and_closed_ends():
-    assert _inside(_interval(_condition("equal", 3)), _interval(_condition("greaterOrEqual", 3)))
-    assert not _inside(_interval(_condition("greaterOrEqual", 3)), _interval(_condition("equal", 3)))
-    assert _inside(_interval(_condition("less", 3)), _interval(_condition("lessOrEqual", 3)))
+    assert _inside(_interval(_condition("eq", 3)), _interval(_condition("geq", 3)))
+    assert not _inside(_interval(_condition("geq", 3)), _interval(_condition("eq", 3)))
+    assert _inside(_interval(_condition("lt", 3)), _interval(_condition("leq", 3)))
 
 
 def test_subjects_correspond_by_identity_not_position():

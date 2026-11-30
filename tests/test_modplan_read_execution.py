@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from aas_model.constants import (
-    EXECUTION_APPLY, EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_COST, EXECUTION_POST, EXECUTION_TERM_VALUE, OM_MAX,
+    EXECUTION_APPLY, EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_COST, EXECUTION_POST, EXECUTION_TERM_VALUE, EXEC_ASSIGN, OM_EQ, OM_IN, OM_LT, OM_MAX,
     STATE_DERIVATION,
 )
 from modplan.domain import PRODUCT, Var
@@ -66,16 +66,16 @@ def test_an_operator_the_domain_cannot_hold_is_refused_by_name(filling):
     done = []
 
     def contains(x):
-        if x.get("idShort") == "Operator" and x.get("value") == "equal" and not done:
-            x["value"] = "contains"
+        if x.get("idShort") == "Operator" and x.get("value") == OM_EQ and not done:
+            x["value"] = OM_IN
             done.append(x)
     found = refuse(filling, contains)
-    assert "does not plan with the operator contains" in found and found.startswith(("Referencing", "Positioning", "Dosing", "Taring", "Weighing", "Filling"))
+    assert "does not plan with the operator in" in found and found.startswith(("Referencing", "Positioning", "Dosing", "Taring", "Weighing", "Filling"))
 
 
-def as_post_condition(envs, capability: str, keep_effect: bool, operator: str = "equal"):
+def as_post_condition(envs, capability: str, keep_effect: bool, operator: str = OM_EQ):
     """A copy of the AASs where the End effect of `capability` that is an `assign` is also (or instead: not `keep_effect`) a Post
-    condition `equal` of the same state and value."""
+    condition `eq` of the same state and value."""
     changed, operator_name = copy.deepcopy(envs), operator
     for env in changed:
         for submodel in env["submodels"]:
@@ -88,7 +88,7 @@ def as_post_condition(envs, capability: str, keep_effect: bool, operator: str = 
                     relations = next(e for e in box["value"] if e["idShort"] == "CapabilityRelations")
                     effects = next(e for e in relations["value"] if e["idShort"] == "EffectSet")
                     end = next(e for e in effects["value"] if e["idShort"] == "End")
-                    term = next(t for t in end["value"] if next(o for o in t["value"] if o["idShort"] == "Operator")["value"] == "assign")
+                    term = next(t for t in end["value"] if next(o for o in t["value"] if o["idShort"] == "Operator")["value"] == EXEC_ASSIGN)
                     check = copy.deepcopy(term)
                     check["semanticId"]["keys"][0]["value"] = EXECUTION_CONDITION
                     operator = next(o for o in check["value"] if o["idShort"] == "Operator")
@@ -128,8 +128,8 @@ def test_a_post_condition_that_an_end_effect_establishes_adds_nothing(filling):
 
 def test_a_post_condition_that_is_no_equality_is_refused(filling):
     """modplan has goals that are equalities (`plan.goals`); another Post condition has none: refused by name."""
-    changed = as_post_condition(filling, "Filling", keep_effect=True, operator="less")
-    with pytest.raises(Unsupported, match="Filling: modplan does not plan with the Post condition less"):
+    changed = as_post_condition(filling, "Filling", keep_effect=True, operator=OM_LT)
+    with pytest.raises(Unsupported, match="Filling: modplan does not plan with the Post condition lt"):
         read(changed[0], changed[1:])
 
 

@@ -83,7 +83,7 @@ class Unsupported(ValueError):
     supports); the capability is refused by name, with the feature."""
 
 
-CONDITIONS = {"equal": "=", "notEqual": "!=", "less": "<", "lessOrEqual": "<=", "greater": ">", "greaterOrEqual": ">="}
+CONDITIONS = {"eq": "=", "neq": "!=", "lt": "<", "leq": "<=", "gt": ">", "geq": ">="}   # the names of relation1's symbols
 
 
 def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = None) -> Domain:
@@ -298,7 +298,7 @@ class _Terms:
         reach, and the planner's goals are its ``=`` Posts (``plan.goals``): a Post condition ``= v`` is read as such a goal, planned
         for and not checked afterwards; one that an End effect of the capability already establishes (the same state, the same
         value) is that effect's check and adds nothing. Another operator has no goal in modplan: refused."""
-        if term.op != "equal":
+        if term.op != "eq":
             raise self.refuse(f"the Post condition {term.op} (a Post is a goal, an equality)", term.path)
         var = self.var(term.subject, term.property, term.path)
         e = self.expression("=", term.operand, term.path)

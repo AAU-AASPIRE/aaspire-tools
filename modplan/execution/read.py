@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from aas_model import constants as c
+from aas_model.submodel_templates import execution as _templates
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
     Apply, Finding, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
@@ -47,12 +48,20 @@ TERM_KINDS = {
 }
 CONDITION_ONLY = {"condition", "or", "not", "exists"}
 EFFECT_ONLY = {"effect", "when", "oneof"}
-CONDITION_OPERATORS = {"equal", "notEqual", "less", "lessOrEqual", "greater", "greaterOrEqual", "unchanged", "contains",
-                       "notContains"}
-EFFECT_OPERATORS = {"assign", "increase", "decrease", "measured", "clear", "add", "remove"}
+# Draft 4: an Operator is a symbol's IRI; the reading's "op" is its name in its dictionary (section 15), the same names as aas-model's.
+CONDITION_OPERATORS = {iri: name for name, iri in _templates.CONDITION_OPERATORS.items()}
+EFFECT_OPERATORS = {iri: name for name, iri in _templates.EFFECT_OPERATORS.items()}
 NO_OPERAND = {"unchanged", "measured", "clear"}
-NUMERIC_OPERATORS = {"less", "lessOrEqual", "greater", "greaterOrEqual", "increase", "decrease"}
-SET_OPERATORS = {"contains", "notContains", "add", "remove"}
+NUMERIC_OPERATORS = {"lt", "leq", "gt", "geq", "increase", "decrease"}
+SET_OPERATORS = {"in", "notin", "add", "remove"}
+# The symbol a connective carries as a supplemental semanticId (5.2), by its kind; a goal's constraints carry theirs (8.1).
+CONNECTIVE_SYMBOLS = {
+    "and": c.OM_AND, "or": c.OM_OR, "not": c.OM_NOT, "exists": c.OM_EXISTS, "forall": c.OM_FORALL, "when": c.EXEC_WHEN,
+    "oneof": c.EXEC_ONE_OF}
+CONSTRAINT_SYMBOLS = {
+    "always": c.EXEC_ALWAYS, "sometime": c.EXEC_SOMETIME, "atMostOnce": c.EXEC_AT_MOST_ONCE,
+    "sometimeBefore": c.EXEC_SOMETIME_BEFORE, "sometimeAfter": c.EXEC_SOMETIME_AFTER, "within": c.EXEC_WITHIN}
+SYMBOL_PREFIXES = (c.OPENMATH, c.CD_BASE + "/")
 NUMBER_TYPES = {f"xs:{name}" for name in (
     "double", "float", "decimal", "integer", "int", "long", "short", "byte", "nonNegativeInteger", "positiveInteger",
     "negativeInteger", "nonPositiveInteger", "unsignedLong", "unsignedInt", "unsignedShort", "unsignedByte")}
@@ -86,6 +95,16 @@ def read(environment: dict, vocabulary: Optional[Vocabulary] = None) -> Reading:
 def _sid(element: dict) -> Optional[str]:
     keys = (element.get("semanticId") or {}).get("keys")
     return keys[0]["value"] if keys else None
+
+
+def _symbols(element: dict) -> list[str]:
+    """The supplemental semanticIds of an element that are symbols (a connective's, a constraint's): they begin with a CDBase."""
+    return [s for s in _supplemental(element) if s.startswith(SYMBOL_PREFIXES)]
+
+
+def _meanings(element: dict) -> list[str]:
+    """The supplemental semanticIds that are no symbols: the meaning of a OneOf."""
+    return [s for s in _supplemental(element) if not s.startswith(SYMBOL_PREFIXES)]
 
 
 def _supplemental(element: dict) -> list[str]:
@@ -465,6 +484,8 @@ class _Reader:
             if kind is None:
                 self.report("structure.kind", item_path)
                 continue
+            if _symbols(item) != [CONSTRAINT_SYMBOLS[kind]]:
+                self.report("structure.kind", item_path)
             shape = ("trigger", "witness") if kind in ("sometimeBefore", "sometimeAfter") else ("condition",)
             parts = {name: self._conditions(item, {"condition": c.GOAL_CONSTRAINT_CONDITION, "trigger": c.GOAL_CONSTRAINT_TRIGGER,
                                                    "witness": c.GOAL_CONSTRAINT_WITNESS}[name], item_path, context)
@@ -558,6 +579,8 @@ class _Reader:
         if kind is None:
             self.report("structure.kind", path)
             return None
+        if kind not in ("condition", "effect") and _symbols(element) != [CONNECTIVE_SYMBOLS[kind]]:
+            self.report("structure.kind", path)
         if (mode == "condition" and kind in EFFECT_ONLY) or (mode == "effect" and kind in CONDITION_ONLY):
             self.report("structure.placement", path)
         elif kind == "oneof" and (phase != "end" or nested):
@@ -588,7 +611,7 @@ class _Reader:
                           key=lambda pair: _named(pair[1], pair[0]))
         if len(outcomes) < 2 or len(outcomes) != len(_children(element)):
             self.report("structure.kind", path)
-        return OneOf((_supplemental(element) or [None])[0], tuple(Outcome(
+        return OneOf((_meanings(element) or [None])[0], tuple(Outcome(
             _named(o, i), (_supplemental(o) or [None])[0],
             self._terms(o, f"{path}/{_named(o, i)}", context, "effect", phase, True), f"{path}/{_named(o, i)}")
             for i, o in outcomes), path)
@@ -628,8 +651,8 @@ class _Reader:
         if operator_element is None:
             self.report("structure.kind", path)
         else:
-            operator = operator_element.get("value")
-            if operator not in (CONDITION_OPERATORS if kind == "condition" else EFFECT_OPERATORS):
+            operator = (CONDITION_OPERATORS if kind == "condition" else EFFECT_OPERATORS).get(operator_element.get("value"))
+            if operator is None:
                 self.report("structure.kind", f"{path}/{operator_element.get('idShort')}")
         operand = self._operand(element, path, context, operator not in NO_OPERAND and not (phase == "process" and kind == "effect"))
         if kind == "condition":

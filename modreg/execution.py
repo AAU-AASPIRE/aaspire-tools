@@ -74,9 +74,9 @@ BASIC_CONSTRAINT = "https://admin-shell.io/idta/CapabilityDescription/PropertyCo
 CONSTRAINT_HAS_PROPERTY = "https://admin-shell.io/idta/CapabilityDescription/ConstraintHasProperty/1/0"
 CONDITION_PHASES = ("pre", "invariant", "post")
 EFFECT_PHASES = ("start", "during", "end")
-SINGLE_OPERATORS = {"equal", "notEqual", "assign", "unchanged", "measured", "clear"}
-NUMERIC_OPERATORS = {"less", "lessOrEqual", "greater", "greaterOrEqual", "increase", "decrease"}
-SET_OPERATORS = {"contains", "notContains", "add", "remove"}
+SINGLE_OPERATORS = {"eq", "neq", "assign", "unchanged", "measured", "clear"}
+NUMERIC_OPERATORS = {"lt", "leq", "gt", "geq", "increase", "decrease"}
+SET_OPERATORS = {"in", "notin", "add", "remove"}
 CHANGING = {"assign", "increase", "decrease", "measured", "clear", "add", "remove"}
 LOCATION = "https://smartproductionlab.aau.dk/semantics/Location"      # derived, and built in: its rule is section 13's, not terms
 # The phases of the atoms of a Process or an Event (draft 2): its effects, and its condition, which is watched over time.
@@ -253,9 +253,9 @@ def _suits(op: Optional[str], cardinality: str, value_type: str) -> bool:
 
 
 def equal_on_measured(model: _Model) -> list[Finding]:
-    """[`operator.equal-measured`] A condition does not use ``equal`` on a property that some effect makes ``measured``."""
+    """[`operator.equal-measured`] A condition does not use ``eq`` on a property that some effect makes ``measured``."""
     return [Finding("operator.equal-measured", f"{a.term.path}/Operator", "warning") for a in model.atoms
-            if isinstance(a.term, Condition) and a.term.op == "equal" and a.term.property in model.measured]
+            if isinstance(a.term, Condition) and a.term.op == "eq" and a.term.property in model.measured]
 
 
 # ── Formulas ─────────────────────────────────────────────────────────────────
