@@ -247,16 +247,35 @@ def composed(module: dict, components: list[dict]) -> dict[str, dict]:
     return composition(described(module, components), realized, aas_ids) if realized else {}
 
 
+EXECUTION_RELATIONS = {"Subjects", "ConditionSet", "EffectSet"}
+
+
+def uses_execution(module: dict, components: list[dict]) -> bool:
+    """Whether the capabilities of the module or its components are written in the execution model (``modreg profile --execution``:
+    Subjects, ConditionSet and EffectSet in their CapabilityRelations) and not as the ConstraintSet of the old form."""
+    for env in (module, *components):
+        for held in children(submodel(env, "CapabilityDescription")):
+            for box in children(held):
+                if EXECUTION_RELATIONS & {r.get("idShort") for r in children(at(box, "CapabilityRelations"))}:
+                    return True
+    return False
+
+
+def domain_of(module: dict, components: list[dict], vocabulary=None):
+    """The planning domain of the module from its AAS, read in the form its capabilities are written in."""
+    from modplan.read import read, read_execution
+    return (read_execution if uses_execution(module, components) else read)(module, components, vocabulary)
+
+
 def reached_offers(module: dict, components: list[dict], found: list[Offer]) -> list[Offer]:
     """The derived offers with the ranges their skills reach (``modplan.discover.reached``): a property
     the capability's Post compares with is what the skill leaves at the ends of its parameters'
     ranges, not the range of the one parameter that means it (two doses fill twice a dose)."""
     from modplan.discover import reached
-    from modplan.read import read
     from .capabilities import vocabulary
     if not has_capabilities(module, components) or not found:
         return found
-    domain = read(module, components, vocabulary())
+    domain = domain_of(module, components, vocabulary())
     if not domain.actions():
         return found                                      # an AAS without its components' capabilities
     composites = described(module, components).composites
@@ -273,11 +292,10 @@ def planned_offers(module: dict, components: list[dict], derived: set[str]) -> l
     """The process capabilities no skill offers that a skill can be planned for (``modplan.discover``):
     offered after a reconfiguration, for the values a plan exists for, realized by no skill yet."""
     from modplan.discover import discover
-    from modplan.read import read
     from .capabilities import vocabulary
     if not has_capabilities(module, components):
         return []
-    domain = read(module, components)
+    domain = domain_of(module, components)
     # Which AAS holds each component's set: the component's own, or (written earlier) the module's.
     holder = {held["idShort"]: env["assetAdministrationShells"][0]["id"] for env in (module, *components)
               for held in children(submodel(env, "CapabilityDescription")) if held["idShort"] != OFFERED_SET}
@@ -299,6 +317,18 @@ def planned_offers(module: dict, components: list[dict], derived: set[str]) -> l
     return found
 
 
+def written(module: dict, components: list[dict], found: list[Offer]):
+    """What writing the offered capabilities in the execution model needs (``execution_form.Execution``), if the module is
+    described in it: the properties some Post sets, as ``Describer.capabilities`` finds them; None for the old form."""
+    from .capabilities import vocabulary
+    from .execution_form import Execution, posted
+    if not uses_execution(module, components):
+        return None
+    spec = described(module, components)
+    classes = {vocabulary().realized(name) for name in spec.skills} | {o.name for o in found}
+    return Execution(posted(spec, classes - {None}), module["assetAdministrationShells"][0]["id"])
+
+
 def capabilities(module: dict, components: list[dict]) -> dict:
     """The module's AAS with its offered capabilities derived anew from its skills and those of its
     components (``modreg.derive``): what a skill sets is replaced, the facts the description states
@@ -310,7 +340,7 @@ def capabilities(module: dict, components: list[dict]) -> dict:
     stated, named, by_hand = stated_facts(old)
     found = reached_offers(module, components, derived_offers(project([module, *components], structure=False)))
     found += planned_offers(module, components, {o.capability for o in found})
-    description = capability_description(found, stated, named, composed(module, components))
+    description = capability_description(found, stated, named, composed(module, components), execution=written(module, components, found))
     derived = {o.capability for o in found}
     kept = [box for box in by_hand if at(box, "Capability")["supplementalSemanticIds"][0]["keys"][0]["value"] not in derived]
     # Sets the module's own description holds besides (its components', in an AAS written before the
