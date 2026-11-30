@@ -73,7 +73,8 @@ class Capability:
     results: dict[str, list[Constraint]] = field(default_factory=dict)   # a result and the state it needs
     variables: dict[str, Var] = field(default_factory=dict)        # a property that is a state, and which
     rates: dict[Var, str] = field(default_factory=dict)            # a state it changes at the rate a property says
-    after: Expression | None = None                                # how long it takes, if no rate says (seconds)
+    after: Expression | None = None                                # how long it takes (seconds): the skill's Completion After
+    stated: bool = False                                           # `after` is an explicit Duration, which wins over the rates (spec 5.7)
 
     def __post_init__(self):
         for c in (*self.pre, *self.post, *self.invariant):
@@ -112,10 +113,14 @@ class Capability:
         return self.lookup(name, args, state)
 
     def duration(self, state: dict, args: dict) -> float | None:
-        """How long it runs from ``state`` with ``args``, in seconds: the longest of the changes it makes
-        at a rate (a move's way at its speed, a dose at its flow rate), else what its skill's Completion
-        says (``after``); None if neither tells."""
+        """How long it runs from ``state`` with ``args``, in seconds. Read from the constraints (the old form): the longest of the
+        changes it makes at a rate (a move's way at its speed, a dose at its flow rate) and what its skill's Completion says
+        (``after``). Read from the execution model (``stated``, spec 5.7): the Duration, if it states one, whatever the rates
+        imply, else the longest of the rates' times. None if nothing tells."""
         found = None
+        if self.stated and self.after is not None:
+            took = self.operand(self.after, args, state)
+            return float(took) if _number(took) else None
         if self.rates:
             end = effect(self, state, args)
             adds = {c.var: c for c in self.post if c.expression.op == "+="}

@@ -242,11 +242,12 @@ class _Terms:
             self.effect(term, "Invariant", during=True)
         for term in self.atoms(found.end):
             self.effect(term, "Post")
-        for phase, feature in ((found.post, "a Post condition (checked, not caused)"), (found.start, "a Start effect")):
-            if phase:
-                raise self.refuse(feature)
+        for term in self.atoms(found.post):
+            self.post_condition(term)
+        if found.start:
+            raise self.refuse("a Start effect")
         if found.duration is not None:
-            cap.after = self.expression("=", found.duration, "Duration")
+            cap.after, cap.stated = self.expression("=", found.duration, "Duration"), True      # an explicit Duration wins (spec 5.7)
         # A property that is the rate of what a Post changes: the change goes at that rate (0.10), as the End effect's Rate says.
         for c, rate in self.rated:
             cap.rates[c.var] = rate
@@ -322,6 +323,18 @@ class _Terms:
         else:
             raise self.refuse(f"the operator {term.op}", term.path)
         self.add(kind, var, e)
+
+    def post_condition(self, term: model.Condition) -> None:
+        """A Post condition (checked, not caused: spec 5.6). The old form's Post was both what a capability does and what it has to
+        reach, and the planner's goals are its ``=`` Posts (``plan.goals``): a Post condition ``= v`` is read as such a goal, planned
+        for and not checked afterwards; one that an End effect of the capability already establishes (the same state, the same
+        value) is that effect's check and adds nothing. Another operator has no goal in modplan: refused."""
+        if term.op != "equal":
+            raise self.refuse(f"the Post condition {term.op} (a Post is a goal, an equality)", term.path)
+        var = self.var(term.subject, term.property, term.path)
+        e = self.expression("=", term.operand, term.path)
+        if not any(c.var == var and c.expression == e for c in self.cap.post):
+            self.add("Post", var, e)
 
     def effect(self, term: model.Effect, kind: str, during: bool = False) -> None:
         var = self.var(term.subject, term.property, term.path)

@@ -17,6 +17,12 @@ a variable of the component or the module) is no variable in the new form: it is
 compared, and every state the old form has is compared (`states`). (4) The constraint's own name is compared only where the
 planner reads it, for `given` (the parameter). (5) An Invariant `= formula` that no Post sets is a During effect in the new
 form; the Domain has it as the Invariant it is, in the order of the constraints of its kind otherwise as the model has them.
+
+**Where the forms differ by design.** One rule, the specification's 5.7: an explicit Duration wins over the time the End effects' Rates
+imply (the old form took the longer of the two). `Capability.stated` marks a Duration read from the execution model; `after` is compared
+as before, `stated` is not (the old form has none), and `Domain.duration` is compared where the two can differ, in the last test. On the
+four modules of the line they do not differ: where both exist (Dispense: `after: Volume / FlowRate`, the rate FlowRate of ContentVolume)
+they give the same time, so every plan and timing is the same.
 """
 from __future__ import annotations
 
@@ -26,6 +32,7 @@ import sys
 
 import pytest
 
+from modgen import load
 from modsync.described import described
 
 from modplan.check import check
@@ -36,10 +43,11 @@ from modplan.plan import NoPlan, plan, reach
 from modplan.read import read, read_execution
 from modplan.vocabulary import Vocabulary
 
+from modreg import model, profile as profiles
 from modreg.profile import component_identity
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_modreg_execution_form import NAMES, built as aases                                     # noqa: E402
+from test_modreg_execution_form import NAMES, SPECS, built as aases                                     # noqa: E402
 
 SYRINGE = {"InnerDiameter": 6.35, "InnerBottomHeight": 11.0, "RimHeight": 66.0, "MinImmersion": -2.0, "MaxImmersion": 3.0}
 CONTENT = Var(PRODUCT, "ContentVolume")
@@ -225,3 +233,46 @@ def test_the_skills_of_the_module_pass_the_check_alike(name):
     for composite_name, composite in described(old[0], old[1:]).composites.items():
         found = [[f.step for f in check(domain, composite)] for domain in (domain_old, domain_new)]
         assert found[0] == found[1], composite_name
+
+
+# ── the one difference the specification makes: an explicit Duration wins over the Rates' time (5.7) ──────
+
+def dosing_duration(domain: Domain, volume: float = 2.0, flow: float = 1.0) -> float | None:
+    return domain.capabilities["Dosing"].duration({}, {"Volume": volume, "FlowRate": flow})
+
+
+def with_after(after: str):
+    """The filling module with Dispense's Completion After changed, read in both forms."""
+    spec = load(SPECS / "filling.yaml")
+    spec = spec.model_copy(update={"skills": {**spec.skills, "Dispense": spec.skills["Dispense"].model_copy(update={"after": after})}})
+    target = next(iter(spec.targets))
+    old, new = ([model.build(p) for p in profiles.describe_all(spec, target, execution=execution)] for execution in (False, True))
+    return read(old[0], old[1:]), read_execution(new[0], new[1:])
+
+
+def test_where_the_duration_and_the_rate_agree_the_forms_give_the_same_time():
+    _, _, _, old, new = built("filling")
+    assert dosing_duration(old) == dosing_duration(new) == 2.0 and dosing_duration(old, 4.0, 2.0) == dosing_duration(new, 4.0, 2.0)
+
+
+def test_an_explicit_duration_wins_over_the_time_the_rates_imply():
+    """2 mL at 1 mL/s is 2 s by the rate; the skill says 1 s: the old form takes the longer (2 s), the execution model the Duration (1 s)."""
+    old, new = with_after("Volume / (2 * FlowRate)")
+    assert new.capabilities["Dosing"].stated and not old.capabilities["Dosing"].stated
+    assert dosing_duration(old) == 2.0
+    assert dosing_duration(new) == 1.0
+
+
+def test_a_duration_longer_than_the_rates_time_is_the_time_in_both_forms():
+    old, new = with_after("2 * Volume / FlowRate")
+    assert dosing_duration(old) == dosing_duration(new) == 4.0
+
+
+def test_a_rate_gives_the_time_where_there_is_no_duration():
+    """A closed-loop move (no After) takes its way at its speed: no Duration, so the rate's time in both forms."""
+    _, _, _, old, new = built("filling")
+    for domain in (old, new):
+        cap = domain.capabilities["Positioning"]
+        assert cap.after is None and not cap.stated
+        var = next(iter(cap.rates))
+        assert cap.duration({var: 0.0, **domain.rest}, {"Position": 25.0}) == 2.0          # 25 mm at 12.5 mm/s
