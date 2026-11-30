@@ -18,7 +18,7 @@
 """
 from __future__ import annotations
 
-import re
+from functools import reduce
 
 from aas_model.constants import PRODUCT_ASSET_TYPE
 from modsync.aasjson import at, children, submodel
@@ -26,7 +26,7 @@ from modsync.described import described
 
 from . import execution as model
 from .domain import PRODUCT, Capability, Constraint, Domain, Parameter, Var
-from .expression import Expression, Formula, formula
+from .expression import Expression, Formula, written
 from .vocabulary import Vocabulary, local
 
 OFFERED_SET = "OfferedCapabilities"
@@ -91,7 +91,7 @@ def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = N
     each capability (the reading of ``modplan.execution``).
 
     A state variable (``Var``) is a property (its meaning) of a subject: the name of the AAS of a fixed subject, or ``PRODUCT`` for
-    the products' unit. A capability's ``variables`` name the states its formulas read (the alias of a Use) and its constraints are
+    the products' unit. A capability's ``variables`` name the states its formulas read (a meaning) and its constraints are
     about (the meaning). Unsupported: ValueError naming the feature."""
     voc = vocabulary or Vocabulary()
     spec = described(module, components)
@@ -255,25 +255,33 @@ class _Terms:
         return Expression(op, self.element(operand, where))
 
     def formula(self, operand: model.FormulaOperand, where: str):
-        """A formula over the names its Uses give: a property, a parameter, the state of a subject; a formula of one name (or a
-        number) is that name (or number), as the vocabulary's expressions say it."""
-        if operand.ast is None:
-            raise self.refuse("a formula that does not parse", where)
-        renamed = {}
-        for alias, use in operand.uses:
-            if isinstance(use, model.State):
-                renamed[alias] = self.state(alias, self.var(use.subject, use.property, f"{where}/Uses/{alias}"))
-            elif use is None:
-                raise self.refuse("a use that does not resolve", f"{where}/Uses/{alias}")
-            else:
-                renamed[alias] = self.element(use, f"{where}/Uses/{alias}")
-        parsed = formula(operand.text)
-        if any(alias != name for alias, name in renamed.items()):
-            parsed = Formula(_rename(parsed.tree, renamed), re.sub(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*",
-                                                                   lambda m: renamed.get(m.group(0), m.group(0)), parsed.text))
-        if isinstance(parsed.tree, (str, float)):
-            return parsed.tree
-        return parsed
+        """An Expression as a formula over names: a property of the capability or a parameter by its name, the state of a subject by
+        its meaning (a number, or a name where the whole is one, as the vocabulary's expressions say it)."""
+        if operand.root is None:
+            raise self.refuse("an expression that is not well formed", where)
+        tree = self.tree(operand.root, where)
+        return tree if isinstance(tree, (str, float)) else Formula(tree, written(tree))
+
+    def tree(self, node, where: str):
+        """The tuples of a node of the reading: operations of two arguments (a plus or a times of more is folded to the left), a
+        number, or a name."""
+        if isinstance(node, model.Apply):
+            parts = [self.tree(a, where) for a in node.args]
+            if node.op in ("+", "*"):
+                return reduce(lambda left, right: (node.op, left, right), parts)
+            return (node.op, *parts)
+        if isinstance(node, model.Pi):
+            return "pi"
+        if isinstance(node, model.Literal):
+            if node.type != "number":
+                raise self.refuse(f"a {node.type} in an expression", where)
+            return float(node.value)
+        if isinstance(node, model.State):
+            var = self.var(node.subject, node.property, where)
+            return self.state(var.meaning, var)
+        if node is None:
+            raise self.refuse("a reference that does not resolve", where)
+        return self.element(node, where)
 
     def condition(self, term: model.Condition, kind: str) -> None:
         var = self.var(term.subject, term.property, term.path)
@@ -319,12 +327,3 @@ class _Terms:
         name = prop or self.state(var.meaning, var)
         self.cap.variables.setdefault(name, var)
         {"Pre": self.cap.pre, "Post": self.cap.post, "Invariant": self.cap.invariant}[kind].append(Constraint(name, var, e))
-
-
-def _rename(tree, names: dict[str, str]):
-    if isinstance(tree, str):
-        return names.get(tree, tree)
-    if isinstance(tree, float):
-        return tree
-    op, *parts = tree
-    return (op, *[_rename(p, names) for p in parts])

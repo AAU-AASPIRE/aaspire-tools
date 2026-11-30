@@ -1,0 +1,85 @@
+"""The text grammar of formulas (``modplan.grammar``, section 5.5 of the execution model's authoring grammar): the tree it gives and where
+a text is not a formula."""
+
+from __future__ import annotations
+
+import pytest
+
+from modplan.grammar import FormulaSyntaxError, parse
+
+
+def _ast(text: str) -> dict:
+    return parse(text).to_canonical()
+
+
+def n(x: float) -> dict:
+    return {"number": x}
+
+
+def test_multiplication_binds_tighter_than_addition_and_brackets_override():
+    assert _ast("1 + 2 * 3") == {"+": [n(1), {"*": [n(2), n(3)]}]}
+    assert _ast("(1 + 2) * 3") == {"*": [{"+": [n(1), n(2)]}, n(3)]}
+
+
+def test_operators_of_one_level_are_left_associative():
+    assert _ast("8 - 3 - 2") == {"-": [{"-": [n(8), n(3)]}, n(2)]}
+    assert _ast("8 / 4 / 2") == {"/": [{"/": [n(8), n(4)]}, n(2)]}
+    assert _ast("a * b / c") == {"/": [{"*": [{"name": "a"}, {"name": "b"}]}, {"name": "c"}]}
+
+
+def test_a_unary_minus_belongs_to_the_factor_after_it():
+    assert _ast("-2 * 3") == {"*": [{"neg": n(2)}, n(3)]}
+    assert _ast("2 - -3") == {"-": [n(2), {"neg": n(3)}]}
+    assert _ast("--x") == {"neg": {"neg": {"name": "x"}}}
+
+
+def test_pi_is_not_a_name_but_a_name_that_begins_with_it_is():
+    assert _ast("2 * pi") == {"*": [n(2), {"pi": True}]}
+    assert _ast("pi2") == {"name": "pi2"}
+
+
+def test_min_and_max_take_two_or_more_arguments_and_list_every_one():
+    assert _ast("max(2, a / b)") == {"max": [n(2), {"/": [{"name": "a"}, {"name": "b"}]}]}
+    assert _ast("max(2, a / b, 0.5)") == {"max": [n(2), {"/": [{"name": "a"}, {"name": "b"}]}, n(0.5)]}
+    assert _ast("min ( 1 ,2 )") == {"min": [n(1), n(2)]}
+    assert _ast("min(max(1, x), 3) - y") == {"-": [{"min": [{"max": [n(1), {"name": "x"}]}, n(3)]}, {"name": "y"}]}
+    assert _ast("2 * max(1, 2) + 1") == {"+": [{"*": [n(2), {"max": [n(1), n(2)]}]}, n(1)]}
+
+
+def test_min_and_max_are_not_names_but_a_name_that_begins_with_them_is():
+    assert _ast("minimum + max2") == {"+": [{"name": "minimum"}, {"name": "max2"}]}
+
+
+@pytest.mark.parametrize("text, position", [
+    ("max(1)", 5), ("min()", 4), ("min(1,)", 6), ("max 1", 4), ("max", 3), ("min(1, 2", 8), ("min(1 2)", 6), ("1, 2", 1), ("max(,1)", 4),
+])
+def test_a_syntax_error_in_a_function_carries_its_position(text, position):
+    with pytest.raises(FormulaSyntaxError) as raised:
+        parse(text)
+    assert raised.value.position == position
+
+
+@pytest.mark.parametrize("text, value", [("1.5e-3", 0.0015), ("2E+2", 200.0), ("1e3", 1000.0), ("007", 7.0), ("0.25", 0.25)])
+def test_numbers_have_a_fraction_and_an_exponent(text, value):
+    assert _ast(text) == n(value)
+
+
+def test_whitespace_between_tokens_is_ignored():
+    assert _ast("  a+\tb \n") == _ast("a + b")
+
+
+@pytest.mark.parametrize("text, position", [
+    ("", 0), ("2 +* 3", 3), ("(1 + 2", 6), ("1 2", 2), ("1 + 2)", 5), ("2 $ 3", 2), (".5", 0), ("2.", 1), ("2e", 1),
+    ("a +", 3), ("+ 1", 0), ("* 2", 0), ("3x", 1),
+])
+def test_a_syntax_error_carries_its_position(text, position):
+    with pytest.raises(FormulaSyntaxError) as raised:
+        parse(text)
+    assert raised.value.position == position
+
+
+def test_a_group_in_brackets_is_marked_and_a_chain_is_not():
+    chain, group = parse("a + b + c"), parse("a + (b + c)")
+    assert not chain.left.bracketed and group.right.bracketed and not group.bracketed
+    assert parse("(a + b) + c").left.bracketed
+    assert chain != group

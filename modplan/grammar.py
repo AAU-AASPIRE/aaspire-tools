@@ -1,25 +1,26 @@
-"""The formulas of the execution model (section 5.5 of ``docs/execution-model.md``).
+"""The text grammar of formulas: the authoring grammar of section 5.5 of ``docs/execution-model.md`` (it is not a model rule: no
+reader of an AAS parses text), and the vocabulary's constraints (``modplan.expression``).
 
     Formula ::= Term (("+" | "-") Term)*
     Term    ::= Factor (("*" | "/") Factor)*
-    Factor  ::= Number | "pi" | Alias | Function | "(" Formula ")" | "-" Factor
+    Factor  ::= Number | "pi" | Name | Function | "(" Formula ")" | "-" Factor
     Function ::= ("min" | "max") "(" Formula ("," Formula)+ ")"     two or more arguments
     Number  ::= Digit+ ("." Digit+)? ([eE] [+-]? Digit+)?
-    Alias   ::= [A-Za-z_] [A-Za-z0-9_]*          an idShort in the term's Uses; "pi", "min" and "max" are not aliases
+    Name    ::= [A-Za-z_] [A-Za-z0-9_]*          bound by the format to what it stands for; "pi", "min" and "max" are not names
 
-Whitespace between tokens is ignored. ``parse`` gives the tree section 15 writes as JSON (``to_canonical``), operators
-left-associative as parsed; a formula that does not parse raises a ``FormulaSyntaxError`` that says where.
-``aliases`` are the names a formula uses and ``degree`` its degree in some of them, which is what the linearity rule of
-the validator (``formula.linear``) asks; ``piecewise`` says whether a ``min`` or ``max`` is over such an alias (draft 2, 5.5).
+Whitespace between tokens is ignored. ``parse`` gives the tree, operators left-associative as parsed (``Binary.bracketed`` marks a
+group the text put in brackets); a formula that does not parse raises a ``FormulaSyntaxError`` that says where. modreg turns the tree
+into the Expression of the AAS when it writes a module specification (``modreg.expressions``), and modplan's ``expression`` into the
+tuples of its constraints.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Iterable, Union
+from dataclasses import dataclass, field, replace
+from typing import Union
 
-_TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<alias>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>\S))")
+_TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>\S))")
 
 
 class FormulaSyntaxError(ValueError):
@@ -45,11 +46,11 @@ class Pi:
 
 
 @dataclass(frozen=True)
-class Alias:
+class Name:
     name: str
 
     def to_canonical(self) -> dict:
-        return {"alias": self.name}
+        return {"name": self.name}
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class Binary:
     op: str                     # + - * /
     left: "Node"
     right: "Node"
+    bracketed: bool = field(default=False, compare=False)       # the text put it in brackets
 
     def to_canonical(self) -> dict:
         return {self.op: [self.left.to_canonical(), self.right.to_canonical()]}
@@ -81,7 +83,7 @@ class Function:
 
 
 FUNCTIONS = ("min", "max")
-Node = Union[Number, Pi, Alias, Neg, Binary, Function]
+Node = Union[Number, Pi, Name, Neg, Binary, Function]
 
 
 def _tokens(text: str) -> list[tuple[str, str, int]]:
@@ -132,10 +134,10 @@ class _Parser:
         self.take()
         if kind == "number":
             return Number(float(value))
-        if kind == "alias":
+        if kind == "name":
             if value in FUNCTIONS:
                 return self.function(value, position)
-            return Pi() if value == "pi" else Alias(value)
+            return Pi() if value == "pi" else Name(value)
         if value == "-":
             return Neg(self.factor())
         if value == "(":
@@ -143,7 +145,7 @@ class _Parser:
             if not self.is_symbol(")"):
                 raise FormulaSyntaxError("a bracket is not closed", self.peek()[2])
             self.take()
-            return node
+            return replace(node, bracketed=True) if isinstance(node, Binary) else node
         raise FormulaSyntaxError(f"{value!r} where a value belongs", position)
 
 
@@ -171,60 +173,3 @@ def parse(text: str) -> Node:
     if kind is not None:
         raise FormulaSyntaxError(f"{value!r} after the end of the formula", position)
     return node
-
-
-def aliases(node: Node) -> tuple[str, ...]:
-    """The aliases the formula names, in order of appearance, each once (``pi`` is none)."""
-    found: list[str] = []
-
-    def walk(n: Node) -> None:
-        if isinstance(n, Alias) and n.name not in found:
-            found.append(n.name)
-        elif isinstance(n, Neg):
-            walk(n.operand)
-        elif isinstance(n, Binary):
-            walk(n.left)
-            walk(n.right)
-        elif isinstance(n, Function):
-            for argument in n.arguments:
-                walk(argument)
-
-    walk(node)
-    return tuple(found)
-
-
-def degree(node: Node, varying: Iterable[str]) -> int:
-    """The degree of the formula in the aliases ``varying``: 0 for a constant, 1 for a linear formula; a product of two
-    of them has degree 2, and so has a division by one."""
-    varying = frozenset(varying)
-
-    def deg(n: Node) -> int:
-        if isinstance(n, Alias):
-            return int(n.name in varying)
-        if isinstance(n, Neg):
-            return deg(n.operand)
-        if isinstance(n, Function):
-            return max(deg(a) for a in n.arguments)         # piecewise linear: as linear as its arguments
-        if isinstance(n, Binary):
-            left, right = deg(n.left), deg(n.right)
-            if n.op in "+-":
-                return max(left, right)
-            if n.op == "*":
-                return left + right
-            return left if right == 0 else 2
-        return 0
-
-    return deg(node)
-
-
-def piecewise(node: Node, varying: Iterable[str]) -> bool:
-    """Whether a ``min`` or ``max`` has an argument that depends on one of the aliases ``varying`` (a state that changes):
-    linear pieces, but not a linear formula, where the condition is watched over time (section 5.5)."""
-    varying = frozenset(varying)
-    if isinstance(node, Function):
-        return degree(node, varying) > 0 or any(piecewise(a, varying) for a in node.arguments)
-    if isinstance(node, Neg):
-        return piecewise(node.operand, varying)
-    if isinstance(node, Binary):
-        return piecewise(node.left, varying) or piecewise(node.right, varying)
-    return False

@@ -2,7 +2,7 @@
 
     findings = validate(environment)            # environment: the dict of an AAS JSON file, one AAS or a whole line
 
-``modplan.execution.read`` reads the environment and reports the structure, reference and formula codes as it reads; the
+``modplan.execution.read`` reads the environment and reports the structure and reference codes as it reads; the
 validator adds every other code of section 11 over that reading, and gives all findings sorted as section 15 says (by path, then
 code). A rule that needs what is not in the environment (a component's AAS, the vocabulary) leaves it unchecked: a profile of one
 module checks what it holds. ``level.derived`` is checked from Phase 5, with modplan's compose.
@@ -15,7 +15,7 @@ from typing import Iterator, Optional
 
 from modplan.execution import (
     And, Condition, Effect, Exists, Finding, FixedSubject, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
-    Reading, State, SubjectRef, When, Vocabulary, degree, piecewise, read,
+    Reading, State, SubjectRef, VariableRef, When, Vocabulary, degree, piecewise, read,
 )
 
 from . import execution_levels, execution_translation
@@ -33,7 +33,7 @@ SEVERITIES = {
     "goal.time": "error", "preference.weight": "error", "metric.unknown": "error",
 }
 RULES = {
-    "structure.kind": "a term's semanticId is a known kind and its children are the kind's",
+    "structure.kind": "a term's semanticId is a known kind and its children are the kind's (an Apply's: a known operation and its arity)",
     "structure.meaning": "an atom has exactly one supplemental semanticId, a vocabulary property",
     "structure.operand": "exactly one operand, or none for measured, unchanged and clear",
     "structure.rate": "a Rate only on an End effect or a Process's effect",
@@ -43,9 +43,6 @@ RULES = {
     "reference.unresolved": "the reference does not resolve",
     "reference.subject": "an atom's Subject is an item of Subjects or an enclosing quantifier's Variable",
     "reference.scope": "a quantifier's Variable is used only inside it",
-    "formula.syntax": "the formula does not parse",
-    "formula.alias": "an alias is not declared in Uses",
-    "formula.unused": "a Use is not used",
     "operand.type": "a literal's valueType does not match the property's value type",
     "operator.cardinality": "the operator does not suit the property's cardinality and value type",
     "operator.unchanged": "unchanged only in an Invariant",
@@ -69,7 +66,7 @@ RULES = {
     "derivation.missing": "a derived variable other than lab:Location has no Derivation",
     "goal.time": "a Within's Time is not a positive number",
     "preference.weight": "a Preference has no Weight, or a negative one",
-    "metric.unknown": "a Use of the Metric is not total-time, total-cost, a preference of the goal or a subject's state",
+    "metric.unknown": "a leaf of the Metric is not total-time, total-cost, a preference of the goal or a subject's state",
 }
 
 PROPERTY_CONSTRAINT_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/PropertyConstraintContainer/1/0"
@@ -159,20 +156,20 @@ class _Model:
     def declared(self) -> set[tuple[Optional[str], Optional[str]]]:
         return {(k.subject, k.property) for k in self.reading.knowledge}
 
-    def formulas(self) -> Iterator[tuple[FormulaOperand, str, bool]]:
-        """Every formula, the path of its element and whether its condition is watched over time (an Invariant, a Process's or an
-        Event's condition: section 5.5)."""
+    def formulas(self) -> Iterator[tuple[FormulaOperand, bool]]:
+        """Every Expression and whether its condition is watched over time (an Invariant, a Process's or an Event's condition:
+        section 5.5)."""
         for atom in self.atoms:
             for operand in (atom.term.operand, getattr(atom.term, "rate", None)):
                 if isinstance(operand, FormulaOperand):
-                    yield operand, f"{atom.term.path}/Formula", atom.phase in WATCHED
+                    yield operand, atom.phase in WATCHED
         for capability in self.reading.capabilities:
             for name, operand in (("Duration", capability.duration), ("Cost", capability.cost)):
                 if isinstance(operand, FormulaOperand):
-                    yield operand, f"{capability.path}/CapabilityRelations/{name}/Formula", False
+                    yield operand, False
         for goal in self.reading.goals:
             if goal.metric is not None and goal.metric.operand is not None:
-                yield goal.metric.operand, f"{goal.metric.path}/Formula", False
+                yield goal.metric.operand, False
 
     def property(self, iri: Optional[str]):
         """The vocabulary's entry for a property with a value type and a cardinality (that of a state variable), or None."""
@@ -212,8 +209,8 @@ def _finding(code: str, path: str) -> Finding:
 # ── Atoms: operands and operators ────────────────────────────────────────────
 
 def operand_types(model: _Model) -> list[Finding]:
-    """[`operand.type`] A literal's valueType is the property's value type (a reference value is an ``xs:anyURI``), a formula
-    gives a number."""
+    """[`operand.type`] A literal's valueType is the property's value type (a reference value is an ``xs:anyURI``), an Expression
+    gives a number and its leaves are numbers (a Value that is not a number, a reference to a subject without a property)."""
     found = []
     for atom in model.atoms:
         term, known = atom.term, model.vocabulary.properties.get(atom.term.property)
@@ -222,7 +219,10 @@ def operand_types(model: _Model) -> list[Finding]:
         if isinstance(term.operand, Literal) and term.operand.type != {"reference": "iri"}.get(known.value_type, known.value_type):
             found.append(_finding("operand.type", f"{term.path}/Value"))
         elif isinstance(term.operand, FormulaOperand) and known.value_type != "number":
-            found.append(_finding("operand.type", f"{term.path}/Formula"))
+            found.append(_finding("operand.type", term.operand.path))
+    for formula, _ in model.formulas():
+        found += [_finding("operand.type", path) for path, leaf in formula.leaves
+                  if isinstance(leaf, (SubjectRef, VariableRef)) or isinstance(leaf, Literal) and leaf.type != "number"]
     return found
 
 
@@ -261,13 +261,15 @@ def equal_on_measured(model: _Model) -> list[Finding]:
 # ── Formulas ─────────────────────────────────────────────────────────────────
 
 def linear_formulas(model: _Model) -> list[Finding]:
-    """[`formula.linear`] A formula is linear in every alias that reads a state some effect of the environment changes (an effect of
-    an action, a Process or an Event); a ``min`` or ``max`` over one is not, where the condition is watched over time (5.5)."""
+    """[`formula.linear`] An Expression is linear in every reference that reads a state some effect of the environment changes (an
+    effect of an action, a Process or an Event); a ``min`` or ``max`` over one is not, where the condition is watched over time (5.5)."""
     found = []
-    for formula, path, watched in model.formulas():
-        varying = {alias for alias, use in formula.uses if isinstance(use, State) and use.property in model.changed}
-        if formula.ast is not None and (degree(formula.ast, varying) > 1 or watched and piecewise(formula.ast, varying)):
-            found.append(_finding("formula.linear", path))
+
+    def varying(leaf) -> bool:
+        return isinstance(leaf, State) and leaf.property in model.changed
+    for formula, watched in model.formulas():
+        if formula.root is not None and (degree(formula.root, varying) > 1 or watched and piecewise(formula.root, varying)):
+            found.append(_finding("formula.linear", formula.path))
     return found
 
 
@@ -322,7 +324,7 @@ def _conflict(earlier: Effect, later: Effect) -> bool:
 # ── Declarations ─────────────────────────────────────────────────────────────
 
 def declarations_missing(model: _Model) -> list[Finding]:
-    """[`effect.target`] An effect, and [`declaration.missing`] a condition or a Use, on a fixed subject reads or changes a
+    """[`effect.target`] An effect, and [`declaration.missing`] a condition or an Expression's leaf, on a fixed subject reads or changes a
     state variable its AAS declares. (A unit's variables are those of its product type, a run-time subject's those of whatever
     it is bound to: checked when the batch is known and when the planner grounds them.)"""
     found = []
@@ -333,17 +335,17 @@ def declarations_missing(model: _Model) -> list[Finding]:
             found.append(_finding("effect.target" if isinstance(term, Effect) else "declaration.missing", term.path))
         for operand in (term.operand, getattr(term, "rate", None)):
             if isinstance(operand, FormulaOperand):
-                found += _reads(model, operand, term.path, atom.subjects)
+                found += _reads(model, operand, atom.subjects)
     for capability in model.reading.capabilities:
         if isinstance(capability.duration, FormulaOperand):
-            found += _reads(model, capability.duration, f"{capability.path}/CapabilityRelations/Duration", capability.subjects)
+            found += _reads(model, capability.duration, capability.subjects)
     return found
 
 
-def _reads(model: _Model, formula: FormulaOperand, path: str, subjects: tuple) -> list[Finding]:
-    return [_finding("declaration.missing", f"{path}/Uses/{alias}") for alias, use in formula.uses
-            if isinstance(use, State) and (model.fixed(subjects, use.subject), use.property) not in model.declared
-            and model.fixed(subjects, use.subject) is not None]
+def _reads(model: _Model, formula: FormulaOperand, subjects: tuple) -> list[Finding]:
+    return [_finding("declaration.missing", leaf_path) for leaf_path, leaf in formula.leaves
+            if isinstance(leaf, State) and (model.fixed(subjects, leaf.subject), leaf.property) not in model.declared
+            and model.fixed(subjects, leaf.subject) is not None]
 
 
 def declaration_vocabulary(model: _Model) -> list[Finding]:
@@ -464,6 +466,5 @@ def goals(model: _Model) -> list[Finding]:
             if preference.weight is None or preference.weight < 0:
                 found.append(_finding("preference.weight", preference.path))
         if goal.metric is not None and goal.metric.operand is not None:
-            found += [_finding("metric.unknown", f"{goal.metric.path}/Uses/{alias}")
-                      for alias, use in goal.metric.operand.uses if use is None]
+            found += [_finding("metric.unknown", path) for path, leaf in goal.metric.operand.leaves if leaf is None]
     return found

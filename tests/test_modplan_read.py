@@ -46,9 +46,9 @@ def test_the_domain_read_is_the_one_the_design_states(domain):
     for name, cap in expected.capabilities.items():
         got = domain.capabilities[name]
         assert (got.skill, got.component) == (cap.skill, cap.component), name
-        # The same state and the same expressions (a property may be named otherwise: LinearAxisPosition).
+        # The same state and the same expressions (a state is named by its meaning in what is read, LinearAxisPosition by Position).
         for kind in ("pre", "post", "invariant"):
-            said = lambda c_: {(fixed(c.var), str(c.expression)) for c in getattr(c_, kind)}       # noqa: E731
+            said = lambda c_: {(fixed(c.var), str(c.expression).replace("LinearAxisPosition", "Position")) for c in getattr(c_, kind)}       # noqa: E731
             assert said(got) == said(cap), (name, kind)
     assert domain.capabilities["Dosing"].values == {"FillPosition": 40.0, "NestPosition": 70.0, "InsertDepth": 5.0}
     # Time (0.10): the axis at its speed, the dose at its flow rate, the scale as long as its Completion says.

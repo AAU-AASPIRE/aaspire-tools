@@ -1,6 +1,6 @@
 """modplan's reader of the execution model (``modplan.execution``) against the shared fixtures in aas-model
-(``tests/fixtures/execution/``, section 15 of its ``docs/execution-model.md``), the formula parser, and aas-model's
-example AASs. Needs aas-model beside this repository (or $AAS_MODEL), the lab vocabulary (ontologies beside it, or
+(``tests/fixtures/execution/``, section 15 of its ``docs/execution-model.md``), what the validator asks of an Expression's tree, and
+aas-model's example AASs. Needs aas-model beside this repository (or $AAS_MODEL), the lab vocabulary (ontologies beside it, or
 $LAB_VOCABULARY) and rdflib."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from modplan.execution import FormulaSyntaxError, Vocabulary, aliases, degree, parse, piecewise, read
+from modplan.execution import Apply, Literal, Pi, State, SubjectRef, Vocabulary, degree, piecewise, read
 from modplan.execution.model import SEVERITIES
 from modplan.execution.vocabulary import DEFAULT_FILE
 
@@ -79,105 +79,56 @@ def test_the_reader_does_not_raise_on_what_is_not_an_environment():
         assert read(broken, Vocabulary()).to_canonical()["capabilities"] == {}
 
 
-# ── the formula parser ───────────────────────────────────────────────────────
+# ── what the validator asks of an Expression's tree ─────────────────────────
 
-def _ast(text: str) -> dict:
-    return parse(text).to_canonical()
+def _tree(ast: dict):
+    """The tree of the reading for the canonical AST ``ast``, whose leaves are numbers, ``{"pi": True}`` and ``{"state": name}``."""
+    key, value = next(iter(ast.items()))
+    if key == "number":
+        return Literal("number", value, "xs:double")
+    if key == "pi":
+        return Pi()
+    if key == "state":
+        return State(SubjectRef(0), value)
+    return Apply(key, tuple(_tree(a) for a in ([value] if key == "neg" else value)))
+
+
+def _varying(*names):
+    return lambda leaf: isinstance(leaf, State) and leaf.property in names
+
+
+def _state(name: str) -> dict:
+    return {"state": name}
+
+
+def test_a_min_or_max_is_as_linear_as_its_arguments_and_piecewise_over_a_state_that_changes():
+    v, k = _state("V"), _state("K")
+    varying = _varying("V")
+    assert degree(_tree({"max": [n(2), {"/": [v, n(3)]}]}), varying) == 1
+    assert degree(_tree({"max": [n(2), {"*": [v, v]}]}), varying) == 2
+    assert degree(_tree({"max": [n(2), {"/": [k, v]}]}), varying) == 2
+    assert degree(_tree({"*": [{"min": [k, n(4)]}, n(2)]}), varying) == 0
+    assert piecewise(_tree({"+": [{"max": [n(2), {"/": [v, n(3)]}]}, n(1)]}), varying) is True
+    assert piecewise(_tree({"-": [n(1), {"min": [v, n(3)]}]}), varying) is True
+    assert piecewise(_tree({"+": [{"max": [n(2), {"/": [k, n(3)]}]}, v]}), varying) is False
+    assert piecewise(_tree({"+": [v, n(1)]}), varying) is False
+
+
+def test_the_degree_is_in_the_leaves_that_vary():
+    v, w, k, l = _state("V"), _state("W"), _state("K"), _state("L")
+    varying = _varying("V", "W")
+    assert degree(_tree({"+": [{"*": [n(2), v]}, k]}), varying) == 1
+    assert degree(_tree({"/": [{"*": [k, l, n(4)]}, n(4)]}), varying) == 0
+    assert degree(_tree({"*": [v, w]}), varying) == 2
+    assert degree(_tree({"*": [v, n(2), w]}), varying) == 2                   # a times of several adds up
+    assert degree(_tree({"/": [k, v]}), varying) == 2
+    assert degree(_tree({"/": [v, k]}), varying) == 1
+    assert degree(_tree({"*": [{"neg": {"+": [v, n(1)]}}, k]}), varying) == 1
+    assert degree(_tree({"*": [{"pi": True}, n(3)]}), varying) == 0
 
 
 def n(x: float) -> dict:
     return {"number": x}
-
-
-def test_multiplication_binds_tighter_than_addition_and_brackets_override():
-    assert _ast("1 + 2 * 3") == {"+": [n(1), {"*": [n(2), n(3)]}]}
-    assert _ast("(1 + 2) * 3") == {"*": [{"+": [n(1), n(2)]}, n(3)]}
-
-
-def test_operators_of_one_level_are_left_associative():
-    assert _ast("8 - 3 - 2") == {"-": [{"-": [n(8), n(3)]}, n(2)]}
-    assert _ast("8 / 4 / 2") == {"/": [{"/": [n(8), n(4)]}, n(2)]}
-    assert _ast("a * b / c") == {"/": [{"*": [{"alias": "a"}, {"alias": "b"}]}, {"alias": "c"}]}
-
-
-def test_a_unary_minus_belongs_to_the_factor_after_it():
-    assert _ast("-2 * 3") == {"*": [{"neg": n(2)}, n(3)]}
-    assert _ast("2 - -3") == {"-": [n(2), {"neg": n(3)}]}
-    assert _ast("--x") == {"neg": {"neg": {"alias": "x"}}}
-
-
-def test_pi_is_not_an_alias_but_a_name_that_begins_with_it_is():
-    assert _ast("2 * pi") == {"*": [n(2), {"pi": True}]}
-    assert _ast("pi2") == {"alias": "pi2"}
-    assert aliases(parse("pi * r * r + r")) == ("r",)
-
-
-def test_min_and_max_take_two_or_more_arguments_and_list_every_one():
-    assert _ast("max(2, a / b)") == {"max": [n(2), {"/": [{"alias": "a"}, {"alias": "b"}]}]}
-    assert _ast("max(2, a / b, 0.5)") == {"max": [n(2), {"/": [{"alias": "a"}, {"alias": "b"}]}, n(0.5)]}
-    assert _ast("min ( 1 ,2 )") == {"min": [n(1), n(2)]}
-    assert _ast("min(max(1, x), 3) - y") == {"-": [{"min": [{"max": [n(1), {"alias": "x"}]}, n(3)]}, {"alias": "y"}]}
-    assert _ast("2 * max(1, 2) + 1") == {"+": [{"*": [n(2), {"max": [n(1), n(2)]}]}, n(1)]}
-
-
-def test_min_and_max_are_not_aliases_but_a_name_that_begins_with_them_is():
-    assert _ast("minimum + max2") == {"+": [{"alias": "minimum"}, {"alias": "max2"}]}
-    assert aliases(parse("max(a, min(b, a)) + c")) == ("a", "b", "c")
-
-
-@pytest.mark.parametrize("text, position", [
-    ("max(1)", 5), ("min()", 4), ("min(1,)", 6), ("max 1", 4), ("max", 3), ("min(1, 2", 8), ("min(1 2)", 6), ("1, 2", 1), ("max(,1)", 4),
-])
-def test_a_syntax_error_in_a_function_carries_its_position(text, position):
-    with pytest.raises(FormulaSyntaxError) as raised:
-        parse(text)
-    assert raised.value.position == position
-
-
-def test_a_min_or_max_is_as_linear_as_its_arguments_and_piecewise_over_a_state_that_changes():
-    varying = {"V"}
-    assert degree(parse("max(2, V / 3)"), varying) == 1
-    assert degree(parse("max(2, V * V)"), varying) == 2
-    assert degree(parse("max(2, K / V)"), varying) == 2
-    assert degree(parse("min(K, 4) * 2"), varying) == 0
-    assert piecewise(parse("max(2, V / 3) + 1"), varying) is True
-    assert piecewise(parse("1 - min(V, 3)"), varying) is True
-    assert piecewise(parse("max(2, K / 3) + V"), varying) is False
-    assert piecewise(parse("V + 1"), varying) is False
-
-
-@pytest.mark.parametrize("text, value", [("1.5e-3", 0.0015), ("2E+2", 200.0), ("1e3", 1000.0), ("007", 7.0), ("0.25", 0.25)])
-def test_numbers_have_a_fraction_and_an_exponent(text, value):
-    assert _ast(text) == n(value)
-
-
-def test_whitespace_between_tokens_is_ignored():
-    assert _ast("  a+\tb \n") == _ast("a + b")
-
-
-@pytest.mark.parametrize("text, position", [
-    ("", 0), ("2 +* 3", 3), ("(1 + 2", 6), ("1 2", 2), ("1 + 2)", 5), ("2 $ 3", 2), (".5", 0), ("2.", 1), ("2e", 1),
-    ("a +", 3), ("+ 1", 0), ("* 2", 0), ("3x", 1),
-])
-def test_a_syntax_error_carries_its_position(text, position):
-    with pytest.raises(FormulaSyntaxError) as raised:
-        parse(text)
-    assert raised.value.position == position
-
-
-def test_the_degree_is_in_the_aliases_that_vary():
-    varying = {"V", "W"}
-    assert degree(parse("2 * V + K"), varying) == 1
-    assert degree(parse("K * L / 4"), varying) == 0
-    assert degree(parse("V * W"), varying) == 2
-    assert degree(parse("K / V"), varying) == 2
-    assert degree(parse("V / K"), varying) == 1
-    assert degree(parse("-(V + 1) * K"), varying) == 1
-    assert degree(parse("pi * 3"), varying) == 0
-
-
-def test_the_aliases_are_listed_in_order_each_once():
-    assert aliases(parse("b + a * b - c")) == ("b", "a", "c")
 
 
 # ── the examples ─────────────────────────────────────────────────────────────

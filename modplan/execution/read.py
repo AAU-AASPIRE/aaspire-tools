@@ -3,12 +3,12 @@ the capabilities, goals and knowledge of ``docs/execution-model.md``, as the typ
 
 What an element is, is its semanticId (section 2): a capability is a container whose CapabilityRelations hold Subjects,
 a ConditionSet or an EffectSet, a goal is the submodel with the Goal's semanticId, a declaration an SMC with the
-Knowledge's; nothing is found by idShort but the aliases of a formula's Uses. References are resolved inside the
+Knowledge's; nothing is found by idShort. References are resolved inside the
 environment: a subject by its index, a quantifier's variable by containment, an Operation's variable by passing through
 the Operation, a constant by its idShort path, an element's identity as ``<submodel id>#<idShortPath>``.
 
 The reader is lenient: it never raises on a broken model. Where it cannot read something it records a finding with the code
-of section 11 (the structure, reference and formula codes are the reader's, the others the validator's) and goes on,
+of section 11 (the structure and reference codes are the reader's, the others the validator's) and goes on,
 leaving out what it could not read.
 """
 
@@ -20,11 +20,10 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from aas_model import constants as c
-from modplan.execution import formula as formulas
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
-    Finding, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
-    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
+    Apply, Finding, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
+    Outcome, Parameter, Pi, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
     VariableRef, Violations, When,
 )
 from modplan.execution.vocabulary import Vocabulary
@@ -68,6 +67,11 @@ CONSTRAINT_KINDS = {
 }
 METRIC_VALUES = {c.METRIC_TOTAL_TIME: "total-time", c.METRIC_TOTAL_COST: "total-cost"}
 RATE_PHASES = ("end", "process", "event")
+# The operations of an Apply (5.5): the OpenMath symbol, the key of the reading, and what its number of arguments has to be.
+OPERATIONS = {c.OM_PLUS: "+", c.OM_MINUS: "-", c.OM_TIMES: "*", c.OM_DIVIDE: "/", c.OM_UNARY_MINUS: "neg", c.OM_MIN: "min",
+              c.OM_MAX: "max"}
+ARITY = {"+": lambda n: n >= 2, "*": lambda n: n >= 2, "min": lambda n: n >= 2, "max": lambda n: n >= 2,
+         "-": lambda n: n == 2, "/": lambda n: n == 2, "neg": lambda n: n == 1}
 
 
 def read(environment: dict, vocabulary: Optional[Vocabulary] = None) -> Reading:
@@ -493,14 +497,14 @@ class _Reader:
         value = None if direction is None else direction.get("value")
         if value not in ("minimize", "maximize"):
             self.report("structure.kind", metric_path if direction is None else f"{metric_path}/{direction.get('idShort')}")
-        formula = _find(element, c.EXECUTION_TERM_FORMULA)
+        formula = _find(element, c.EXECUTION_EXPRESSION)
         if formula is None:
             self.report("structure.operand", metric_path)
-        operand = None if formula is None else self._formula(element, formula, metric_path, context, self._metric_use)
+        operand = None if formula is None else self._formula(formula, metric_path, context, self._metric_use)
         return Metric(value, operand, metric_path)
 
     def _metric_use(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
-        """A Use of a Metric (8.3): total-time or total-cost (an external reference), a Preference of this goal, or a subject's
+        """A leaf of a Metric (8.3): total-time or total-cost (an external reference), a Preference of this goal, or a subject's
         state. None for anything else, which is the validator's `metric.unknown`, not the reader's."""
         reference = _reference_value(element)
         if reference is None:
@@ -681,11 +685,11 @@ class _Reader:
         return Element(self.identity(target) if target.kind == "aas" else self.render(target, len(target.path), context.aas))
 
     def _operand(self, element: dict, path: str, context: _Context, expected: bool) -> Optional[Operand]:
-        """The operand of an atom or a Duration: one of Value, ValueReference, Formula (with Uses), and none where
+        """The operand of an atom or a Duration: one of Value, ValueReference, Expression, and none where
         ``expected`` is false (``measured``, ``unchanged``, ``clear``)."""
         value = _find(element, c.EXECUTION_TERM_VALUE)
         reference = _find(element, c.EXECUTION_TERM_VALUE_REFERENCE)
-        formula = _find(element, c.EXECUTION_TERM_FORMULA)
+        formula = _find(element, c.EXECUTION_EXPRESSION)
         stated = sum(found is not None for found in (value, reference, formula))
         if stated != (1 if expected else 0):
             self.report("structure.operand", path)
@@ -694,7 +698,7 @@ class _Reader:
         if reference is not None:
             return self._reference_operand(reference, f"{path}/{reference.get('idShort')}", context)
         if formula is not None:
-            return self._formula(element, formula, path, context)
+            return self._formula(formula, path, context)
         return None
 
     def _literal(self, element: dict, path: str) -> Optional[Literal]:
@@ -713,33 +717,53 @@ class _Reader:
             self.report("structure.operand", path)
             return None
 
-    def _formula(self, element: dict, formula: dict, path: str, context: _Context, use_reader=None) -> FormulaOperand:
-        formula_path = f"{path}/{formula.get('idShort')}"
-        text = str(formula.get("value") or "")
-        try:
-            ast = formulas.parse(text)
-        except formulas.FormulaSyntaxError:
-            self.report("formula.syntax", formula_path)
-            ast = None
-        uses_element = _find(element, c.EXECUTION_FORMULA_USES)
-        uses = []
-        for i, use in enumerate(_children(uses_element) if uses_element else ()):
-            if use.get("modelType") == "ReferenceElement":
-                name = _named(use, i)
-                operand = (use_reader or self._reference_operand)(use, f"{path}/{uses_element.get('idShort')}/{name}", context)
-                supplemental = _supplemental(use)
-                if supplemental and isinstance(operand, (SubjectRef, VariableRef)):
-                    operand = State(operand, supplemental[0])
-                uses.append((name, operand))
-        if ast is not None:
-            names = {name for name, _ in uses}
-            if any(alias not in names for alias in formulas.aliases(ast)):
-                self.report("formula.alias", formula_path)
-            used = set(formulas.aliases(ast))
-            for name, _ in uses:
-                if name not in used:
-                    self.report("formula.unused", f"{path}/{uses_element.get('idShort')}/{name}")
-        return FormulaOperand(text, ast, tuple(uses))
+    def _formula(self, expression: dict, path: str, context: _Context, leaf_reader=None) -> FormulaOperand:
+        """An Expression (5.5): its one node, read into the tree of the reading. ``path`` is that of the element holding it;
+        ``leaf_reader`` reads a reference leaf where it is not the usual one (a Metric's)."""
+        expression_path = f"{path}/{expression.get('idShort')}"
+        nodes = self._ordered(expression)
+        leaves: list = []
+        if len(nodes) != 1:
+            self.report("structure.kind", expression_path)
+        roots = [self._node(node, f"{expression_path}/{_named(node, i)}", context, leaf_reader, leaves) for i, node in nodes]
+        return FormulaOperand(roots[0] if len(roots) == 1 else None, tuple(leaves), expression_path)
+
+    @staticmethod
+    def _ordered(element: dict) -> list[tuple[int, dict]]:
+        """The children of an element in the order of their idShorts (a list item by its index)."""
+        return sorted(enumerate(_children(element)), key=lambda pair: _named(pair[1], pair[0]))
+
+    def _node(self, node: dict, path: str, context: _Context, leaf_reader, leaves: list):
+        """A node of an Expression: an Apply (its operation an OpenMath symbol, its arguments its children), a Value, a Symbol, or a
+        reference. What is not one of these, or an Apply of an unknown operation or the wrong arity, is `structure.kind` at the
+        node, and the node is not read."""
+        sid = _sid(node)
+        if sid == c.EXECUTION_APPLY:
+            arguments = [self._node(child, f"{path}/{_named(child, i)}", context, leaf_reader, leaves)
+                         for i, child in self._ordered(node)]
+            symbols = _supplemental(node)
+            op = OPERATIONS.get(symbols[0]) if len(symbols) == 1 else None
+            if op is None or not ARITY[op](len(arguments)):
+                self.report("structure.kind", path)
+                return None
+            return Apply(op, tuple(arguments))
+        if sid == c.EXECUTION_SYMBOL:
+            if _supplemental(node) != [c.OM_PI] or _children(node):
+                self.report("structure.kind", path)
+                return None
+            return Pi()
+        if sid == c.EXECUTION_TERM_VALUE and node.get("modelType") == "Property":
+            leaf = self._literal(node, path)
+        elif sid == c.EXECUTION_TERM_VALUE_REFERENCE and node.get("modelType") == "ReferenceElement":
+            leaf = (leaf_reader or self._reference_operand)(node, path, context)
+            supplemental = _supplemental(node)
+            if supplemental and isinstance(leaf, (SubjectRef, VariableRef)):
+                leaf = State(leaf, supplemental[0])
+        else:
+            self.report("structure.kind", path)
+            return None
+        leaves.append((path, leaf))
+        return leaf
 
     # ── knowledge ────────────────────────────────────────────────────────────
 
@@ -776,7 +800,7 @@ class _Reader:
 
 def _operand_features(found: set, value) -> None:
     """`numeric` where a formula reads a subject's state (a `min` or `max` over one included)."""
-    if isinstance(value, FormulaOperand) and any(isinstance(use, State) for _, use in value.uses):
+    if isinstance(value, FormulaOperand) and any(isinstance(leaf, State) for _, leaf in value.leaves):
         found.add("numeric")
 
 

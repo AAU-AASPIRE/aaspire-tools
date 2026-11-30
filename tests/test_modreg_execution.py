@@ -58,9 +58,9 @@ def _codes_of_section_11() -> set[str]:
 def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_all_but_coverage():
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
-    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 38
-    assert [code for code in codes if found.count(code) > 1] == ["formula.linear"]           # d39: min/max over a changing state
-    assert len(INVALID) == 39
+    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 35
+    assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "structure.kind"]   # d39, d40 and d41
+    assert len(INVALID) == 38
     assert codes - {"translation.coverage"} <= set(execution.RULES)
     assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes - {"translation.coverage"}
 

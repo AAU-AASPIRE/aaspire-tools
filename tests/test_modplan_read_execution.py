@@ -7,7 +7,8 @@ import sys
 import pytest
 
 from aas_model.constants import (
-    EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_COST, EXECUTION_POST, EXECUTION_TERM_VALUE, STATE_DERIVATION,
+    EXECUTION_APPLY, EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_COST, EXECUTION_POST, EXECUTION_TERM_VALUE, OM_MAX,
+    STATE_DERIVATION,
 )
 from modplan.domain import PRODUCT, Var
 from modplan.read import Unsupported, read
@@ -31,10 +32,10 @@ def test_a_capability_is_read_from_its_terms(filling):
     assert [(c.var, str(c.expression)) for c in dosing.post] == [(Var(PRODUCT, "ContentVolume"), "+= Volume"),
                                                                  (Var(PRODUCT, "Weighed"), "= false")]
     # A During effect is a definition that holds while it runs: an Invariant "=" the formula.
-    assert [str(c.expression) for c in dosing.invariant if c.var.meaning == "OutletImmersion"][0].startswith("= LinearAxisPosition - NestPosition")
+    assert [str(c.expression) for c in dosing.invariant if c.var.meaning == "OutletImmersion"][0].startswith("= Position - NestPosition")
     # The Rate of the End effect, and the Duration.
     assert dosing.rates == {Var(PRODUCT, "ContentVolume"): "FlowRate"} and str(dosing.after) == "= Volume / FlowRate"
-    assert dosing.variables["LinearAxisPosition"] == axis and dosing.variables["RimHeight"] == Var(PRODUCT, "RimHeight")
+    assert dosing.variables["Position"] == axis and dosing.variables["RimHeight"] == Var(PRODUCT, "RimHeight")
     # What the Post gives the skill is what it is given.
     assert [(c.prop, str(c.expression)) for c in domain.capabilities["Positioning"].post] == [("Position", "given")]
     # The rest state is what Resetting leaves; the results are the vocabulary's.
@@ -167,8 +168,14 @@ def _dosing_relations(envs) -> dict:
 def test_a_duration_with_a_max_is_read_and_evaluates(filling):
     changed = copy.deepcopy(filling)
     duration = next(c for c in _dosing_relations(changed)["value"] if c["idShort"] == "Duration")
-    formula = next(c for c in duration["value"] if c["idShort"] == "Formula")
-    formula["value"] = "max(2, Volume / FlowRate)"
+    expression = next(c for c in duration["value"] if c["idShort"] == "Expression")
+    quotient = expression["value"][0]                                  # Volume / FlowRate: wrapped as max(2, Volume / FlowRate)
+    number = {"idShort": "Term_00", "modelType": "Property", "valueType": "xs:double", "value": "2.0",
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_TERM_VALUE}]}}
+    quotient["idShort"] = "Term_01"
+    expression["value"] = [{"idShort": "Term_00", "modelType": "SubmodelElementCollection", "value": [number, quotient],
+                            "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_APPLY}]},
+                            "supplementalSemanticIds": [{"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": OM_MAX}]}]}]
     dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
     assert dosing.stated and str(dosing.after) == "= max(2, Volume / FlowRate)"
     assert dosing.duration({}, {"Volume": 1.0, "FlowRate": 0.1}) == pytest.approx(10.0)

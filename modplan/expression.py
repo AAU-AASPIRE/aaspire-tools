@@ -28,7 +28,7 @@ from dataclasses import dataclass
 import math
 import re
 
-from .execution import formula as grammar
+from . import grammar
 
 OPERATORS = ("+=", "!=", "<=", ">=", "=", "<", ">")      # longest first, so that "<=" is not "<"
 COMPARISONS = ("=", "!=", "<", "<=", ">", ">=")
@@ -177,7 +177,7 @@ def _parse(text: str) -> Expression:
 
 def formula(text: str) -> Formula:
     """The formula ``text`` states: numbers, names, + - * /, brackets, in the grammar of the execution model
-    (``execution.formula``, the one parser of both), as a tree of (op, left, right), numbers and names."""
+    (``modplan.grammar``, the one parser of both), as a tree of (op, left, right), numbers and names."""
     try:
         node = grammar.parse(text)
     except grammar.FormulaSyntaxError as e:
@@ -185,12 +185,32 @@ def formula(text: str) -> Formula:
     return Formula(_tree(node), " ".join(text.split()))
 
 
+PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2, "neg": 3}
+
+
+def written(node, parent: int = 0) -> str:
+    """The text of a tree in the grammar (``formula`` reads it back to the same tree): brackets only where the tree needs them."""
+    if isinstance(node, float):
+        return f"{node:g}"
+    if isinstance(node, str):
+        return node
+    op, *parts = node
+    if op in grammar.FUNCTIONS:
+        return f"{op}({', '.join(written(p) for p in parts)})"
+    precedence = PRECEDENCE[op]
+    if op == "neg":
+        text = "-" + written(parts[0], precedence)
+    else:       # left-associative: the right argument of the same level needs brackets
+        text = f"{written(parts[0], precedence)} {op} {written(parts[1], precedence + 1)}"
+    return f"({text})" if precedence < parent else text
+
+
 def _tree(node) -> tuple | float | str:
     if isinstance(node, grammar.Number):
         return float(node.value)
     if isinstance(node, grammar.Pi):
         return "pi"
-    if isinstance(node, grammar.Alias):
+    if isinstance(node, grammar.Name):
         return node.name
     if isinstance(node, grammar.Neg):
         return ("neg", _tree(node.operand))
