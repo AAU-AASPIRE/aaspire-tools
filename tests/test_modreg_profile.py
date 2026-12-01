@@ -12,7 +12,7 @@ import yaml
 pytest.importorskip("aas_model")
 pytest.importorskip("rdflib")
 
-from aas_model.resource_template import MqttOperationalStation, Resource      # noqa: E402
+from aas_model.resource_template import Resource, Station, mqtt_contract      # noqa: E402
 from modgen import SPECS, library_specs, load                               # noqa: E402
 from modgen.spec import ModuleSpec                                          # noqa: E402
 from modreg import model, profile as profiles                               # noqa: E402
@@ -668,7 +668,7 @@ def test_every_resource_is_the_labs_resource(stoppering_all):
 
 def test_the_labs_own_resources_go_the_same_way():
     # A station as aas-model authors it, exported as the plain Resource the lab's stations register.
-    station = MqttOperationalStation(id_short="SomeStationAAS", id=f"{BASE}/aas/SomeStationAAS")
+    station = Station(id_short="SomeStationAAS", id=f"{BASE}/aas/SomeStationAAS", **mqtt_contract())
     env = model.build(json.loads(station.model_dump_json()))
     assert names(submodel(env, "AssetInterfacesDescription")) == ["interface_mqtt"]
     assert {"Halt", "Occupy", "Release"} == set(names(submodel(env, "Skills"))) - {"Errors"}
