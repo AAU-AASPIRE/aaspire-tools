@@ -30,7 +30,7 @@ SEVERITIES = {
     "level.widening": "error", "level.incomplete": "warning",
     "dynamics.rate-missing": "error", "dynamics.operator": "error", "dynamics.event-rate": "error",
     "derivation.target": "error", "derivation.value-type": "error", "derivation.missing": "error",
-    "goal.time": "error", "preference.weight": "error", "metric.unknown": "error",
+    "goal.time": "error", "metric.unknown": "error",
 }
 RULES = {
     "structure.kind": "a term's semanticId is a known kind and its children are the kind's",
@@ -69,7 +69,6 @@ RULES = {
     "derivation.value-type": "a Derivation is on a variable that is not boolean (lab:Location has none)",
     "derivation.missing": "a derived variable other than lab:Location has no Derivation",
     "goal.time": "a Within's Time is not a positive number",
-    "preference.weight": "a Preference has no Weight, or a negative one",
     "metric.unknown": "an Argument of the Metric is not total-time, total-cost, a preference of the goal or a subject's state",
 }
 
@@ -188,7 +187,7 @@ class _Model:
                 if isinstance(operand, FormulaOperand):
                     yield operand, f"{capability.path}/CapabilityRelations/{name}/Formula", False
         for goal in self.reading.goals:
-            if goal.metric is not None and goal.metric.operand is not None:
+            if goal.metric is not None and isinstance(goal.metric.operand, FormulaOperand):
                 yield goal.metric.operand, f"{goal.metric.path}/Formula", False
 
     def property(self, iri: Optional[str]):
@@ -229,8 +228,8 @@ def _finding(code: str, path: str) -> Finding:
 # ── Atoms: operands and operators ────────────────────────────────────────────
 
 def operand_types(model: _Model) -> list[Finding]:
-    """[`operand.type`] A literal's valueType is the first Fluent's property's value type (a reference value is an ``xs:anyURI``), a
-    formula gives a number, a Fluent operand has the value type of the first Fluent and is single-valued; reported at the operand."""
+    """[`operand.type`] A literal's valueType is the first Fluent's property's value type (a reference value is a ValueReference to its
+    IRI, never an ``xs:anyURI`` Property: draft 9), a formula gives a number, a Fluent operand has the value type of the first Fluent and is single-valued; reported at the operand."""
     found = []
     for atom in model.atoms:
         term = atom.term
@@ -240,7 +239,8 @@ def operand_types(model: _Model) -> list[Finding]:
         path = term.operand_path or f"{term.path}/Term_01"
         if known is None or known.value_type is None:
             continue
-        if isinstance(term.operand, Literal) and term.operand.type != {"reference": "iri"}.get(known.value_type, known.value_type):
+        if isinstance(term.operand, Literal) and (term.operand.xsd == "xs:anyURI" or term.operand.type != {"reference": "iri"}.get(
+                known.value_type, known.value_type)):
             found.append(_finding("operand.type", path))
         elif isinstance(term.operand, FormulaOperand) and known.value_type != "number":
             found.append(_finding("operand.type", path))
@@ -486,17 +486,19 @@ def derivations(model: _Model) -> list[Finding]:
 
 
 def goals(model: _Model) -> list[Finding]:
-    """[`goal.time`] A Within's Time is a positive number, [`preference.weight`] a Preference has a Weight that is not negative, and
-    [`metric.unknown`] every Use of a Metric is total-time, total-cost, a preference of the goal or a subject's state (8)."""
+    """[`goal.time`] A Within's Time is a positive number, and [`metric.unknown`] every Argument of a Metric's Objective (or its single
+    ValueReference) is total-time, total-cost, a preference of the goal or a subject's state (8)."""
     found = []
     for goal in model.reading.goals:
         for constraint in goal.constraints:
             if constraint.kind == "within" and not (constraint.time is not None and constraint.time > 0):
                 found.append(_finding("goal.time", constraint.time_path or constraint.path))
-        for preference in goal.preferences:
-            if preference.weight is None or preference.weight < 0:
-                found.append(_finding("preference.weight", preference.path))
-        if goal.metric is not None and goal.metric.operand is not None:
-            found += [_finding("metric.unknown", f"{goal.metric.path}/Arguments/{i}")
-                      for i, argument in enumerate(goal.metric.operand.arguments) if argument is None]
+        metric = goal.metric
+        if metric is None:
+            continue
+        if isinstance(metric.operand, FormulaOperand):
+            found += [_finding("metric.unknown", f"{metric.path}/Arguments/{i}")
+                      for i, argument in enumerate(metric.operand.arguments) if argument is None]
+        elif metric.operand is None and metric.reference_path is not None:
+            found.append(_finding("metric.unknown", metric.reference_path))
     return found

@@ -62,7 +62,7 @@ def _codes_of_section_11() -> set[str]:
 def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_all_but_coverage():
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
-    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 39
+    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 38
     assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "operand.type", "structure.kind", "structure.operand"]   # d39, d45, d42, d44
     assert len(INVALID) == 43
     assert codes - {"translation.coverage"} <= set(execution.RULES)
@@ -135,18 +135,18 @@ def test_a_min_or_max_over_a_changing_state_is_allowed_where_the_value_is_read_a
     assert [f.code for f in found if f.code == "formula.linear"] == []
 
 
-def test_a_goal_with_a_missing_time_or_a_negative_weight_is_found_where_the_element_is_or_would_be():
+def test_a_goal_with_a_missing_time_or_an_unknown_metric_reference_is_found_where_the_element_is_or_would_be():
     assert _findings("c11-derivation") == [] and _findings("c05-goal-constraints") == []
-    # A Within with no Time is a goal.time finding at the constraint; a negative weight is preference.weight.
+    # A Within with no Time is a goal.time finding at the constraint; a metric of one reference that is none of the values is
+    # metric.unknown at that reference (a preference has no weight since draft 9).
     def drop_time(x):
         if isinstance(x.get("value"), list):
             x["value"] = [e for e in x["value"] if e.get("idShort") != "Time"]
     assert {c for c, _ in _changed("c05-goal-constraints", drop_time)} == {"goal.time"}
-    def negative(x):
-        if x.get("idShort") == "Weight":
-            x["value"] = "-1.0"
-    assert _changed("c06-goal-preferences", negative) == [("preference.weight", "Goal/Preferences/Capped"),
-                                                          ("preference.weight", "Goal/Preferences/InTolerance")]
+    def unknown(x):
+        if x.get("idShort") == "ValueReference" and x.get("value", {}).get("type") == "ExternalReference":
+            x["value"]["keys"][0]["value"] += "Bogus"
+    assert _changed("c12-goal-metric-reference", unknown) == [("metric.unknown", "Goal/Metric/Minimize/ValueReference")]
 
 
 # ── operators, operands ──────────────────────────────────────────────────────

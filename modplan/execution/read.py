@@ -473,6 +473,12 @@ class _Reader:
             return None
         return self._terms(child, f"{path}/{child.get('idShort')}", context, "condition", "goal")
 
+    def _direct(self, item: dict, item_path: str, context: _Context, skip: tuple[str, ...] = ()) -> tuple:
+        """The terms an element holds directly (draft 9: an implicit And, as a phase's), but for the children with the semanticIds
+        in ``skip`` (a Within's Time)."""
+        rest = {"modelType": "SubmodelElementCollection", "value": [child for child in _children(item) if _sid(child) not in skip]}
+        return self._terms(rest, item_path, context, "condition", "goal")
+
     def _constraints(self, element: Optional[dict], path: str, context: _Context) -> tuple[Constraint, ...]:
         found = []
         for i, item in enumerate(_children(element) if element else ()):
@@ -483,14 +489,17 @@ class _Reader:
                 continue
             if _symbols(item) != [CONSTRAINT_SYMBOLS[kind]]:
                 self.report("structure.kind", item_path)
-            shape = ("trigger", "witness") if kind in ("sometimeBefore", "sometimeAfter") else ("condition",)
-            parts = {name: self._conditions(item, {"condition": c.GOAL_CONSTRAINT_CONDITION, "trigger": c.GOAL_CONSTRAINT_TRIGGER,
-                                                   "witness": c.GOAL_CONSTRAINT_WITNESS}[name], item_path, context)
-                     for name in shape}
-            if any(terms is None for terms in parts.values()):
-                self.report("structure.kind", item_path)
+            parts = {}
+            if kind in ("sometimeBefore", "sometimeAfter"):             # the two roles are named: their order matters
+                for name, semantic_id in (("trigger", c.GOAL_CONSTRAINT_TRIGGER), ("witness", c.GOAL_CONSTRAINT_WITNESS)):
+                    terms = self._conditions(item, semantic_id, item_path, context)
+                    if terms is None:
+                        self.report("structure.kind", item_path)
+                    parts[name] = terms or ()
+            else:                                                       # Always, Sometime, AtMostOnce, Within: the terms are its own
+                parts["condition"] = self._direct(item, item_path, context, (c.GOAL_CONSTRAINT_TIME,))
             time = _find(item, c.GOAL_CONSTRAINT_TIME) if kind == "within" else None
-            found.append(Constraint(_named(item, i), kind, item_path, **{k: v or () for k, v in parts.items()},
+            found.append(Constraint(_named(item, i), kind, item_path, **parts,
                                     time=_float(time), time_path=None if time is None else f"{item_path}/{time.get('idShort')}"))
         return tuple(found)
 
@@ -501,25 +510,35 @@ class _Reader:
             if _sid(item) != c.GOAL_PREFERENCE:
                 self.report("structure.kind", item_path)
                 continue
-            terms = self._conditions(item, c.GOAL_PREFERENCE_CONDITION, item_path, context)
-            if terms is None:
-                self.report("structure.kind", item_path)
-            found.append(Preference(_named(item, i), item_path, terms or (), _float(_find(item, c.GOAL_PREFERENCE_WEIGHT))))
+            found.append(Preference(_named(item, i), item_path, self._direct(item, item_path, context)))
         return tuple(found)
 
     def _metric(self, element: Optional[dict], path: str, context: _Context) -> Optional[Metric]:
+        """The Metric (8.3): one Objective (Minimize or Maximize: its symbol says which) wrapping the operand, a Formula with its
+        Arguments or a single ValueReference."""
         if element is None:
             return None
         metric_path = f"{path}/{element.get('idShort')}"
-        direction = _find(element, c.GOAL_METRIC_DIRECTION)
-        value = None if direction is None else direction.get("value")
-        if value not in ("minimize", "maximize"):
-            self.report("structure.kind", metric_path if direction is None else f"{metric_path}/{direction.get('idShort')}")
-        formula = _find(element, c.EXECUTION_TERM_FORMULA)
-        if formula is None:
-            self.report("structure.operand", metric_path)
-        operand = None if formula is None else self._formula(element, formula, metric_path, context, self._metric_use)
-        return Metric(value, operand, metric_path)
+        objectives = [child for child in _children(element) if _sid(child) == c.METRIC_OBJECTIVE]
+        if len(objectives) != 1 or len(_children(element)) != 1:
+            self.report("structure.kind", metric_path)
+        if not objectives:
+            return Metric(None, None, metric_path)
+        objective = objectives[0]
+        objective_path = f"{metric_path}/{objective.get('idShort')}"
+        symbols = _symbols(objective)
+        direction = {c.EXEC_MINIMIZE: "minimize", c.EXEC_MAXIMIZE: "maximize"}.get(symbols[0]) if len(symbols) == 1 else None
+        if direction is None:
+            self.report("structure.kind", objective_path)
+        formula, reference = _find(objective, c.EXECUTION_TERM_FORMULA), _find(objective, c.EXECUTION_TERM_VALUE_REFERENCE)
+        if (formula is None) == (reference is None):
+            self.report("structure.operand", objective_path)
+        if formula is not None:
+            return Metric(direction, self._formula(objective, formula, objective_path, context, self._metric_use), objective_path)
+        if reference is not None:
+            reference_path = f"{objective_path}/{reference.get('idShort')}"
+            return Metric(direction, self._metric_use(reference, reference_path, context), objective_path, reference_path)
+        return Metric(direction, None, objective_path)
 
     def _metric_use(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
         """An Argument of a Metric (8.3): total-time or total-cost (an external reference), a Preference of this goal, or a subject's
@@ -696,7 +715,7 @@ class _Reader:
         if sid == c.EXECUTION_TERM_VALUE:
             return self._literal(child, path)
         if sid == c.EXECUTION_TERM_VALUE_REFERENCE:
-            return self._reference_operand(child, path, context)
+            return self._value_reference(child, path, context)
         if sid == c.EXECUTION_TERM_FORMULA:
             return self._formula(parent, child, path.rsplit("/", 1)[0], context)
         if sid == c.EXECUTION_FLUENT:
@@ -755,10 +774,22 @@ class _Reader:
         if value is not None:
             return self._literal(value, f"{path}/{value.get('idShort')}")
         if reference is not None:
-            return self._reference_operand(reference, f"{path}/{reference.get('idShort')}", context)
+            return self._value_reference(reference, f"{path}/{reference.get('idShort')}", context)
         if formula is not None:
             return self._formula(element, formula, path, context)
         return None
+
+    def _value_reference(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
+        """A ValueReference: a vocabulary individual (draft 9: an ExternalReference whose one key is its IRI; the reading is its
+        ``iri`` literal), else a reference to an element (``_reference_operand``)."""
+        reference = _reference_value(element)
+        if reference is not None and reference.get("type") == "ExternalReference":
+            keys = reference["keys"]
+            if len(keys) != 1 or keys[0].get("type") != "GlobalReference" or not keys[0].get("value"):
+                self.report("structure.operand", path)
+                return None
+            return Literal("iri", str(keys[0]["value"]))
+        return self._reference_operand(element, path, context)
 
     def _literal(self, element: dict, path: str) -> Optional[Literal]:
         declared = element.get("valueType") or "xs:string"

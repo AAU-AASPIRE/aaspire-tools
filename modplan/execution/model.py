@@ -100,7 +100,9 @@ Subject = Union[FixedSubject, RuntimeSubject, RequirementSubject]
 
 @dataclass(frozen=True)
 class Literal:
-    """A value: ``type`` is number, boolean, string or iri; ``xsd`` the valueType the element declares."""
+    """A value: ``type`` is number, boolean, string or iri; ``xsd`` the valueType the element declares. An ``iri`` is a vocabulary
+    individual, read from a ValueReference to its IRI (an ExternalReference, ``xsd`` empty); one read from an ``xs:anyURI`` Property
+    has ``xsd`` ``xs:anyURI``, which draft 9 does not allow (``operand.type``)."""
     type: str
     value: Union[float, bool, str]
     xsd: str = ""
@@ -199,7 +201,7 @@ class MetricValue:
 
 @dataclass(frozen=True)
 class Violations:
-    """The penalty of a Preference of the goal (its Weight times the units that violate it), by the preference's idShort."""
+    """The violation count of a Preference of the goal (the number of units that violate it), by the preference's idShort."""
     preference: str
 
     def to_canonical(self) -> dict:
@@ -454,27 +456,25 @@ class Constraint:
 
 @dataclass(frozen=True)
 class Preference:
-    """A soft goal (8.2): satisfied where its condition holds at the end; ``weight`` is None where the model has none."""
+    """A soft goal (8.2): satisfied where its terms (an implicit And) hold at the end; it has no weight (draft 9: a metric argument that
+    references it is its violation count, the coefficients are in the formula)."""
     id: str
     path: str
     condition: tuple[Term, ...]
-    weight: Optional[float] = None
 
     def to_canonical(self) -> dict:
-        found: dict = {"id": self.id}
-        if self.weight is not None:
-            found["weight"] = self.weight
-        found["condition"] = [t.to_canonical() for t in self.condition]
-        return found
+        return {"id": self.id, "condition": [t.to_canonical() for t in self.condition]}
 
 
 @dataclass(frozen=True)
 class Metric:
-    """What a plan is judged by (8.3): a direction and a formula whose Arguments are metric values, penalties and states. An Argument
-    that is none of these has the operand None (the validator's ``metric.unknown``)."""
+    """What a plan is judged by (8.3): the direction of its Objective (Minimize, Maximize) and its operand, a formula whose Arguments are
+    metric values, violation counts and states, or one such value alone. An Argument (or the single reference) that is none of these has
+    the operand None (the validator's ``metric.unknown``). ``path`` is the Objective's, ``reference_path`` that of the single reference."""
     direction: Optional[str]
-    operand: Optional[FormulaOperand]
+    operand: Optional[Operand]
     path: str = ""
+    reference_path: Optional[str] = None
 
     def to_canonical(self) -> dict:
         return {"direction": self.direction, "operand": None if self.operand is None else self.operand.to_canonical()}
