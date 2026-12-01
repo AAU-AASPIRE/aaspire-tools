@@ -14,7 +14,7 @@ from test_modplan_execution import EXAMPLES, FIXTURES, INVALID, VALID, _json, _v
 
 from modplan.execution.model import SEVERITIES                                                     # noqa: E402
 from modplan.execution import (                                                                    # noqa: E402
-    Capability, Condition, Effect, FixedSubject, Literal, OneOf, Outcome, Reading, RuntimeSubject, SubjectRef, Vocabulary, read,
+    Capability, Condition, Effect, FixedSubject, Fluent, Literal, OneOf, Outcome, Reading, RuntimeSubject, SubjectRef, Vocabulary, read,
 )
 from modreg import execution                                                                       # noqa: E402
 from modreg.__main__ import report_execution                                                       # noqa: E402
@@ -43,7 +43,11 @@ def test_a_valid_fixture_has_no_findings(name):
 NOT_MODREGS = {"d27-translation-coverage"}
 
 
-@pytest.mark.parametrize("name", [n for n in INVALID if n not in NOT_MODREGS])
+STALE: dict[str, str] = {}
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(reason=STALE[n], strict=True)) if n in STALE else n
+                                  for n in INVALID if n not in NOT_MODREGS])
 def test_an_invalid_fixture_has_exactly_its_finding(name):
     assert _findings(name) == _json(FIXTURES / name / "expected.json")["findings"]
 
@@ -58,9 +62,9 @@ def _codes_of_section_11() -> set[str]:
 def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_all_but_coverage():
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
-    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 38
-    assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "structure.kind"]   # d39 and d42
-    assert len(INVALID) == 40
+    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 40
+    assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "operand.type", "structure.kind", "structure.operand"]   # d39, d45, d42, d44
+    assert len(INVALID) == 44
     assert codes - {"translation.coverage"} <= set(execution.RULES)
     assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes - {"translation.coverage"}
 
@@ -165,7 +169,7 @@ def test_an_operator_suits_the_cardinality_and_value_type_of_the_table_of_5_4(op
 # ── levels: tighter and wider, subjects by identity ──────────────────────────
 
 def _condition(op: str, x: float) -> Condition:
-    return Condition("p", "lab:Position", SubjectRef(0), op, Literal("number", x))
+    return Condition("p", Fluent("p/Term_00", "lab:Position", SubjectRef(0)), op, Literal("number", x))
 
 
 @pytest.mark.parametrize("general, specific, within", [
@@ -186,6 +190,16 @@ def _condition(op: str, x: float) -> Condition:
 ])
 def test_a_specific_bound_is_equal_or_tighter_where_it_admits_nothing_the_general_one_does_not(general, specific, within):
     assert _within(_condition(*general), _condition(*specific)) is within
+
+
+def test_a_bare_fluent_is_eq_true_in_a_specialization_and_a_specific_eq_false_contradicts_it():
+    from modreg.execution_levels import _counterpart
+    fluent = Fluent("p/Term_00", "lab:Weighed", SubjectRef(0))
+    false = Condition("q", Fluent("q/Term_00", "lab:Weighed", SubjectRef(0)), "eq", Literal("boolean", False))
+    true = Condition("q", Fluent("q/Term_00", "lab:Weighed", SubjectRef(0)), "eq", Literal("boolean", True))
+    assert _counterpart(fluent, [false], {0: 0}) is false
+    assert _counterpart(fluent, [true], {0: 0}) is True
+    assert _counterpart(fluent, [fluent], {0: 0}) is True
 
 
 def test_an_interval_is_inside_another_at_its_open_and_closed_ends():
@@ -209,7 +223,7 @@ def test_subjects_correspond_by_identity_not_position():
 # ── effects ──────────────────────────────────────────────────────────────────
 
 def _assign(path: str, value: bool, prop: str = "lab:Weighed") -> Effect:
-    return Effect(path, prop, SubjectRef(0), "assign", Literal("boolean", value))
+    return Effect(path, Fluent(f"{path}/Term_00", prop, SubjectRef(0)), "assign", Literal("boolean", value))
 
 
 def _conflicts(*end, subjects=(FixedSubject("This", "urn:a"),)) -> list[str]:
@@ -226,8 +240,9 @@ def test_two_assigns_of_one_variable_with_different_operands_conflict_at_the_lat
 def test_the_same_assign_twice_and_assigns_of_different_variables_do_not_conflict():
     assert _conflicts(_assign("a", True), _assign("b", True)) == []
     assert _conflicts(_assign("a", True), _assign("b", False, "lab:Capped")) == []
-    assert _conflicts(Effect("a", "lab:ContentVolume", SubjectRef(0), "assign", Literal("number", 1.0)),
-                      Effect("b", "lab:ContentVolume", SubjectRef(0), "increase", Literal("number", 2.0))) == []
+    volume = Fluent("a/Term_00", "lab:ContentVolume", SubjectRef(0))
+    assert _conflicts(Effect("a", volume, "assign", Literal("number", 1.0)),
+                      Effect("b", volume, "increase", Literal("number", 2.0))) == []
 
 
 def test_the_outcomes_of_a_one_of_are_apart_but_each_is_applied_with_the_effects_that_always_happen():

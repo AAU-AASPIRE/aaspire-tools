@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from modplan.execution import Vocabulary, aliases, degree, parse, piecewise, read
+from modplan.execution import Vocabulary, aliases, arguments, degree, parse, piecewise, read
 from modplan.execution.model import SEVERITIES
 from modplan.execution.vocabulary import DEFAULT_FILE
 
@@ -82,49 +82,59 @@ def test_the_reader_does_not_raise_on_what_is_not_an_environment():
 # ── the formula parser ───────────────────────────────────────────────────────
 
 def _ast(text: str) -> dict:
-    return parse(text).to_canonical()
+    return named(text).to_canonical()
 
 
 def n(x: float) -> dict:
     return {"number": x}
 
 
+def named(text: str):
+    """The tree of an authoring text, whose formulas name their arguments (an AAS's refer to them by index)."""
+    return parse(text, named=True)
+
+
+def test_the_indexes_of_a_formula_are_listed_in_order_each_once():
+    assert arguments(parse("$1 + $0 * $1 - max($2, 3)")) == (1, 0, 2)
+    assert degree(parse("$0 * $1"), {0}) == 1 and degree(parse("$0 * $1"), {0, 1}) == 2
+
+
 def test_pi_is_not_an_alias_but_a_name_that_begins_with_it_is():
     assert _ast("2 * pi") == {"*": [n(2), {"pi": True}]}
     assert _ast("pi2") == {"alias": "pi2"}
-    assert aliases(parse("pi * r * r + r")) == ("r",)
+    assert aliases(named("pi * r * r + r")) == ("r",)
 
 
 def test_min_and_max_are_not_aliases_but_a_name_that_begins_with_them_is():
     assert _ast("minimum + max2") == {"+": [{"alias": "minimum"}, {"alias": "max2"}]}
-    assert aliases(parse("max(a, min(b, a)) + c")) == ("a", "b", "c")
+    assert aliases(named("max(a, min(b, a)) + c")) == ("a", "b", "c")
 
 
 def test_a_min_or_max_is_as_linear_as_its_arguments_and_piecewise_over_a_state_that_changes():
     varying = {"V"}
-    assert degree(parse("max(2, V / 3)"), varying) == 1
-    assert degree(parse("max(2, V * V)"), varying) == 2
-    assert degree(parse("max(2, K / V)"), varying) == 2
-    assert degree(parse("min(K, 4) * 2"), varying) == 0
-    assert piecewise(parse("max(2, V / 3) + 1"), varying) is True
-    assert piecewise(parse("1 - min(V, 3)"), varying) is True
-    assert piecewise(parse("max(2, K / 3) + V"), varying) is False
-    assert piecewise(parse("V + 1"), varying) is False
+    assert degree(named("max(2, V / 3)"), varying) == 1
+    assert degree(named("max(2, V * V)"), varying) == 2
+    assert degree(named("max(2, K / V)"), varying) == 2
+    assert degree(named("min(K, 4) * 2"), varying) == 0
+    assert piecewise(named("max(2, V / 3) + 1"), varying) is True
+    assert piecewise(named("1 - min(V, 3)"), varying) is True
+    assert piecewise(named("max(2, K / 3) + V"), varying) is False
+    assert piecewise(named("V + 1"), varying) is False
 
 
 def test_the_degree_is_in_the_aliases_that_vary():
     varying = {"V", "W"}
-    assert degree(parse("2 * V + K"), varying) == 1
-    assert degree(parse("K * L / 4"), varying) == 0
-    assert degree(parse("V * W"), varying) == 2
-    assert degree(parse("K / V"), varying) == 2
-    assert degree(parse("V / K"), varying) == 1
-    assert degree(parse("-(V + 1) * K"), varying) == 1
-    assert degree(parse("pi * 3"), varying) == 0
+    assert degree(named("2 * V + K"), varying) == 1
+    assert degree(named("K * L / 4"), varying) == 0
+    assert degree(named("V * W"), varying) == 2
+    assert degree(named("K / V"), varying) == 2
+    assert degree(named("V / K"), varying) == 1
+    assert degree(named("-(V + 1) * K"), varying) == 1
+    assert degree(named("pi * 3"), varying) == 0
 
 
 def test_the_aliases_are_listed_in_order_each_once():
-    assert aliases(parse("b + a * b - c")) == ("b", "a", "c")
+    assert aliases(named("b + a * b - c")) == ("b", "a", "c")
 
 
 # ── the examples ─────────────────────────────────────────────────────────────

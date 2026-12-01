@@ -8,12 +8,31 @@ import pytest
 from modplan.grammar import FormulaSyntaxError, parse
 
 
-def _ast(text: str) -> dict:
-    return parse(text).to_canonical()
+def _ast(text: str, named: bool = True) -> dict:
+    """The tree of an authoring text (names); `named=False` for the text of an AAS (indexes)."""
+    return parse(text, named=named).to_canonical()
 
 
 def n(x: float) -> dict:
     return {"number": x}
+
+
+def test_an_aas_formula_names_its_arguments_by_index():
+    assert _ast("$0 * 2 + $1", named=False) == {"+": [{"*": [{"argument": 0}, n(2)]}, {"argument": 1}]}
+    assert _ast("max(2, $10 / $2)", named=False) == {"max": [n(2), {"/": [{"argument": 10}, {"argument": 2}]}]}
+    assert _ast("2 * pi + $0", named=False) == {"+": [{"*": [n(2), {"pi": True}]}, {"argument": 0}]}
+
+
+@pytest.mark.parametrize("text, position", [("Position / 2", 0), ("$ 0", 0), ("$a", 0), ("1 + x", 4)])
+def test_an_aas_formula_has_no_names_and_an_index_has_digits(text, position):
+    with pytest.raises(FormulaSyntaxError) as raised:
+        parse(text)
+    assert raised.value.position == position
+
+
+def test_an_authoring_text_has_no_indexes():
+    with pytest.raises(FormulaSyntaxError):
+        parse("$0 + 1", named=True)
 
 
 def test_multiplication_binds_tighter_than_addition_and_brackets_override():
@@ -55,7 +74,7 @@ def test_min_and_max_are_not_names_but_a_name_that_begins_with_them_is():
 ])
 def test_a_syntax_error_in_a_function_carries_its_position(text, position):
     with pytest.raises(FormulaSyntaxError) as raised:
-        parse(text)
+        parse(text, named=True)
     assert raised.value.position == position
 
 
@@ -74,13 +93,13 @@ def test_whitespace_between_tokens_is_ignored():
 ])
 def test_a_syntax_error_carries_its_position(text, position):
     with pytest.raises(FormulaSyntaxError) as raised:
-        parse(text)
+        parse(text, named=True)
     assert raised.value.position == position
 
 
 def test_a_group_in_brackets_is_marked_and_a_chain_is_not():
-    chain, group = parse("a + b + c"), parse("a + (b + c)")
+    chain, group = parse("a + b + c", named=True), parse("a + (b + c)", named=True)
     assert not chain.left.bracketed and group.right.bracketed and not group.bracketed
-    assert parse("(a + b) + c").left.bracketed
+    assert parse("(a + b) + c", named=True).left.bracketed
     assert chain != group
 

@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from aas_model.constants import (
-    EXECUTION_CONDITION, EXECUTION_CONDITION_OPERATOR, EXECUTION_COST, EXECUTION_POST, EXECUTION_TERM_VALUE, EXEC_ASSIGN, OM_EQ, OM_IN, OM_LT,
+    EXECUTION_COST, EXECUTION_FLUENT, EXECUTION_NOT, EXECUTION_POST, EXECUTION_RELATION, EXECUTION_TERM_VALUE, EXEC_ASSIGN, OM_EQ, OM_IN, OM_LT, OM_NOT,
     STATE_DERIVATION,
 )
 from modplan.domain import PRODUCT, Var
@@ -66,11 +66,21 @@ def test_an_operator_the_domain_cannot_hold_is_refused_by_name(filling):
     done = []
 
     def contains(x):
-        if x.get("idShort") == "Operator" and x.get("value") == OM_EQ and not done:
-            x["value"] = OM_IN
+        if _symbol(x) == OM_EQ and x.get("semanticId", {}).get("keys", [{}])[0].get("value") == EXECUTION_RELATION and not done:
+            x["supplementalSemanticIds"] = [_reference(OM_IN)]          # the operator is the relation's supplemental semanticId
             done.append(x)
     found = refuse(filling, contains)
     assert "does not plan with the operator in" in found and found.startswith(("Referencing", "Positioning", "Dosing", "Taring", "Weighing", "Filling"))
+
+
+def _reference(iri: str) -> dict:
+    return {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": iri}]}
+
+
+def _symbol(term: dict):
+    """The operator symbol a relation or effect carries as its supplemental semanticId."""
+    ids = term.get("supplementalSemanticIds") or []
+    return ids[0]["keys"][0]["value"] if len(ids) == 1 else None
 
 
 def as_post_condition(envs, capability: str, keep_effect: bool, operator: str = OM_EQ):
@@ -88,12 +98,10 @@ def as_post_condition(envs, capability: str, keep_effect: bool, operator: str = 
                     relations = next(e for e in box["value"] if e["idShort"] == "CapabilityRelations")
                     effects = next(e for e in relations["value"] if e["idShort"] == "EffectSet")
                     end = next(e for e in effects["value"] if e["idShort"] == "End")
-                    term = next(t for t in end["value"] if next(o for o in t["value"] if o["idShort"] == "Operator")["value"] == EXEC_ASSIGN)
+                    term = next(t for t in end["value"] if _symbol(t) == EXEC_ASSIGN)
                     check = copy.deepcopy(term)
-                    check["semanticId"]["keys"][0]["value"] = EXECUTION_CONDITION
-                    operator = next(o for o in check["value"] if o["idShort"] == "Operator")
-                    kind = operator_name
-                    operator["value"], operator["semanticId"]["keys"][0]["value"] = kind, EXECUTION_CONDITION_OPERATOR
+                    check["semanticId"]["keys"][0]["value"] = EXECUTION_RELATION
+                    check["supplementalSemanticIds"] = [_reference(operator_name)]
                     conditions = next(e for e in relations["value"] if e["idShort"] == "ConditionSet")
                     conditions["value"].append({"idShort": "Post", "modelType": "SubmodelElementCollection", "value": [check],
                                                 "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_POST}]}})
@@ -169,7 +177,7 @@ def test_a_duration_with_a_max_is_read_and_evaluates(filling):
     changed = copy.deepcopy(filling)
     duration = next(c for c in _dosing_relations(changed)["value"] if c["idShort"] == "Duration")
     formula = next(c for c in duration["value"] if c["idShort"] == "Formula")
-    formula["value"] = "max(2, Volume / FlowRate)"
+    formula["value"] = "max(2, $0 / $1)"        # Arguments: Volume, FlowRate (draft 7: by index)
     dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
     assert dosing.stated and str(dosing.after) == "= max(2, Volume / FlowRate)"
     assert dosing.duration({}, {"Volume": 1.0, "FlowRate": 0.1}) == pytest.approx(10.0)
@@ -228,3 +236,58 @@ def test_a_goal_with_constraints_preferences_or_a_metric_is_refused_by_name(fill
         {"type": "ModelReference", "keys": [{"type": "Submodel", "value": goal["id"]}]})
     with pytest.raises(Unsupported, match="FillingModuleAAS: modplan does not plan with " + feature):
         read(changed[0], changed[1:])
+
+
+# ── draft 6: a bare Fluent, Not of one, and a Fluent as the operand ──────────
+
+def _terms_of(envs, capability: str, phase: str) -> dict:
+    """The phase collection (Pre, Invariant) of the capability's relations, in whichever AAS holds the capability."""
+    boxes = [box for box, _ in _elements(envs, "CapabilityDescription", lambda e: e.get("idShort") == capability
+                                         and any(c.get("idShort") == "CapabilityRelations" for c in e.get("value") or ()))]
+    relations = next(c for c in boxes[0]["value"] if c.get("idShort") == "CapabilityRelations")
+    conditions = next(c for c in relations["value"] if c.get("idShort") == "ConditionSet")
+    return next(c for c in conditions["value"] if c.get("idShort") == phase)
+
+
+def test_a_bare_fluent_is_a_boolean_that_holds_and_its_negation_a_comparison_the_domain_only_checks(filling):
+    positioning = read(filling[0], filling[1:]).capabilities["Positioning"]
+    assert [(c.var, str(c.expression)) for c in positioning.pre] == [(Var("FillingLinearAxisAAS", "Referenced"), "= true")]
+    changed = copy.deepcopy(filling)
+    pre = _terms_of(changed, "Positioning", "Pre")
+    (fluent,) = pre["value"]
+    assert fluent["semanticId"]["keys"][0]["value"] == EXECUTION_FLUENT
+    pre["value"] = [{"idShort": "Term_00", "modelType": "SubmodelElementCollection", "value": [{**fluent, "idShort": "Term_00"}],
+                     "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_NOT}]},
+                     "supplementalSemanticIds": [{"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": OM_NOT}]}]}]
+    negated = read(changed[0], changed[1:]).capabilities["Positioning"]
+    assert [(c.var, str(c.expression)) for c in negated.pre] == [(Var("FillingLinearAxisAAS", "Referenced"), "!= true")]
+
+
+def test_the_negation_of_anything_but_a_fluent_is_refused_by_name(filling):
+    changed = copy.deepcopy(filling)
+    pre = _terms_of(changed, "Dosing", "Pre")
+    relation = pre["value"][0]
+    pre["value"] = [{"idShort": "Term_00", "modelType": "SubmodelElementCollection", "value": [{**relation, "idShort": "Term_00"}],
+                     "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_NOT}]},
+                     "supplementalSemanticIds": [{"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": OM_NOT}]}]}]
+    with pytest.raises(Unsupported, match="Dosing: modplan does not plan with a negation"):
+        read(changed[0], changed[1:])
+
+
+def test_a_fluent_as_the_operand_is_the_state_of_another_property_or_subject(filling):
+    """Position(axis) >= Position(unit): the operand names the other state, as a formula's Argument does, and reads it where the term is
+    evaluated."""
+    changed = copy.deepcopy(filling)
+    pre = _terms_of(changed, "Dosing", "Pre")
+    relation = pre["value"][0]
+    first = next(c for c in relation["value"] if c["idShort"] == "Term_00")
+    other = copy.deepcopy(first)
+    other["idShort"] = "Term_01"
+    subject = next(c for c in other["value"] if c["idShort"] == "Subject")
+    subject["value"]["keys"][-1]["value"] = "1"                                 # the unit of the product
+    relation["value"] = [first, other]
+    dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
+    constraint = dosing.pre[0]
+    assert constraint.var == Var("FillingLinearAxisAAS", "Position") and str(constraint.expression) == ">= Position"
+    assert dosing.variables["Position"] == Var(PRODUCT, "Position") and dosing.variables[constraint.prop] == constraint.var   # two names
+    assert dosing.operand(constraint.expression, {}, {Var(PRODUCT, "Position"): 7.0}) == 7.0

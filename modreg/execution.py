@@ -14,7 +14,7 @@ from functools import cached_property
 from typing import Iterator, Optional
 
 from modplan.execution import (
-    And, Condition, Effect, Exists, Finding, FixedSubject, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
+    And, Condition, Effect, Exists, Finding, FixedSubject, Fluent, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
     Reading, State, SubjectRef, When, Vocabulary, degree, piecewise, read,
 )
 
@@ -23,7 +23,7 @@ from .environment import Environment, children, semantic_id
 from .ontology import Finding as Line
 
 SEVERITIES = {
-    "operand.type": "error", "operator.cardinality": "error", "operator.unchanged": "error", "operator.during": "error",
+    "fluent.not-boolean": "error", "operand.type": "error", "operator.cardinality": "error", "operator.unchanged": "error", "operator.during": "error",
     "operator.equal-measured": "warning", "formula.linear": "error", "effect.conflict": "error", "effect.target": "error",
     "declaration.vocabulary": "error", "declaration.kind": "error", "declaration.missing": "error",
     "constraint.state": "error", "translation.realized-by": "error",
@@ -34,20 +34,22 @@ SEVERITIES = {
 }
 RULES = {
     "structure.kind": "a term's semanticId is a known kind and its children are the kind's",
-    "structure.meaning": "an atom has exactly one supplemental semanticId, a vocabulary property",
-    "structure.operand": "exactly one operand, or none for measured, unchanged and clear",
+    "structure.meaning": "a Fluent has exactly one supplemental semanticId, a vocabulary property",
+    "structure.operand": "a relation or effect has its Fluent and exactly one operand, or none for measured, unchanged, clear and a Process's effect",
+    "fluent.not-boolean": "a bare Fluent, a condition on its own, is on a property that is not boolean",
     "structure.rate": "a Rate only on an End effect or a Process's effect",
     "structure.not-arity": "Not has exactly one term",
     "structure.placement": "condition kinds in conditions, effect kinds in effects, OneOf at End and not nested",
     "structure.subject-name": "every Subjects item has an English displayName",
     "reference.unresolved": "the reference does not resolve",
-    "reference.subject": "an atom's Subject is an item of Subjects or an enclosing quantifier's Variable",
+    "reference.subject": "a Fluent's Subject is an item of Subjects or an enclosing quantifier's Variable",
     "reference.scope": "a quantifier's Variable is used only inside it",
     "formula.syntax": "the formula does not parse",
-    "formula.alias": "a name of the formula is not an Argument of its Arguments",
+    "formula.argument": "an index $i of the formula is not an item of its Arguments",
+    "formula.argument-name": "an Argument of the formula has no English displayName",
     "formula.unused": "an Argument is not used by the formula",
-    "operand.type": "a literal's valueType does not match the property's value type",
-    "operator.cardinality": "the operator does not suit the property's cardinality and value type",
+    "operand.type": "a literal's valueType, or a Fluent operand's, does not match the first Fluent's property's value type",
+    "operator.cardinality": "the operator symbol does not suit the property's cardinality and value type",
     "operator.unchanged": "unchanged only in an Invariant",
     "operator.during": "During allows only assign",
     "operator.equal-measured": "equal on a property that an effect makes measured",
@@ -94,7 +96,7 @@ def validate(environment: dict, vocabulary: Optional[Vocabulary] = None) -> list
     reading = read(environment, vocabulary)
     model = _Model(Environment(environment), reading, vocabulary)
     found = [*reading.findings]
-    for rule in (operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
+    for rule in (bare_fluents, operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
                  declaration_vocabulary, declaration_kinds, constraints_on_state, translations, specialization,
                  dynamics, derivations, goals):
         found += rule(model)
@@ -113,9 +115,9 @@ def check(environment: dict, vocabulary: Optional[Vocabulary] = None, partial: b
 
 @dataclass(frozen=True)
 class Atom:
-    """A condition or effect, the phase it is in (``when`` for the condition of a When, ``goal`` in a Goal) and the subjects of
-    the capability or goal it belongs to."""
-    term: Condition | Effect
+    """A relation, an effect or a bare Fluent, the phase it is in (``when`` for the condition of a When, ``goal`` in a Goal) and the
+    subjects of the capability or goal it belongs to."""
+    term: Condition | Effect | Fluent
     phase: str
     subjects: tuple
 
@@ -152,6 +154,22 @@ class _Model:
         return {a.term.property for a in self.atoms if isinstance(a.term, Effect) and a.term.op in CHANGING}
 
     @cached_property
+    def fluents(self) -> list[tuple[Fluent, Atom, str]]:
+        """Every Fluent of an atom with its atom and its role: ``bare`` (a term of its own), ``target`` (the first child of an effect),
+        ``read`` (the first child of a relation) or ``operand`` (the second child of either)."""
+        found = []
+        for atom in self.atoms:
+            term = atom.term
+            if isinstance(term, Fluent):
+                found.append((term, atom, "bare"))
+                continue
+            if term.fluent is not None:
+                found.append((term.fluent, atom, "target" if isinstance(term, Effect) else "read"))
+            if isinstance(term.operand, Fluent):
+                found.append((term.operand, atom, "operand"))
+        return found
+
+    @cached_property
     def measured(self) -> set[str]:
         return {a.term.property for a in self.atoms if isinstance(a.term, Effect) and a.term.op == "measured"}
 
@@ -163,9 +181,12 @@ class _Model:
         """Every formula, the path of its element and whether its condition is watched over time (an Invariant, a Process's or an
         Event's condition: section 5.5)."""
         for atom in self.atoms:
-            for operand in (atom.term.operand, getattr(atom.term, "rate", None)):
-                if isinstance(operand, FormulaOperand):
-                    yield operand, f"{atom.term.path}/Formula", atom.phase in WATCHED
+            if isinstance(atom.term, Fluent):
+                continue
+            if isinstance(atom.term.operand, FormulaOperand):
+                yield atom.term.operand, atom.term.operand_path or f"{atom.term.path}/Term_01", atom.phase in WATCHED
+            if isinstance(getattr(atom.term, "rate", None), FormulaOperand):
+                yield atom.term.rate, f"{atom.term.path}/Rate", atom.phase in WATCHED
         for capability in self.reading.capabilities:
             for name, operand in (("Duration", capability.duration), ("Cost", capability.cost)):
                 if isinstance(operand, FormulaOperand):
@@ -189,7 +210,7 @@ class _Model:
 
 def _atoms(terms, phase: str, subjects: tuple) -> Iterator[Atom]:
     for term in terms:
-        if isinstance(term, (Condition, Effect)):
+        if isinstance(term, (Condition, Effect, Fluent)):
             yield Atom(term, phase, subjects)
         elif isinstance(term, (And, Or)):
             yield from _atoms(term.terms, phase, subjects)
@@ -212,33 +233,51 @@ def _finding(code: str, path: str) -> Finding:
 # ── Atoms: operands and operators ────────────────────────────────────────────
 
 def operand_types(model: _Model) -> list[Finding]:
-    """[`operand.type`] A literal's valueType is the property's value type (a reference value is an ``xs:anyURI``), a formula
-    gives a number."""
+    """[`operand.type`] A literal's valueType is the first Fluent's property's value type (a reference value is an ``xs:anyURI``), a
+    formula gives a number, a Fluent operand has the value type of the first Fluent and is single-valued; reported at the operand."""
     found = []
     for atom in model.atoms:
-        term, known = atom.term, model.vocabulary.properties.get(atom.term.property)
+        term = atom.term
+        if isinstance(term, Fluent) or term.operand is None:
+            continue
+        known = model.vocabulary.properties.get(term.property)
+        path = term.operand_path or f"{term.path}/Term_01"
         if known is None or known.value_type is None:
             continue
         if isinstance(term.operand, Literal) and term.operand.type != {"reference": "iri"}.get(known.value_type, known.value_type):
-            found.append(_finding("operand.type", f"{term.path}/Value"))
+            found.append(_finding("operand.type", path))
         elif isinstance(term.operand, FormulaOperand) and known.value_type != "number":
-            found.append(_finding("operand.type", f"{term.path}/Formula"))
+            found.append(_finding("operand.type", path))
+        elif isinstance(term.operand, Fluent):
+            other = model.vocabulary.properties.get(term.operand.property)
+            if other is not None and other.value_type and (other.value_type != known.value_type or other.cardinality == "set"):
+                found.append(_finding("operand.type", path))
     return found
+
+
+def bare_fluents(model: _Model) -> list[Finding]:
+    """[`fluent.not-boolean`] A bare Fluent (a condition that holds where its value is known true) is on a boolean property."""
+    return [_finding("fluent.not-boolean", fluent.path) for fluent, _, role in model.fluents if role == "bare"
+            and (known := model.vocabulary.properties.get(fluent.property)) is not None and known.value_type
+            and known.value_type != "boolean"]
 
 
 def operators(model: _Model) -> list[Finding]:
     """[`operator.unchanged`] ``unchanged`` only in an Invariant, [`operator.during`] During only ``assign``,
-    [`operator.cardinality`] the operator suits the property's cardinality and value type (5.4)."""
+    [`operator.cardinality`] the operator suits the property's cardinality and value type (5.4); reported at the relation or effect, whose
+    supplemental semanticId the operator is."""
     found = []
     for atom in model.atoms:
-        term, known = atom.term, model.property(atom.term.property)
-        path = f"{term.path}/Operator"
+        term = atom.term
+        if isinstance(term, Fluent):
+            continue
+        known = model.property(term.property)
         if term.op == "unchanged" and atom.phase != "invariant":
-            found.append(_finding("operator.unchanged", path))
+            found.append(_finding("operator.unchanged", term.path))
         if atom.phase == "during" and term.op != "assign":
-            found.append(_finding("operator.during", path))
+            found.append(_finding("operator.during", term.path))
         if known is not None and not _suits(term.op, known.cardinality, known.value_type):
-            found.append(_finding("operator.cardinality", path))
+            found.append(_finding("operator.cardinality", term.path))
     return found
 
 
@@ -254,7 +293,7 @@ def _suits(op: Optional[str], cardinality: str, value_type: str) -> bool:
 
 def equal_on_measured(model: _Model) -> list[Finding]:
     """[`operator.equal-measured`] A condition does not use ``eq`` on a property that some effect makes ``measured``."""
-    return [Finding("operator.equal-measured", f"{a.term.path}/Operator", "warning") for a in model.atoms
+    return [Finding("operator.equal-measured", a.term.path, "warning") for a in model.atoms
             if isinstance(a.term, Condition) and a.term.op == "eq" and a.term.property in model.measured]
 
 
@@ -265,7 +304,7 @@ def linear_formulas(model: _Model) -> list[Finding]:
     an action, a Process or an Event); a ``min`` or ``max`` over one is not, where the condition is watched over time (5.5)."""
     found = []
     for formula, path, watched in model.formulas():
-        varying = {name for name, argument in formula.arguments if isinstance(argument, State) and argument.property in model.changed}
+        varying = {i for i, argument in enumerate(formula.arguments) if isinstance(argument, State) and argument.property in model.changed}
         if formula.ast is not None and (degree(formula.ast, varying) > 1 or watched and piecewise(formula.ast, varying)):
             found.append(_finding("formula.linear", path))
     return found
@@ -322,18 +361,21 @@ def _conflict(earlier: Effect, later: Effect) -> bool:
 # ── Declarations ─────────────────────────────────────────────────────────────
 
 def declarations_missing(model: _Model) -> list[Finding]:
-    """[`effect.target`] An effect, and [`declaration.missing`] a condition or an Argument, on a fixed subject reads or changes a
-    state variable its AAS declares. (A unit's variables are those of its product type, a run-time subject's those of whatever
-    it is bound to: checked when the batch is known and when the planner grounds them.)"""
+    """[`effect.target`] An effect, and [`declaration.missing`] a condition, a Fluent operand or an Argument, on a fixed subject reads or
+    changes a state variable its AAS declares; reported at the Fluent. (A unit's variables are those of its product type, a run-time
+    subject's those of whatever it is bound to: checked when the batch is known and when the planner grounds them.)"""
     found = []
+    for fluent, atom, role in model.fluents:
+        identity = model.fixed(atom.subjects, fluent.subject)
+        if identity is not None and (identity, fluent.property) not in model.declared:
+            found.append(_finding("effect.target" if role == "target" else "declaration.missing", fluent.path))
     for atom in model.atoms:
         term = atom.term
-        identity = model.fixed(atom.subjects, term.subject)
-        if identity is not None and (identity, term.property) not in model.declared:
-            found.append(_finding("effect.target" if isinstance(term, Effect) else "declaration.missing", term.path))
-        for operand in (term.operand, getattr(term, "rate", None)):
+        if isinstance(term, Fluent):
+            continue
+        for operand, path in ((term.operand, term.operand_path or f"{term.path}/Term_01"), (getattr(term, "rate", None), f"{term.path}/Rate")):
             if isinstance(operand, FormulaOperand):
-                found += _reads(model, operand, term.path, atom.subjects)
+                found += _reads(model, operand, path.rsplit("/", 1)[0], atom.subjects)
     for capability in model.reading.capabilities:
         if isinstance(capability.duration, FormulaOperand):
             found += _reads(model, capability.duration, f"{capability.path}/CapabilityRelations/Duration", capability.subjects)
@@ -341,7 +383,7 @@ def declarations_missing(model: _Model) -> list[Finding]:
 
 
 def _reads(model: _Model, formula: FormulaOperand, path: str, subjects: tuple) -> list[Finding]:
-    return [_finding("declaration.missing", f"{path}/Arguments/{name}") for name, argument in formula.arguments
+    return [_finding("declaration.missing", f"{path}/Arguments/{i}") for i, argument in enumerate(formula.arguments)
             if isinstance(argument, State) and (model.fixed(subjects, argument.subject), argument.property) not in model.declared
             and model.fixed(subjects, argument.subject) is not None]
 
@@ -356,10 +398,10 @@ def declaration_vocabulary(model: _Model) -> list[Finding]:
         known = model.vocabulary.properties.get(variable.property)
         if variable.property and (known is None or (variable.value_type, variable.cardinality) != (known.value_type, known.cardinality)):
             found.append(_finding("declaration.vocabulary", variable.path))
-    for atom in model.atoms:
-        known = model.vocabulary.properties.get(atom.term.property)
+    for fluent, _, _ in model.fluents:
+        known = model.vocabulary.properties.get(fluent.property)
         if known is not None and not (known.value_type and known.cardinality):
-            found.append(_finding("declaration.vocabulary", atom.term.path))
+            found.append(_finding("declaration.vocabulary", fluent.path))
     return found
 
 
@@ -422,9 +464,11 @@ def dynamics(model: _Model) -> list[Finding]:
     for dynamic in model.reading.dynamics:
         for atom in _atoms(dynamic.effects, dynamic.kind, dynamic.subjects):
             term = atom.term
+            if isinstance(term, Fluent):
+                continue
             if dynamic.kind == "process" and term.op is not None:
                 if term.op not in ("increase", "decrease"):
-                    found.append(_finding("dynamics.operator", f"{term.path}/Operator"))
+                    found.append(_finding("dynamics.operator", term.path))
                 elif term.rate is None and term.rate_path is None:
                     found.append(_finding("dynamics.rate-missing", term.path))
             elif dynamic.kind == "event" and term.rate_path is not None:
@@ -464,6 +508,6 @@ def goals(model: _Model) -> list[Finding]:
             if preference.weight is None or preference.weight < 0:
                 found.append(_finding("preference.weight", preference.path))
         if goal.metric is not None and goal.metric.operand is not None:
-            found += [_finding("metric.unknown", f"{goal.metric.path}/Arguments/{name}")
-                      for name, argument in goal.metric.operand.arguments if argument is None]
+            found += [_finding("metric.unknown", f"{goal.metric.path}/Arguments/{i}")
+                      for i, argument in enumerate(goal.metric.operand.arguments) if argument is None]
     return found

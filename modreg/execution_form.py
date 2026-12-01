@@ -6,8 +6,9 @@ The constraints are first stated as the vocabulary and the module spec give them
 being a property too (the form of the BasicConstraint of IDTA 02020, which was the only form until 30 Nov 2026). They are written
 in the capability's CapabilityRelations:
 
-- a Pre or an Invariant comparison: a Condition of ConditionSet/Pre or /Invariant with the same operator; an Invariant
-  `unchanged`: a Condition `unchanged`;
+- a Pre or an Invariant comparison: a Relation of ConditionSet/Pre or /Invariant with the same operator (its symbol the node's
+  supplemental semanticId) on the Fluent of the state; an `= true` is the bare Fluent (draft 6: there is no `= true`), an `= false`
+  stays a Relation `eq`; an Invariant `unchanged`: a Relation `unchanged`;
 - a Post `= v`: an Effect `assign` in EffectSet/End; `+= x`: `increase`; `measured`: `measured`; `given`: `assign` of the value of
   the realizing Operation's parameter;
 - an Invariant `= formula` that no Post sets (a defined quantity: OutletImmersion): an Effect `assign` with the Formula in
@@ -18,7 +19,9 @@ in the capability's CapabilityRelations:
 Who a term is about is a **subject** of the capability (its Subjects): the component's own AAS for its state, another
 component's AAS for the state of that one, the products' asset type for a property of the unit being processed. A name of a constraint
 that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
-text, such a name becoming an Argument that references the subject, with the property as its supplemental semantic id. Every state of a fixed subject that a term
+text, the names becoming the indexes `$0`, `$1`, ... of its Arguments (draft 7), each an item with the spec's name as its display name that
+references the property of the capability or, for a state, the subject with the property as its supplemental semantic id. The display
+names of the terms are generated (aas-model's `name_capability_terms`, when the CapabilityRelations is built), not written here. Every state of a fixed subject that a term
 reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`): **observed** where the module publishes it as a
 data point (the axis's position and homed flag, the scale's weight), the AAS's AIMC mapping (`Describer.observed`) then
 reading the data point and sinking it into the variable (a component's AAS has its own mapping, reading the module's interface: the
@@ -33,9 +36,8 @@ from dataclasses import dataclass, field
 import re
 
 from aas_model.submodel_templates.execution import (
-    SYMBOL_NAMES, ConditionOperator, ConditionSet, DuringTerms, EffectOperator, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject,
-    FormulaArgument, FormulaArguments, InvariantTerms, PreTerms, Rate, StateCondition, StateEffect, Subjects, TermFormula,
-    TermSubject, TermValue, TermValueReference,
+    ConditionSet, DuringTerms, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, FormulaOperand, InvariantTerms, PreTerms, Rate,
+    StateEffect, Subjects, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
 )
 from aas_model.submodel_templates.knowledge import Knowledge, StateVariable, StateVariableCardinality, StateVariableValueType
 from aas_model.constants import PRODUCT_ASSET_TYPE
@@ -199,30 +201,32 @@ class Form:
             return None
         return self.operation_variable(name) or self.box.at((SMC, "PropertySet"), (SMC, name), self.box.value_of(name))
 
-    def argument(self, name: str) -> FormulaArgument:
-        """The Argument for a name of a formula: a property of the capability, or a property of a subject."""
+    def argument(self, name: str):
+        """What the Argument for a name of a formula holds: a property of the capability (its reference), or a property of a subject (the
+        subject's reference and the property's meaning)."""
         if name in self.box.properties:
-            return FormulaArgument(value=self.reference(name))
+            return self.reference(name)
         if name in self.states:
             subject, meant = self.states[name]
             self.declare(subject, meant)
-            return FormulaArgument(value=self.subject_ref(subject), supplemental_semantic_ids=[meaning(meant)])
+            return self.subject_ref(subject), meaning(meant)
         raise ValueError(f"{self.box.name}: {name} is neither a property of the capability nor a state it is about")
 
-    def operand(self, e, duration: bool = False) -> dict:
-        """The operand of an atom for the expression `e`: a literal, a reference, or a formula with its Arguments (a Duration has no
-        reference: a name is a formula of its own)."""
+    def operand(self, e, duration: bool = False):
+        """The operand of a relation or effect for the expression `e` (see `operand_fields`): a literal, a reference, or a formula whose
+        Arguments are its names, in order of appearance, named as the spec names them (a Duration has no reference: a name is a
+        formula of its own)."""
         o = e.operand
         if isinstance(o, bool):
-            return {"Value": TermValue(value=text(o), value_type="xs:boolean")}
+            return TermValue(value=text(o), value_type="xs:boolean")
         if isinstance(o, (int, float)):
-            return {"Value": TermValue(value=text(float(o)), value_type="xs:double")}
+            return TermValue(value=text(float(o)), value_type="xs:double")
         if isinstance(o, str) and o in self.box.properties and not duration:
-            return {"ValueReference": TermValueReference(value=self.reference(o))}
+            return self.reference(o)
         if isinstance(o, str):                                # a name that is a state, or a Duration's: a formula of its own
-            return {"Formula": TermFormula(value=o), "Arguments": FormulaArguments(argument={o: self.argument(o)})}
+            return FormulaOperand.of(o, **{o: self.argument(o)})
         assert isinstance(o, Formula)
-        return {"Formula": TermFormula(value=o.text), "Arguments": FormulaArguments(argument={name: self.argument(name) for name in o.names})}
+        return FormulaOperand.of(o.text, **{name: self.argument(name) for name in o.names})
 
     # -- constraints ------------------------------------------------------------------------
 
@@ -236,28 +240,27 @@ class Form:
                              f"through its item (<Item>.{prop}) to say which is meant")
         subject, meant = self.states[prop]
         self.declare(subject, meant)
-        said = str(e) if len(str(e)) <= 60 else f"{e.op} a formula"              # a display name is at most 128 characters
-        atom = dict(display_name={"en": f"{meant} {said}"}, supplemental_semantic_ids=[meaning(meant)],
-                    Subject=TermSubject(value=self.subject_ref(subject)))
+        iri, ref = meaning(meant), self.subject_ref(subject)
         if kind == "Post":
-            self.end.append(self.effect(atom, prop, e))
+            self.end.append(self.effect(iri, ref, prop, e))
         elif e.op == "unchanged":
-            self.invariant.append(StateCondition(**atom, Operator=ConditionOperator.of("unchanged")))
+            self.invariant.append(condition(iri, ref, "unchanged"))
         elif kind == "Invariant" and e.op == "=" and isinstance(e.operand, Formula) and meant not in self.execution.changed:
-            self.during.append(StateEffect(**atom, Operator=EffectOperator.of("assign"), **self.operand(e)))
+            self.during.append(effect(iri, ref, "assign", self.operand(e)))
+        elif e.op == "=" and e.operand is True:               # a boolean that holds is the bare Fluent (draft 6)
+            (self.pre if kind == "Pre" else self.invariant).append(fluent(iri, ref))
         else:
-            condition = StateCondition(**atom, Operator=ConditionOperator.of(CONDITIONS[e.op]), **self.operand(e))
-            (self.pre if kind == "Pre" else self.invariant).append(condition)
+            (self.pre if kind == "Pre" else self.invariant).append(condition(iri, ref, CONDITIONS[e.op], self.operand(e)))
 
-    def effect(self, atom: dict, prop: str, e) -> StateEffect:
+    def effect(self, iri: str, ref: ModelReference, prop: str, e) -> StateEffect:
         if e.op == "given":
             reference = self.operation_variable(prop)
             if reference is None:
                 raise ValueError(f"{self.box.name}: Post {prop} given: {self.skill} has no parameter {prop}")
-            return StateEffect(**atom, Operator=EffectOperator.of("assign"), ValueReference=TermValueReference(value=reference))
+            return effect(iri, ref, "assign", reference)
         if e.op == "measured":
-            return StateEffect(**atom, Operator=EffectOperator.of("measured"))
-        return StateEffect(**atom, Operator=EffectOperator.of("assign" if e.op == "=" else "increase"), **self.operand(e))
+            return effect(iri, ref, "measured")
+        return effect(iri, ref, "assign" if e.op == "=" else "increase", self.operand(e))
 
     # -- what the capability adds up to -----------------------------------------------------
 
@@ -267,9 +270,9 @@ class Form:
         from .capabilities import vocabulary
         for name, container in self.box.properties.items():
             of = vocabulary().rate_of(property_meaning(container, name))
-            for effect in self.end:
-                if of is not None and effect.supplemental_semantic_ids[0] == meaning(of) and SYMBOL_NAMES.get(effect.Operator.value) in ("assign", "increase"):
-                    effect.Rate = Rate(value=self.reference(name))
+            for end in self.end:
+                if of is not None and end.Term_00.supplemental_semantic_ids[0] == meaning(of) and operator_name(end) in ("assign", "increase"):
+                    end.Rate = Rate(value=self.reference(name))
 
     def duration(self) -> ExecutionDuration | None:
         """A primitive's Completion After: a number of seconds, or a formula over its parameters."""
@@ -279,7 +282,8 @@ class Form:
         e = parse(f"= {text(after)}")
         if isinstance(e.operand, float):
             return ExecutionDuration(Value=TermValue(value=text(e.operand), value_type="xs:double"))
-        return ExecutionDuration(**self.operand(e, duration=True))
+        operand = self.operand(e, duration=True)
+        return ExecutionDuration(**formula_fields(operand))
 
     def finish(self) -> dict:
         """The Subjects, ConditionSet, EffectSet and Duration of the capability, as fields of its CapabilityRelations (none for

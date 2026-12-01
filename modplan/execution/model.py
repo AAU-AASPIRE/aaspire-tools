@@ -24,7 +24,7 @@ SEVERITIES = {
     "structure.kind": "error", "structure.meaning": "error", "structure.operand": "error", "structure.rate": "error",
     "structure.not-arity": "error", "structure.placement": "error", "structure.subject-name": "error",
     "reference.unresolved": "error", "reference.subject": "error", "reference.scope": "error",
-    "formula.syntax": "error", "formula.alias": "error", "formula.unused": "warning",
+    "formula.syntax": "error", "formula.argument": "error", "formula.argument-name": "error", "formula.unused": "warning",
 }
 
 
@@ -161,14 +161,31 @@ class State:
 
 @dataclass(frozen=True)
 class FormulaOperand:
-    """A formula (``text``, and ``ast`` where it parses) and the operand each of its names stands for (its Arguments)."""
+    """A formula (``text`` over ``$0``, ``$1``, ..., and ``ast`` where it parses) and the operand each index stands for (its
+    Arguments, in order). ``names`` are the English display names of the Arguments (None where one has none): not in the canonical
+    reading, which nothing binds by them, but what a consumer calls an argument."""
     text: str
     ast: Optional[object]                                   # a grammar.Node
-    arguments: tuple[tuple[str, Optional["Operand"]], ...]
+    arguments: tuple[Optional["Operand"], ...]
+    names: tuple[Optional[str], ...] = ()
 
     def to_canonical(self) -> dict:
         return {"formula": None if self.ast is None else self.ast.to_canonical(),
-                "arguments": {name: None if argument is None else argument.to_canonical() for name, argument in self.arguments}}
+                "arguments": [None if argument is None else argument.to_canonical() for argument in self.arguments]}
+
+
+@dataclass(frozen=True)
+class Fluent:
+    """One property of one subject and nothing else (draft 6). As a term of a condition it holds where the boolean value is known true;
+    as the first child of a relation or effect it is what the operator applies to; as the second it is an operand: the value of that
+    property of that subject in the state the term is evaluated in. ``path`` is its own."""
+    path: str
+    property: Optional[str]
+    subject: Optional[Union[SubjectRef, VariableRef]]
+
+    def to_canonical(self) -> dict:
+        return {"fluent": {"subject": None if self.subject is None else self.subject.to_canonical(),
+                           "property": _compact(self.property)}}
 
 
 @dataclass(frozen=True)
@@ -189,49 +206,66 @@ class Violations:
         return {"violations": self.preference}
 
 
-Operand = Union[Literal, SubjectRef, VariableRef, Parameter, Element, State, FormulaOperand, MetricValue, Violations]
+Operand = Union[Literal, SubjectRef, VariableRef, Parameter, Element, State, FormulaOperand, MetricValue, Violations, Fluent]
 Reference = Union[SubjectRef, VariableRef]
 
 
 # ── Terms ────────────────────────────────────────────────────────────────────
 
+class _Relation:
+    """What a relation and an effect share: the Fluent (``Term_00``), the operator, and the operand (``Term_01``, none for
+    ``unchanged``, ``measured`` and ``clear``). The subject and the property are those of the Fluent."""
+
+    @property
+    def subject(self) -> Optional[Union[SubjectRef, VariableRef]]:
+        return None if self.fluent is None else self.fluent.subject
+
+    @property
+    def meaning(self) -> Optional[str]:
+        return None if self.fluent is None else self.fluent.property
+
+    def _args(self) -> list:
+        return [*([] if self.fluent is None else [self.fluent.to_canonical()]),
+                *([] if self.operand is None else [self.operand.to_canonical()])]
+
+
 @dataclass(frozen=True)
-class Condition:
-    """One property of one subject compared with an operand (none for ``unchanged``)."""
+class Condition(_Relation):
+    """A relation (draft 6): its operator applied to a Fluent and an operand (none for ``unchanged``). ``path`` is the relation's."""
     path: str
-    property: Optional[str]
-    subject: Optional[Reference]
+    fluent: Optional[Fluent]
     op: Optional[str]
     operand: Optional[Operand] = None
+    operand_path: Optional[str] = None                      # the path of the operand ``Term_01``, where there is one
+
+    @property
+    def property(self) -> Optional[str]:
+        return self.meaning
 
     def to_canonical(self) -> dict:
-        return {"condition": _atom(self)}
+        return {"condition": {"op": self.op, "args": self._args()}}
 
 
 @dataclass(frozen=True)
-class Effect:
-    """One property of one subject changed; an End effect may run at a ``rate``."""
+class Effect(_Relation):
+    """An effect (draft 6): its operator applied to a Fluent and an operand; an End effect may run at a ``rate``."""
     path: str
-    property: Optional[str]
-    subject: Optional[Reference]
+    fluent: Optional[Fluent]
     op: Optional[str]
     operand: Optional[Operand] = None
     rate: Optional[Operand] = None
     rate_path: Optional[str] = None                         # the path of the Rate element, where there is one
+    operand_path: Optional[str] = None
+
+    @property
+    def property(self) -> Optional[str]:
+        return self.meaning
 
     def to_canonical(self) -> dict:
-        atom = _atom(self)
+        atom = {"op": self.op, "args": self._args()}
         if self.rate is not None:
             atom["rate"] = self.rate.to_canonical()
         return {"effect": atom}
-
-
-def _atom(term) -> dict:
-    atom = {"subject": None if term.subject is None else term.subject.to_canonical(),
-            "property": _compact(term.property), "op": term.op}
-    if term.operand is not None:
-        atom["operand"] = term.operand.to_canonical()
-    return atom
 
 
 @dataclass(frozen=True)
@@ -331,7 +365,7 @@ class OneOf:
         return {"oneOf": {"meaning": _compact(self.meaning), "outcomes": [o.to_canonical() for o in self.outcomes]}}
 
 
-Term = Union[Condition, Effect, And, Or, Not, Exists, ForAll, When, OneOf]
+Term = Union[Fluent, Condition, Effect, And, Or, Not, Exists, ForAll, When, OneOf]
 
 
 # ── Capabilities, goals, knowledge ───────────────────────────────────────────

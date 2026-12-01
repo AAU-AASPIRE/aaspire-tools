@@ -26,7 +26,7 @@ from modsync.described import described
 
 from . import execution as model
 from .domain import PRODUCT, Capability, Constraint, Domain, Parameter, Var
-from .expression import Expression, Formula, formula
+from .expression import NAME, Expression, formula
 from .vocabulary import Vocabulary, local
 
 OFFERED_SET = "OfferedCapabilities"
@@ -214,11 +214,12 @@ class _Terms:
             cap.rates[c.var] = rate
 
     def atoms(self, terms):
-        """The atoms of a phase: a conjunction is its terms."""
+        """The atoms of a phase: a conjunction is its terms; a bare Fluent (a boolean that holds) and the negation of one are atoms too."""
         for term in terms:
             if isinstance(term, model.And):
                 yield from self.atoms(term.terms)
-            elif isinstance(term, (model.Condition, model.Effect)):
+            elif isinstance(term, (model.Condition, model.Effect, model.Fluent)) or (
+                    isinstance(term, model.Not) and isinstance(term.term, model.Fluent)):
                 yield term
             else:
                 raise self.refuse({model.Or: "a disjunction", model.Not: "a negation", model.Exists: "a quantifier",
@@ -252,30 +253,37 @@ class _Terms:
             return Expression(op, float(operand.value) if operand.type == "number" else operand.value)
         if isinstance(operand, model.FormulaOperand):
             return Expression(op, self.formula(operand, where))
+        if isinstance(operand, model.Fluent):         # the state of another property or subject, in the state the term is evaluated in
+            return Expression(op, self.state(local(operand.property), self.var(operand.subject, operand.property, operand.path)))
         return Expression(op, self.element(operand, where))
 
     def formula(self, operand: model.FormulaOperand, where: str):
-        """A formula over the names its Arguments give: a property, a parameter, the state of a subject; a formula of one name (or a
-        number) is that name (or number), as the vocabulary's expressions say it."""
+        """A formula over its Arguments (the indexes ``$i`` of its text): each is a property, a parameter, or the state of a subject, and
+        is named in the domain's formula by that (a state by its Argument's display name where that is a name, else its meaning); a
+        formula of one name (or a number) is that name (or number), as the vocabulary's expressions say it."""
         if operand.ast is None:
             raise self.refuse("a formula that does not parse", where)
         renamed = {}
-        for alias, argument in operand.arguments:
+        for i, argument in enumerate(operand.arguments):
             if isinstance(argument, model.State):
-                renamed[alias] = self.state(alias, self.var(argument.subject, argument.property, f"{where}/Arguments/{alias}"))
+                given = operand.names[i] if i < len(operand.names) else None
+                label = given if given and NAME.fullmatch(given) else local(argument.property)
+                renamed[i] = self.state(label, self.var(argument.subject, argument.property, f"{where}/Arguments/{i}"))
             elif argument is None:
-                raise self.refuse("an argument that does not resolve", f"{where}/Arguments/{alias}")
+                raise self.refuse("an argument that does not resolve", f"{where}/Arguments/{i}")
             else:
-                renamed[alias] = self.element(argument, f"{where}/Arguments/{alias}")
-        parsed = formula(operand.text)
-        if any(alias != name for alias, name in renamed.items()):
-            parsed = Formula(_rename(parsed.tree, renamed), re.sub(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*",
-                                                                   lambda m: renamed.get(m.group(0), m.group(0)), parsed.text))
+                renamed[i] = self.element(argument, f"{where}/Arguments/{i}")
+        parsed = formula(re.sub(r"\$(\d+)", lambda m: renamed[int(m.group(1))], operand.text))
         if isinstance(parsed.tree, (str, float)):
             return parsed.tree
         return parsed
 
-    def condition(self, term: model.Condition, kind: str) -> None:
+    def condition(self, term: model.Condition | model.Fluent | model.Not, kind: str) -> None:
+        if isinstance(term, (model.Fluent, model.Not)):      # a boolean that holds (known true); its negation (not known true)
+            fluent = term if isinstance(term, model.Fluent) else term.term
+            self.add(kind, self.var(fluent.subject, fluent.property, fluent.path),
+                     Expression("=" if isinstance(term, model.Fluent) else "!=", True))
+            return
         var = self.var(term.subject, term.property, term.path)
         if term.op == "unchanged":
             e = Expression("unchanged")
@@ -285,11 +293,18 @@ class _Terms:
             raise self.refuse(f"the operator {term.op}", term.path)
         self.add(kind, var, e)
 
-    def post_condition(self, term: model.Condition) -> None:
+    def post_condition(self, term: model.Condition | model.Fluent | model.Not) -> None:
         """A Post condition (checked, not caused: spec 5.6). A Post was once both what a capability does and what it has to
         reach, and the planner's goals are its ``=`` Posts (``plan.goals``): a Post condition ``= v`` is read as such a goal, planned
         for and not checked afterwards; one that an End effect of the capability already establishes (the same state, the same
         value) is that effect's check and adds nothing. Another operator has no goal in modplan: refused."""
+        if isinstance(term, model.Not):
+            raise self.refuse("the Post condition not (a Post is a goal, an equality)", term.path)
+        if isinstance(term, model.Fluent):
+            var = self.var(term.subject, term.property, term.path)
+            if not any(c.var == var and c.expression == Expression("=", True) for c in self.cap.post):
+                self.add("Post", var, Expression("=", True))
+            return
         if term.op != "eq":
             raise self.refuse(f"the Post condition {term.op} (a Post is a goal, an equality)", term.path)
         var = self.var(term.subject, term.property, term.path)
@@ -320,11 +335,3 @@ class _Terms:
         self.cap.variables.setdefault(name, var)
         {"Pre": self.cap.pre, "Post": self.cap.post, "Invariant": self.cap.invariant}[kind].append(Constraint(name, var, e))
 
-
-def _rename(tree, names: dict[str, str]):
-    if isinstance(tree, str):
-        return names.get(tree, tree)
-    if isinstance(tree, float):
-        return tree
-    op, *parts = tree
-    return (op, *[_rename(p, names) for p in parts])

@@ -24,7 +24,7 @@ from modplan import grammar as formulas
 from aas_model.submodel_templates import execution as _templates
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
-    Finding, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
+    Finding, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
     Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
     VariableRef, Violations, When,
 )
@@ -43,13 +43,14 @@ SINKS = {f"{_IDTA}/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/
          c.AIMC_RESPONSE_SINK_REFERENCE}
 
 TERM_KINDS = {
-    c.EXECUTION_CONDITION: "condition", c.EXECUTION_EFFECT: "effect", c.EXECUTION_AND: "and", c.EXECUTION_OR: "or",
+    c.EXECUTION_FLUENT: "fluent", c.EXECUTION_RELATION: "condition", c.EXECUTION_EFFECT: "effect", c.EXECUTION_AND: "and", c.EXECUTION_OR: "or",
     c.EXECUTION_NOT: "not", c.EXECUTION_EXISTS: "exists", c.EXECUTION_FOR_ALL: "forall", c.EXECUTION_WHEN: "when",
     c.EXECUTION_ONE_OF: "oneof",
 }
-CONDITION_ONLY = {"condition", "or", "not", "exists"}
+CONDITION_ONLY = {"fluent", "condition", "or", "not", "exists"}
 EFFECT_ONLY = {"effect", "when", "oneof"}
-# Draft 4: an Operator is a symbol's IRI; the reading's "op" is its name in its dictionary (section 15), the same names as aas-model's.
+# Draft 6: a relation's or effect's operator is its supplemental semanticId, a symbol's IRI; the reading's "op" is its name in its
+# dictionary (section 15), the same names as aas-model's.
 CONDITION_OPERATORS = {iri: name for name, iri in _templates.CONDITION_OPERATORS.items()}
 EFFECT_OPERATORS = {iri: name for name, iri in _templates.EFFECT_OPERATORS.items()}
 NO_OPERAND = {"unchanged", "measured", "clear"}
@@ -575,12 +576,14 @@ class _Reader:
         if kind is None:
             self.report("structure.kind", path)
             return None
-        if kind not in ("condition", "effect") and _symbols(element) != [CONNECTIVE_SYMBOLS[kind]]:
+        if kind not in ("fluent", "condition", "effect") and _symbols(element) != [CONNECTIVE_SYMBOLS[kind]]:
             self.report("structure.kind", path)
         if (mode == "condition" and kind in EFFECT_ONLY) or (mode == "effect" and kind in CONDITION_ONLY):
             self.report("structure.placement", path)
         elif kind == "oneof" and (phase != "end" or nested):
             self.report("structure.placement", path)
+        if kind == "fluent":
+            return self._fluent(element, path, context)
         if kind in ("condition", "effect"):
             return self._atom(element, path, context, kind, phase)
         if kind in ("and", "or"):
@@ -631,38 +634,74 @@ class _Reader:
 
     # ── atoms ────────────────────────────────────────────────────────────────
 
-    def _atom(self, element: dict, path: str, context: _Context, kind: str, phase: str):
+    def _fluent(self, element: dict, path: str, context: _Context) -> Fluent:
+        """A Fluent (5.1): the property's meaning, one vocabulary property, and its Subject; nothing else."""
         supplemental = _supplemental(element)
         meaning = supplemental[0] if supplemental else None
         if len(supplemental) != 1 or not self.vocabulary.knows(meaning):
             self.report("structure.meaning", path)
+        children = _children(element)
+        if any(_sid(child) != c.EXECUTION_TERM_SUBJECT for child in children) or len(children) > 1:
+            self.report("structure.kind", path)
         subject = None
         subject_element = _find(element, c.EXECUTION_TERM_SUBJECT)
         if subject_element is None:
             self.report("reference.subject", path)
         else:
             subject = self._subject(subject_element, f"{path}/{subject_element.get('idShort')}", context)
-        operator_element = _find(element, c.EXECUTION_CONDITION_OPERATOR) or _find(element, c.EXECUTION_EFFECT_OPERATOR)
-        operator = None
-        if operator_element is None:
+        return Fluent(path, meaning, subject)
+
+    def _atom(self, element: dict, path: str, context: _Context, kind: str, phase: str):
+        """A relation (``condition``) or an effect: the operator is its supplemental semanticId; its positional children are the Fluent
+        (``Term_00``) and the operand (``Term_01``: a Value, a ValueReference, a Formula with the sibling Arguments, or a Fluent); an
+        effect may have a Rate."""
+        symbols = _supplemental(element)
+        table = CONDITION_OPERATORS if kind == "condition" else EFFECT_OPERATORS
+        operator = table.get(symbols[0]) if len(symbols) == 1 else None
+        if operator is None:
             self.report("structure.kind", path)
+        positional = [(i, child) for i, child in sorted(enumerate(_children(element)), key=lambda pair: _named(pair[1], pair[0]))
+                      if _sid(child) not in (c.EXECUTION_FORMULA_ARGUMENTS, c.EXECUTION_RATE)]
+        fluent = None
+        if positional and _sid(positional[0][1]) == c.EXECUTION_FLUENT:
+            first = positional.pop(0)[1]
+            fluent = self._fluent(first, f"{path}/{first.get('idShort')}", context)
         else:
-            operator = (CONDITION_OPERATORS if kind == "condition" else EFFECT_OPERATORS).get(operator_element.get("value"))
-            if operator is None:
-                self.report("structure.kind", f"{path}/{operator_element.get('idShort')}")
-        operand = self._operand(element, path, context, operator not in NO_OPERAND and not (phase == "process" and kind == "effect"))
+            self.report("structure.kind", path)
+        wanted = 0 if operator in NO_OPERAND or (phase == "process" and kind == "effect") else 1
+        operand, operand_path = None, None
+        if len(positional) != wanted:
+            self.report("structure.operand", path)
+        if positional:
+            child = positional[0][1]
+            operand_path = f"{path}/{child.get('idShort')}"
+            operand = self._operand_term(element, child, operand_path, context)
         if kind == "condition":
             rate_element = _find(element, c.EXECUTION_RATE)
             if rate_element is not None:
                 self.report("structure.rate", f"{path}/{rate_element.get('idShort')}")
-            return Condition(path, meaning, subject, operator, operand)
+            return Condition(path, fluent, operator, operand, operand_path)
         rate_element, rate, rate_path = _find(element, c.EXECUTION_RATE), None, None
         if rate_element is not None:
             rate_path = f"{path}/{rate_element.get('idShort')}"
             if phase not in RATE_PHASES:
                 self.report("structure.rate", rate_path)
             rate = self._reference_operand(rate_element, rate_path, context)
-        return Effect(path, meaning, subject, operator, operand, rate, rate_path)
+        return Effect(path, fluent, operator, operand, rate, rate_path, operand_path)
+
+    def _operand_term(self, parent: dict, child: dict, path: str, context: _Context) -> Optional[Operand]:
+        """``Term_01`` of a relation or effect: its kind is its semanticId."""
+        sid = _sid(child)
+        if sid == c.EXECUTION_TERM_VALUE:
+            return self._literal(child, path)
+        if sid == c.EXECUTION_TERM_VALUE_REFERENCE:
+            return self._reference_operand(child, path, context)
+        if sid == c.EXECUTION_TERM_FORMULA:
+            return self._formula(parent, child, path.rsplit("/", 1)[0], context)
+        if sid == c.EXECUTION_FLUENT:
+            return self._fluent(child, path, context)
+        self.report("structure.operand", path)
+        return None
 
     def _classify(self, target: _Target, context: _Context) -> tuple[str, Optional[object]]:
         """Whether ``target`` is a subject or a variable in scope of this context (``ok``, with the reference), a variable
@@ -747,25 +786,28 @@ class _Reader:
             self.report("formula.syntax", formula_path)
             ast = None
         arguments_element = _find(element, c.EXECUTION_FORMULA_ARGUMENTS)
-        arguments = []
+        arguments, names = [], []
         for i, argument in enumerate(_children(arguments_element) if arguments_element else ()):
+            argument_path = f"{path}/{arguments_element.get('idShort')}/{i}"
+            name = _english(argument)
+            if name is None:
+                self.report("formula.argument-name", argument_path)
+            names.append(name)
+            operand = None
             if argument.get("modelType") == "ReferenceElement":
-                name = _named(argument, i)
-                operand = (argument_reader or self._reference_operand)(
-                    argument, f"{path}/{arguments_element.get('idShort')}/{name}", context)
+                operand = (argument_reader or self._reference_operand)(argument, argument_path, context)
                 supplemental = _supplemental(argument)
                 if supplemental and isinstance(operand, (SubjectRef, VariableRef)):
                     operand = State(operand, supplemental[0])
-                arguments.append((name, operand))
+            arguments.append(operand)
         if ast is not None:
-            names = {name for name, _ in arguments}
-            if any(alias not in names for alias in formulas.aliases(ast)):
-                self.report("formula.alias", formula_path)
-            used = set(formulas.aliases(ast))
-            for name, _ in arguments:
-                if name not in used:
-                    self.report("formula.unused", f"{path}/{arguments_element.get('idShort')}/{name}")
-        return FormulaOperand(text, ast, tuple(arguments))
+            used = formulas.arguments(ast)
+            if any(index >= len(arguments) for index in used):
+                self.report("formula.argument", formula_path)
+            for i in range(len(arguments)):
+                if i not in used:
+                    self.report("formula.unused", f"{path}/{arguments_element.get('idShort')}/{i}")
+        return FormulaOperand(text, ast, tuple(arguments), tuple(names))
 
     # ── knowledge ────────────────────────────────────────────────────────────
 
@@ -802,14 +844,16 @@ class _Reader:
 
 def _operand_features(found: set, value) -> None:
     """`numeric` where a formula reads a subject's state (a `min` or `max` over one included)."""
-    if isinstance(value, FormulaOperand) and any(isinstance(argument, State) for _, argument in value.arguments):
+    if isinstance(value, FormulaOperand) and any(isinstance(argument, State) for argument in value.arguments):
         found.add("numeric")
 
 
 def _collect(found: set, terms, mode: str) -> None:
     """The features of terms (`condition` or `effect` mode)."""
     def walk(term, mode: str) -> None:
-        if isinstance(term, (Condition, Effect)):
+        if isinstance(term, Fluent):
+            pass
+        elif isinstance(term, (Condition, Effect)):
             if term.op in NUMERIC_OPERATORS:
                 found.add("numeric")
             if term.op in SET_OPERATORS:

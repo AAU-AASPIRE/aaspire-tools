@@ -7,10 +7,10 @@ depends on aas-model only for its constants; the lab vocabulary is read from the
     reading.to_canonical()                 # section 15, as JSON
 """
 
-from modplan.grammar import FormulaSyntaxError, aliases, degree, parse, piecewise
+from modplan.grammar import FormulaSyntaxError, aliases, arguments, degree, parse, piecewise
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, Finding,
-    FixedSubject, ForAll, FormulaOperand, Goal, Knowledge, Literal, MetricValue, Metric, ModelReference, Not, OneOf, Or,
+    FixedSubject, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, MetricValue, Metric, ModelReference, Not, OneOf, Or,
     Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
     VariableRef, Violations, When, compact,
 )
@@ -19,8 +19,8 @@ from modplan.execution.vocabulary import Vocabulary, VocabularyProperty
 
 __all__ = [
     "And", "Capability", "CapabilityProperty", "Condition", "Constraint", "Derivation", "Dynamics", "Effect", "Element",
-    "Exists", "Finding", "FixedSubject", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
+    "Exists", "Finding", "FixedSubject", "Fluent", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
     "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading",
     "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Translation", "Variable", "VariableRef", "Violations",
-    "Vocabulary", "VocabularyProperty", "When", "aliases", "compact", "degree", "parse", "piecewise", "read",
+    "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "parse", "piecewise", "read",
 ]

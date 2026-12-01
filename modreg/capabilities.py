@@ -16,6 +16,7 @@ from __future__ import annotations
 import functools
 import re
 
+from aas_model.submodel_templates.execution import name_capability_terms
 from aas_pydantic import Capability, ModelReference, Qualifier
 from aas_pydantic.submodel_templates import capability_description as cd
 
@@ -257,3 +258,4 @@ def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, c
         container.CapabilityRelations.ConstraintSet = box.constraint_set()
     for field, found in box.relations().items():
         setattr(container.CapabilityRelations, field, found)
+    name_capability_terms(container.CapabilityRelations)             # set after the build, so the validator that names the terms did not run

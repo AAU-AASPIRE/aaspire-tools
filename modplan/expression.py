@@ -177,9 +177,9 @@ def _parse(text: str) -> Expression:
 
 def formula(text: str) -> Formula:
     """The formula ``text`` states: numbers, names, + - * /, brackets, in the grammar of the execution model
-    (``modplan.grammar``, the one parser of both), as a tree of (op, left, right), numbers and names."""
+    (``modplan.grammar``, the one parser of both; names, as an authoring text has them, in place of the indexes of an AAS), as a tree of (op, left, right), numbers and names."""
     try:
-        node = grammar.parse(text)
+        node = grammar.parse(text, named=True)
     except grammar.FormulaSyntaxError as e:
         raise ValueError(e.message) from None
     return Formula(_tree(node), " ".join(text.split()))

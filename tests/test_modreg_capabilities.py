@@ -2,6 +2,7 @@
 component's AAS the capabilities its primitives realize, in the module's the offered ones composed of
 them, and the constraints of every capability, as the vocabulary and the module spec state them."""
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -45,8 +46,11 @@ def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, s
             return str(o.value).lower() if isinstance(o.value, bool) else str(o.value)
         if isinstance(o, execution.Element):
             return o.path.split("/")[-2]
-        return o.text if isinstance(o, execution.FormulaOperand) else o.variable
-    found = [(phase, t.property.rsplit("/", 1)[-1], t.op, operand(t.operand))
+        if isinstance(o, execution.FormulaOperand):                                     # the text over the Arguments' names
+            return re.sub(r"\$(\d+)", lambda m: o.names[int(m.group(1))], o.text)
+        return o.variable
+    # a bare Fluent (a boolean that holds) is the `eq` true it abbreviates
+    found = [(phase, t.property.rsplit("/", 1)[-1], getattr(t, "op", "eq"), operand(getattr(t, "operand", execution.Literal("boolean", True))))
              for phase in ("pre", "invariant", "during", "end") for t in getattr(capability, phase)]
     return sorted(found)
 

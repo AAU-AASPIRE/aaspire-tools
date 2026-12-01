@@ -3,14 +3,18 @@ and the validator), a module specification's, and the vocabulary's constraints (
 
     Formula ::= Term (("+" | "-") Term)*
     Term    ::= Factor (("*" | "/") Factor)*
-    Factor  ::= Number | "pi" | Name | Function | "(" Formula ")" | "-" Factor
+    Factor  ::= Number | "pi" | Alias | Function | "(" Formula ")" | "-" Factor
     Function ::= ("min" | "max") "(" Formula ("," Formula)+ ")"     two or more arguments
     Number  ::= Digit+ ("." Digit+)? ([eE] [+-]? Digit+)?
-    Name    ::= [A-Za-z_] [A-Za-z0-9_]*          an idShort in the formula's Arguments; "pi", "min" and "max" are not names
+    Alias   ::= "$" Digit+                        the 0-based index of an item of the formula's Arguments (draft 7)
+
+An AAS formula refers to its Arguments by index (``$0``, ``$1``). The texts of an authoring file (a module specification, the
+vocabulary's constraints) still name them: ``parse(text, named=True)`` reads a name `[A-Za-z_][A-Za-z0-9_]*` (not ``pi``, ``min``,
+``max``) in place of the index.
 
 Whitespace between tokens is ignored. ``parse`` gives the tree, operators left-associative as parsed (``Binary.bracketed`` marks a
-group the text put in brackets); a formula that does not parse raises a ``FormulaSyntaxError`` that says where. ``aliases`` are
-the names a formula uses, ``degree`` its degree in some of them (what the validator's ``formula.linear`` asks) and ``piecewise`` whether a
+group the text put in brackets); a formula that does not parse raises a ``FormulaSyntaxError`` that says where. ``arguments`` are
+the indexes a formula uses (``aliases`` the names of a named one), ``degree`` its degree in some of them (what the validator's ``formula.linear`` asks) and ``piecewise`` whether a
 ``min`` or ``max`` is over one.
 """
 
@@ -20,7 +24,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Union
 
-_TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>\S))")
+_TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<index>\$\d+)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>\S))")
 
 
 class FormulaSyntaxError(ValueError):
@@ -54,6 +58,15 @@ class Name:
 
 
 @dataclass(frozen=True)
+class Argument:
+    """``$i``: the i-th item of the formula's Arguments (draft 7)."""
+    index: int
+
+    def to_canonical(self) -> dict:
+        return {"argument": self.index}
+
+
+@dataclass(frozen=True)
 class Neg:
     operand: "Node"
 
@@ -83,7 +96,7 @@ class Function:
 
 
 FUNCTIONS = ("min", "max")
-Node = Union[Number, Pi, Name, Neg, Binary, Function]
+Node = Union[Number, Pi, Name, Argument, Neg, Binary, Function]
 
 
 def _tokens(text: str) -> list[tuple[str, str, int]]:
@@ -101,8 +114,8 @@ def _tokens(text: str) -> list[tuple[str, str, int]]:
 
 
 class _Parser:
-    def __init__(self, text: str):
-        self.tokens, self.at, self.end = _tokens(text), 0, len(text)
+    def __init__(self, text: str, named: bool = False):
+        self.tokens, self.at, self.end, self.named = _tokens(text), 0, len(text), named
 
     def peek(self) -> tuple[str | None, str | None, int]:
         return self.tokens[self.at] if self.at < len(self.tokens) else (None, None, self.end)
@@ -134,10 +147,18 @@ class _Parser:
         self.take()
         if kind == "number":
             return Number(float(value))
+        if kind == "index":
+            if self.named:
+                raise FormulaSyntaxError(f"{value!r}: an authoring text names its arguments", position)
+            return Argument(int(value[1:]))
         if kind == "name":
             if value in FUNCTIONS:
                 return self.function(value, position)
-            return Pi() if value == "pi" else Name(value)
+            if value == "pi":
+                return Pi()
+            if not self.named:
+                raise FormulaSyntaxError(f"{value!r} is no value: an argument is written $0, $1, ...", position)
+            return Name(value)
         if value == "-":
             return Neg(self.factor())
         if value == "(":
@@ -165,9 +186,9 @@ class _Parser:
         return Function(name, tuple(arguments))
 
 
-def parse(text: str) -> Node:
-    """The tree of ``text``; a FormulaSyntaxError where it is not a formula."""
-    parser = _Parser(text)
+def parse(text: str, named: bool = False) -> Node:
+    """The tree of ``text`` (arguments by index ``$i``; with ``named``, by name); a FormulaSyntaxError where it is not a formula."""
+    parser = _Parser(text, named)
     node = parser.formula()
     kind, value, position = parser.peek()
     if kind is not None:
@@ -175,8 +196,28 @@ def parse(text: str) -> Node:
     return node
 
 
+def arguments(node: Node) -> tuple[int, ...]:
+    """The indexes of the Arguments the formula uses, in order of appearance, each once."""
+    found: list[int] = []
+
+    def walk(n: Node) -> None:
+        if isinstance(n, Argument) and n.index not in found:
+            found.append(n.index)
+        elif isinstance(n, Neg):
+            walk(n.operand)
+        elif isinstance(n, Binary):
+            walk(n.left)
+            walk(n.right)
+        elif isinstance(n, Function):
+            for argument in n.arguments:
+                walk(argument)
+
+    walk(node)
+    return tuple(found)
+
+
 def aliases(node: Node) -> tuple[str, ...]:
-    """The names the formula uses, in order of appearance, each once (``pi`` is none)."""
+    """The names a named formula uses, in order of appearance, each once (``pi`` is none)."""
     found: list[str] = []
 
     def walk(n: Node) -> None:
@@ -203,6 +244,8 @@ def degree(node: Node, varying: Iterable[str]) -> int:
     def deg(n: Node) -> int:
         if isinstance(n, Name):
             return int(n.name in varying)
+        if isinstance(n, Argument):
+            return int(n.index in varying)
         if isinstance(n, Neg):
             return deg(n.operand)
         if isinstance(n, Function):
