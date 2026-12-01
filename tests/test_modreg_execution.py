@@ -289,6 +289,8 @@ def test_the_service_refuses_an_aas_with_an_error_of_the_execution_model(registr
 
 
 def test_the_service_registers_an_aas_with_a_warning_and_says_so(registry, monkeypatch):
+    # The execution model's findings alone: the empty module conforms to no type (test_modreg_conformance.py).
+    monkeypatch.setattr("modreg.service.check_conformance", lambda env: [])
     monkeypatch.setattr("modreg.service.check_execution", lambda env, partial: execution.check(
         _json(FIXTURES / "d15-operator-equal-measured" / "aas.json"), partial=partial))
     registration = registry.register(PROFILE)
@@ -296,5 +298,6 @@ def test_the_service_registers_an_aas_with_a_warning_and_says_so(registry, monke
     assert registry.register(PROFILE).unchanged
 
 
-def test_a_profile_of_a_module_alone_registers_without_findings_of_the_execution_model(registry):
+def test_a_profile_of_a_module_alone_registers_without_findings_of_the_execution_model(registry, monkeypatch):
+    monkeypatch.setattr("modreg.service.check_conformance", lambda env: [])
     assert registry.register(PROFILE).warnings == []

@@ -39,6 +39,7 @@ from modsync.sync import inspect, relative
 
 try:
     from . import model, planar, profile as profiles, pymodules, templates
+    from .conformance import check as check_conformance
     from .execution import check as check_execution
     from .ontology import Blueprint, check
     from .projection import project
@@ -108,6 +109,16 @@ def report(env: dict, folder: str) -> bool:
     for line in result.lines():
         print(f"  {line}")
     return result.ok
+
+
+def report_conformance(envs: list[dict]) -> bool:
+    """Each AAS against the Type AAS it is derived from (D39); nothing is printed where there is nothing to say."""
+    findings = [finding for env in envs for finding in check_conformance(env)]
+    if findings:
+        print("conformance to the types")
+        for finding in findings:
+            print(f"  {finding}")
+    return not any(f.severity == "error" for f in findings)
 
 
 def report_execution(envs: list[dict], partial: bool) -> bool:
@@ -255,6 +266,7 @@ def act(args, found: list[dict]) -> int:
                     if line:
                         print(f"  {line}")
         if args.command == "check":
+            failed |= not report_conformance(built)
             failed |= not report_execution(built, partial=args.source.endswith(".json"))
     except model.ProfileError as e:
         print(f"not a valid profile: {e}", file=sys.stderr)

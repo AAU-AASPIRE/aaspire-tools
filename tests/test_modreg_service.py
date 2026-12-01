@@ -20,7 +20,7 @@ pytest.importorskip("aas_model")
 pytest.importorskip("rdflib")
 
 from modgen import SPECS, load                                              # noqa: E402
-from modreg import profile as profiles                                      # noqa: E402
+from modreg import model, profile as profiles                               # noqa: E402
 from modreg.__main__ import main                                            # noqa: E402
 from modreg.ontology import Blueprint                                       # noqa: E402
 from modreg.service import AasServer, Refused, Registry, b64, send, serve   # noqa: E402
@@ -220,7 +220,8 @@ def test_an_aas_that_breaks_the_ontology_is_refused(tmp_path, tiny, aas_server):
 
 
 def test_strict_refuses_what_the_ontology_does_not_describe(tmp_path, loose):
-    profile = {"aas_type": "ModuleTypeAAS", "id_short": "EmptyModuleAAS"}
+    # Derived from no type (as modreg's own modules still are): an empty module would not conform to the Module type.
+    profile = {"aas_type": "ModuleTypeAAS", "id_short": "EmptyModuleAAS", "derived_from": model.RESOURCE_TEMPLATE}
     registration = Registry(tmp_path / "lenient", loose).register(profile)
     assert len(registration.unknown) == len(registration.submodels) == 6       # the tiny ontology knows none of them
     with pytest.raises(Refused, match="is not in the ontology") as refused:

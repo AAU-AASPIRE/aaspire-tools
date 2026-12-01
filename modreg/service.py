@@ -75,6 +75,7 @@ from modsync import desired
 
 from . import match as matching, model
 from .offer import at as offer_at, capabilities, children as offer_children
+from .conformance import check as check_conformance
 from .execution import check as check_execution
 from .ontology import Blueprint, check
 from .profile import OFFERED_SET
@@ -251,7 +252,8 @@ class Registry:
             registration.summary = report.summary()
             registration.unknown = [str(f) for f in report.unknown]
             broken = [str(f) for f in report.errors] + (registration.unknown if self.strict else [])
-            execution = check_execution(env, partial=True)
+            # Conformance to its type first (D39), then the execution model's validator.
+            execution = [*check_conformance(env), *check_execution(env, partial=True)]
             registration.warnings = [str(f) for f in execution if f.severity != "error"]
             broken += [str(f) for f in execution if f.severity == "error"]
             if broken:
