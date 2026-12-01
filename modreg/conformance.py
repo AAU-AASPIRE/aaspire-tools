@@ -47,3 +47,31 @@ def check(environment: dict, types: Optional[dict] = None) -> list[Finding]:
         return [Finding("warning", name, f"conformance.type: derived from {parent}, which is no known Type AAS")]
     return [Finding("error", f"{name}/{path}", f"conformance: {message}")
             for path, _, message in (line.partition(": ") for line in conformance(environment, found))]
+
+
+COORDINATE = "https://smartproductionlab.aau.dk/variables/Coordinate/1/0"
+
+
+@lru_cache(maxsize=None)
+def type_elements(identifier: str) -> Optional[dict]:
+    """The elements of the Type AAS of that id (aas-model's), by idShortPath: (mandatory, their meanings, a coordinate); None for an id
+    that is no known type. What a term may read of a subject of that type (draft 10)."""
+    environment = type_environment(identifier)
+    if environment is None:
+        return None
+    found = {}
+
+    def walk(element: dict, path: str, required: bool) -> None:
+        required = required and any(q.get("type") == "SMT/Cardinality" and q.get("value") in ("One", "OneToMany")
+                                    for q in element.get("qualifiers", ()))
+        meanings = tuple(r["keys"][0]["value"] for r in element.get("supplementalSemanticIds") or () if r.get("keys"))
+        semantic = (element.get("semanticId") or {}).get("keys") or [{}]
+        found[path] = (required, meanings, semantic[0].get("value") == COORDINATE)
+        children = element.get("submodelElements") if element.get("modelType") == "Submodel" else \
+            element.get("value") if element.get("modelType") == "SubmodelElementCollection" else None
+        for child in children or ():
+            walk(child, f"{path}/{child['idShort']}", required)
+
+    for submodel in environment.get("submodels", ()):
+        walk(submodel, submodel["idShort"], True)
+    return found

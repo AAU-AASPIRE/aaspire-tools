@@ -177,7 +177,8 @@ def test_a_duration_with_a_max_is_read_and_evaluates(filling):
     changed = copy.deepcopy(filling)
     duration = next(c for c in _dosing_relations(changed)["value"] if c["idShort"] == "Duration")
     formula = next(c for c in duration["value"] if c["idShort"] == "Formula")
-    formula["value"] = "max(2, $0 / $1)"        # Arguments: Volume, FlowRate (draft 7: by index)
+    text = next(c for c in formula["value"] if c["idShort"] == "Text")      # draft 10: the Formula's Text
+    text["value"] = "max(2, $0 / $1)"           # Arguments: Volume, FlowRate (draft 7: by index)
     dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
     assert dosing.stated and str(dosing.after) == "= max(2, Volume / FlowRate)"
     assert dosing.duration({}, {"Volume": 1.0, "FlowRate": 0.1}) == pytest.approx(10.0)

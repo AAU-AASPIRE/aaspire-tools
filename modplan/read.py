@@ -20,7 +20,19 @@ from __future__ import annotations
 
 import re
 
-from aas_model.constants import PRODUCT_ASSET_TYPE
+from aas_model.types import TYPES, type_id
+
+
+def _product_types() -> frozenset:
+    """The Type AASs a unit may stand for (draft 10): the Product type and every type below it."""
+    def root(name):
+        while TYPES[name].parent:
+            name = TYPES[name].parent
+        return name
+    return frozenset(type_id(name) for name in TYPES if root(name) == "Product")
+
+
+PRODUCT_TYPES = _product_types()
 from modsync.aasjson import at, children, submodel
 from modsync.described import described
 
@@ -174,7 +186,7 @@ class _Terms:
         variables of."""
         if isinstance(subject, model.FixedSubject):
             return self.names.get(subject.target, subject.target)
-        if isinstance(subject, model.RuntimeSubject) and subject.stands_for == PRODUCT_ASSET_TYPE:
+        if isinstance(subject, model.RuntimeSubject) and subject.stands_for in PRODUCT_TYPES:
             return PRODUCT
         return None
 

@@ -534,7 +534,8 @@ class _Reader:
         if (formula is None) == (reference is None):
             self.report("structure.operand", objective_path)
         if formula is not None:
-            return Metric(direction, self._formula(objective, formula, objective_path, context, self._metric_use), objective_path)
+            return Metric(direction, self._formula(formula, f"{objective_path}/{formula.get('idShort')}", context, self._metric_use),
+                          objective_path)
         if reference is not None:
             reference_path = f"{objective_path}/{reference.get('idShort')}"
             return Metric(direction, self._metric_use(reference, reference_path, context), objective_path, reference_path)
@@ -542,8 +543,15 @@ class _Reader:
 
     def _metric_use(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
         """An Argument of a Metric (8.3): total-time or total-cost (an external reference), a Preference of this goal, or a subject's
-        state. None for anything else, which is the validator's `metric.unknown`, not the reader's."""
-        reference = _reference_value(element)
+        state. None for anything else, which is the validator's `metric.unknown`, not the reader's. An Argument is a
+        RelationshipElement (draft 10): a subject's element is read as any Argument's, the rest by its ``second``; the Objective's
+        single ValueReference by its value."""
+        if element.get("modelType") == "RelationshipElement":
+            if self._argument_owner(element, context) is not None:
+                return self._argument(element, path, context)
+            reference = element.get("second") if isinstance(element.get("second"), dict) and element["second"].get("keys") else None
+        else:
+            reference = _reference_value(element)
         if reference is None:
             return None
         if reference.get("type") != "ModelReference":
@@ -717,7 +725,7 @@ class _Reader:
         if sid == c.EXECUTION_TERM_VALUE_REFERENCE:
             return self._value_reference(child, path, context)
         if sid == c.EXECUTION_TERM_FORMULA:
-            return self._formula(parent, child, path.rsplit("/", 1)[0], context)
+            return self._formula(child, path, context)
         if sid == c.EXECUTION_FLUENT:
             return self._fluent(child, path, context)
         self.report("structure.operand", path)
@@ -747,8 +755,11 @@ class _Reader:
         return reference
 
     def _reference_operand(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
-        """A ValueReference (or Rate, or Argument): a subject, a variable, an Operation variable, or a constant."""
-        target = self.resolve(_reference_value(element))
+        """A ValueReference (or Rate): a subject, a variable, an Operation variable, or a constant."""
+        return self._operand_of(_reference_value(element), path, context)
+
+    def _operand_of(self, reference: Optional[dict], path: str, context: _Context) -> Optional[Operand]:
+        target = self.resolve(reference)
         if target is None:
             self.report("reference.unresolved", path)
             return None
@@ -776,7 +787,7 @@ class _Reader:
         if reference is not None:
             return self._value_reference(reference, f"{path}/{reference.get('idShort')}", context)
         if formula is not None:
-            return self._formula(element, formula, path, context)
+            return self._formula(formula, f"{path}/{formula.get('idShort')}", context)
         return None
 
     def _value_reference(self, element: dict, path: str, context: _Context) -> Optional[Operand]:
@@ -807,30 +818,35 @@ class _Reader:
             self.report("structure.operand", path)
             return None
 
-    def _formula(self, element: dict, formula: dict, path: str, context: _Context, argument_reader=None) -> FormulaOperand:
-        """A formula (5.5): its text parsed, and its Arguments (those of ``element``, the one holding the formula) read into
-        operands. ``argument_reader`` reads an Argument where it is not the usual one (a Metric's)."""
-        formula_path = f"{path}/{formula.get('idShort')}"
-        text = str(formula.get("value") or "")
+    def _formula(self, formula: dict, formula_path: str, context: _Context, argument_reader=None) -> FormulaOperand:
+        """A formula (5.5; draft 10 an SMC): its ``Text`` parsed, its ``Arguments`` read into operands, and what its result is (its
+        meaning, the supplemental semanticId; its unit, the ``Unit`` qualifier). ``argument_reader`` reads an Argument where it is not
+        the usual one (a Metric's)."""
+        text_element = _find(formula, c.EXECUTION_FORMULA_TEXT)
+        if formula.get("modelType") != "SubmodelElementCollection" or text_element is None:
+            self.report("structure.kind", formula_path)               # draft 9's Formula Property, or a Formula without its Text
+        text = str(text_element.get("value") or "") if text_element else ""
         try:
             ast = formulas.parse(text)
         except formulas.FormulaSyntaxError:
             self.report("formula.syntax", formula_path)
             ast = None
-        arguments_element = _find(element, c.EXECUTION_FORMULA_ARGUMENTS)
+        meanings = _supplemental(formula)
+        unit = next((str(q.get("value")) for q in formula.get("qualifiers") or () if q.get("type") == "Unit"), None)
+        arguments_element = _find(formula, c.EXECUTION_FORMULA_ARGUMENTS)
+        arguments_path = f"{formula_path}/{arguments_element.get('idShort')}" if arguments_element else None
         arguments, names = [], []
         for i, argument in enumerate(_children(arguments_element) if arguments_element else ()):
-            argument_path = f"{path}/{arguments_element.get('idShort')}/{i}"
+            argument_path = f"{arguments_path}/{i}"
             name = _english(argument)
             if name is None:
                 self.report("formula.argument-name", argument_path)
             names.append(name)
             operand = None
-            if argument.get("modelType") == "ReferenceElement":
-                operand = (argument_reader or self._reference_operand)(argument, argument_path, context)
-                supplemental = _supplemental(argument)
-                if supplemental and isinstance(operand, (SubjectRef, VariableRef)):
-                    operand = State(operand, supplemental[0])
+            if argument.get("modelType") == "RelationshipElement":
+                operand = (argument_reader or self._argument)(argument, argument_path, context)
+            else:
+                self.report("structure.kind", argument_path)          # draft 10: every Argument is a RelationshipElement
             arguments.append(operand)
         if ast is not None:
             used = formulas.arguments(ast)
@@ -838,8 +854,49 @@ class _Reader:
                 self.report("formula.argument", formula_path)
             for i in range(len(arguments)):
                 if i not in used:
-                    self.report("formula.unused", f"{path}/{arguments_element.get('idShort')}/{i}")
-        return FormulaOperand(text, ast, tuple(arguments), tuple(names))
+                    self.report("formula.unused", f"{arguments_path}/{i}")
+        return FormulaOperand(text, ast, tuple(arguments), tuple(names), meanings[0] if meanings else None, unit)
+
+    def _argument_owner(self, argument: dict, context: _Context):
+        """The subject or quantifier variable an Argument's ``first`` names, or None where it names this AAS (or anything else)."""
+        first = argument.get("first")
+        if not isinstance(first, dict) or not first.get("keys") or first["keys"][0].get("type") == "AssetAdministrationShell":
+            return None
+        target = self.resolve(first)
+        if target is None:
+            return None
+        kind, reference = self._classify(target, context)
+        return reference if kind == "ok" else None
+
+    def _argument(self, argument: dict, path: str, context: _Context) -> Optional[Operand]:
+        """An Argument (draft 10): ``first`` whose value it is, ``second`` the element read. Of this AAS: the element (with the meaning
+        it is read as, where the Argument carries one). Of a subject (an item of Subjects, a quantifier's variable): its element in the
+        subject's type, a state variable where it is in Variables/Knowledge (read from the store), else static (read from the AAS)."""
+        first, second = argument.get("first"), argument.get("second")
+        meanings = _supplemental(argument)
+        if not isinstance(first, dict) or not first.get("keys") or not isinstance(second, dict) or not second.get("keys"):
+            self.report("reference.unresolved", path)
+            return None
+        if first["keys"][0].get("type") == "AssetAdministrationShell":            # one of this AAS's own elements
+            operand = self._operand_of(second, path, context)
+            if meanings and isinstance(operand, Element):
+                return Element(operand.path, meanings[0])
+            return operand
+        target = self.resolve(first)
+        if target is None:
+            self.report("reference.unresolved", path)
+            return None
+        kind, subject = self._classify(target, context)
+        if kind != "ok":
+            self.report("reference.scope" if kind == "scope" else "reference.subject", path)
+            return None
+        if not meanings:
+            self.report("structure.meaning", path)
+            return None
+        keys = [str(key.get("value")) for key in second["keys"]]
+        submodel = keys[0].rsplit("/submodels/", 1)[-1] if "/submodels/" in keys[0] else keys[0]
+        element = "/".join([submodel, *keys[1:]])
+        return State(subject, meanings[0], element, static=not element.startswith("Variables/Knowledge/"))
 
     # ── knowledge ────────────────────────────────────────────────────────────
 

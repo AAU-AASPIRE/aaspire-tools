@@ -142,23 +142,29 @@ class Parameter:
 @dataclass(frozen=True)
 class Element:
     """A constant read with the model: an idShort path from the submodel's own, or ``<submodel id>#<idShortPath>`` where the
-    element is in another AAS."""
+    element is in another AAS. ``property``: what is read of it, where an Argument says (draft 10: a coordinate's ``lab:AbsoluteZ``)."""
     path: str
+    property: Optional[str] = None
 
     def to_canonical(self) -> dict:
-        return {"element": self.path}
+        return {"element": self.path, **({"property": compact(self.property)} if self.property else {})}
 
 
 @dataclass(frozen=True)
 class State:
-    """The property (a meaning) of a subject, read in a formula's Arguments."""
+    """A subject's element read in a formula's Arguments (draft 10): its ``property`` (a meaning) and the ``element`` read, its
+    idShort path in the subject's Type AAS (or, for a fixed subject, in its AAS). ``static``: the element is no state variable (not in
+    the type's Variables/Knowledge) and is read from the AAS bound to the subject, not from the store."""
     subject: Union[SubjectRef, VariableRef]
     property: str
+    element: Optional[str] = None
+    static: bool = False
 
     def to_canonical(self) -> dict:
         reference = self.subject.to_canonical()
         key, value = next(iter(reference.items()))
-        return {"state": {key: value, "property": compact(self.property)}}
+        body = {key: value, "property": compact(self.property), **({"element": self.element} if self.element else {})}
+        return {"static" if self.static else "state": body}
 
 
 @dataclass(frozen=True)
@@ -170,10 +176,17 @@ class FormulaOperand:
     ast: Optional[object]                                   # a grammar.Node
     arguments: tuple[Optional["Operand"], ...]
     names: tuple[Optional[str], ...] = ()
+    meaning: Optional[str] = None                           # draft 10: what the result is, and its unit
+    unit: Optional[str] = None
 
     def to_canonical(self) -> dict:
-        return {"formula": None if self.ast is None else self.ast.to_canonical(),
-                "arguments": [None if argument is None else argument.to_canonical() for argument in self.arguments]}
+        found = {"formula": None if self.ast is None else self.ast.to_canonical()}
+        if self.meaning:
+            found["meaning"] = compact(self.meaning)
+        if self.unit:
+            found["unit"] = self.unit
+        found["arguments"] = [None if argument is None else argument.to_canonical() for argument in self.arguments]
+        return found
 
 
 @dataclass(frozen=True)

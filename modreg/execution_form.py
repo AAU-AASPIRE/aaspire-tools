@@ -17,10 +17,11 @@ in the capability's CapabilityRelations:
 - a primitive's Completion After: the Duration, a Value or a Formula over the skill's parameters.
 
 Who a term is about is a **subject** of the capability (its Subjects): the component's own AAS for its state, another
-component's AAS for the state of that one, the products' asset type for a property of the unit being processed. A name of a constraint
+component's AAS for the state of that one, the LiquidProduct type for a property of the unit being processed (draft 10). A name of a constraint
 that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
 text, the names becoming the indexes `$0`, `$1`, ... of its Arguments (draft 7), each an item with the spec's name as its display name that
-references the property of the capability or, for a state, the subject with the property as its supplemental semantic id. The display
+references the property of the capability or, for a state, the subject and its element (draft 10: a RelationshipElement, the element
+in the unit's type or the fixed subject's AAS) with the property as its supplemental semantic id. The display
 names of the terms are generated (aas-model's `name_capability_terms`, when the CapabilityRelations is built), not written here. Every state of a fixed subject that a term
 reads or changes is declared in that AAS's Variables/Knowledge (`Declarations`): **observed** where the module publishes it as a
 data point (the axis's position and homed flag, the scale's weight), the AAS's AIMC mapping (`Describer.observed`) then
@@ -37,10 +38,10 @@ import re
 
 from aas_model.submodel_templates.execution import (
     ConditionSet, DuringTerms, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, FormulaOperand, InvariantTerms, PreTerms, Rate,
-    StateEffect, Subjects, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
+    StateEffect, SubjectElement, Subjects, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
+    type_element, type_reference,
 )
 from aas_model.submodel_templates.knowledge import Knowledge, StateVariable, StateVariableCardinality, StateVariableValueType
-from aas_model.constants import PRODUCT_ASSET_TYPE
 from aas_pydantic import ExternalReference, Key, ModelReference
 
 from modgen.spec import Skill
@@ -50,6 +51,7 @@ from modplan.expression import Formula, parse
 from .profile import SKILLS, SMC, component_identity, meaning, text
 
 SELF, UNIT = "self", "unit"        # the subjects that are no component: the capability's own resource, the unit of the product
+UNIT_TYPE = "LiquidProduct"        # the Type AAS a unit stands for (draft 10): its Knowledge declares what the modules read of a unit
 CONDITIONS = {"=": "eq", "!=": "neq", "<": "lt", "<=": "leq", ">": "gt", ">=": "geq"}   # the names of the symbols (relation1)
 
 
@@ -160,8 +162,9 @@ class Form:
                                         value=ModelReference(key=(Key(type_="AssetAdministrationShell", value=aas),)),
                                         description="The resource owning the capability.")
             elif key == UNIT:
+                # Draft 10: a unit stands for the Type AAS of its kind; the line's modules work on liquid products.
                 made = ExecutionSubject(display_name={"en": "Unit of the product"}, description="A unit of a product.",
-                                        value=ExternalReference(key=(Key(type_="GlobalReference", value=PRODUCT_ASSET_TYPE),)))
+                                        value=type_reference(UNIT_TYPE))
             else:
                 if key not in [i for i in self.spec.equipment if any(d.equipment == i for d in self.spec.skills.values())]:
                     raise ValueError(f"{self.box.name}: {key} is no component of the module (no skill moves it), so it has no AAS to be a subject")
@@ -170,6 +173,16 @@ class Form:
             self.index[key] = len(self.subjects)
             self.subjects.append(made)
         return self.index[key]
+
+    def element_of(self, key: str, prop: str) -> ModelReference:
+        """The state variable `prop` of the subject `key`: in the unit's Type AAS, or in the fixed subject's own AAS (where `declare`
+        puts it)."""
+        if key == UNIT:
+            return type_element(UNIT_TYPE, "Variables", "Knowledge", local(meaning(prop)))
+        item = self.own if key in (SELF, self.own) else key
+        aas = component_identity(self.spec, item)[1] if item else self.execution.module
+        return ModelReference(key=(Key(type_="Submodel", value=f"{aas}/submodels/Variables"),
+                                   Key(type_=SMC, value="Knowledge"), Key(type_=SMC, value=prop)))
 
     def subject_ref(self, key: str) -> ModelReference:
         return self.box.at((SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"),
@@ -209,7 +222,8 @@ class Form:
         if name in self.states:
             subject, meant = self.states[name]
             self.declare(subject, meant)
-            return self.subject_ref(subject), meaning(meant)
+            # Draft 10: the subject's element, through its type (a unit's) or in its AAS (a fixed subject's), and its meaning.
+            return SubjectElement(self.subject_ref(subject), self.element_of(subject, meant), meaning(meant))
         raise ValueError(f"{self.box.name}: {name} is neither a property of the capability nor a state it is about")
 
     def operand(self, e, duration: bool = False):

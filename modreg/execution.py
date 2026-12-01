@@ -31,6 +31,7 @@ SEVERITIES = {
     "dynamics.rate-missing": "error", "dynamics.operator": "error", "dynamics.event-rate": "error",
     "derivation.target": "error", "derivation.value-type": "error", "derivation.missing": "error",
     "goal.time": "error", "metric.unknown": "error",
+    "reference.type-element": "error", "reference.meaning": "error", "declaration.type": "warning",
 }
 RULES = {
     "structure.kind": "a term's semanticId is a known kind and its children are the kind's",
@@ -70,6 +71,9 @@ RULES = {
     "derivation.missing": "a derived variable other than lab:Location has no Derivation",
     "goal.time": "a Within's Time is not a positive number",
     "metric.unknown": "an Argument of the Metric is not total-time, total-cost, a preference of the goal or a subject's state",
+    "reference.type-element": "an Argument reads an element its subject's type does not make mandatory",
+    "reference.meaning": "an Argument's meaning is not that of the element it reads",
+    "declaration.type": "the property is not declared by the subject's type",
 }
 
 PROPERTY_CONSTRAINT_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/PropertyConstraintContainer/1/0"
@@ -96,7 +100,7 @@ def validate(environment: dict, vocabulary: Optional[Vocabulary] = None) -> list
     found = [*reading.findings]
     for rule in (operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
                  declaration_vocabulary, declaration_kinds, constraints_on_state, translations, specialization,
-                 dynamics, derivations, goals):
+                 dynamics, derivations, goals, type_elements, declaration_types):
         found += rule(model)
     return sorted(set(found), key=lambda f: (f.path, f.code))
 
@@ -364,10 +368,10 @@ def declarations_missing(model: _Model) -> list[Finding]:
             continue
         for operand, path in ((term.operand, term.operand_path or f"{term.path}/Term_01"), (getattr(term, "rate", None), f"{term.path}/Rate")):
             if isinstance(operand, FormulaOperand):
-                found += _reads(model, operand, path.rsplit("/", 1)[0], atom.subjects)
+                found += _reads(model, operand, path, atom.subjects)
     for capability in model.reading.capabilities:
         if isinstance(capability.duration, FormulaOperand):
-            found += _reads(model, capability.duration, f"{capability.path}/CapabilityRelations/Duration", capability.subjects)
+            found += _reads(model, capability.duration, f"{capability.path}/CapabilityRelations/Duration/Formula", capability.subjects)
     return found
 
 
@@ -497,8 +501,81 @@ def goals(model: _Model) -> list[Finding]:
         if metric is None:
             continue
         if isinstance(metric.operand, FormulaOperand):
-            found += [_finding("metric.unknown", f"{metric.path}/Arguments/{i}")
+            found += [_finding("metric.unknown", f"{metric.path}/Formula/Arguments/{i}")
                       for i, argument in enumerate(metric.operand.arguments) if argument is None]
         elif metric.operand is None and metric.reference_path is not None:
             found.append(_finding("metric.unknown", metric.reference_path))
+    return found
+
+
+# ── Through the types (draft 10, D39) ────────────────────────────────────────
+
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+POSE = {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY", f"{LAB}AbsoluteZ"}       # what an Argument reads of a coordinate
+
+
+def _type_of(subjects: tuple, reference) -> Optional[dict]:
+    """The elements of the Type AAS a run-time subject stands for (``modreg.conformance.type_elements``), or None where it stands
+    for no known type (a place kind, a requirement, a fixed subject)."""
+    from .conformance import type_elements
+    if not isinstance(reference, SubjectRef) or reference.index >= len(subjects):
+        return None
+    stands_for = getattr(subjects[reference.index], "stands_for", None)
+    return type_elements(stands_for) if stands_for else None
+
+
+def _arguments(model: _Model) -> Iterator[tuple[FormulaOperand, str, tuple]]:
+    """Every formula with the path of its Arguments' parent (the Formula) and the subjects its Arguments name."""
+    for atom in model.atoms:
+        term = atom.term
+        if isinstance(term, Fluent):
+            continue
+        for operand, path in ((term.operand, term.operand_path or f"{term.path}/Term_01"), (getattr(term, "rate", None), f"{term.path}/Rate")):
+            if isinstance(operand, FormulaOperand):
+                yield operand, path, atom.subjects
+    for capability in model.reading.capabilities:
+        for name, operand in (("Duration", capability.duration), ("Cost", capability.cost)):
+            if isinstance(operand, FormulaOperand):
+                yield operand, f"{capability.path}/CapabilityRelations/{name}/Formula", capability.subjects
+    for goal in model.reading.goals:
+        if goal.metric is not None and isinstance(goal.metric.operand, FormulaOperand):
+            yield goal.metric.operand, f"{goal.metric.path}/Formula", goal.subjects
+
+
+def type_elements(model: _Model) -> list[Finding]:
+    """[`reference.type-element`] An Argument that reads a run-time subject's element names an element its Type AAS makes mandatory,
+    and [`reference.meaning`] carries that element's meaning (a coordinate's: a component of its absolute pose); at the Argument."""
+    found = []
+    for formula, path, subjects in _arguments(model):
+        for i, argument in enumerate(formula.arguments):
+            if not isinstance(argument, State) or argument.element is None:
+                continue
+            elements = _type_of(subjects, argument.subject)
+            if elements is None:
+                continue
+            where = f"{path}/Arguments/{i}"
+            entry = elements.get(argument.element)
+            if entry is None or not entry[0]:
+                found.append(_finding("reference.type-element", where))
+                continue
+            allowed = POSE if entry[2] else set(entry[1])
+            if argument.property not in allowed:
+                found.append(_finding("reference.meaning", where))
+    return found
+
+
+def declaration_types(model: _Model) -> list[Finding]:
+    """[`declaration.type`] A Fluent on a capability's run-time subject names a meaning its Type AAS declares as a mandatory element of
+    its Variables/Knowledge (a warning; a goal and a product type's dynamics know their product and are not checked so); at the Fluent."""
+    found = []
+    for fluent, atom, _ in model.fluents:
+        if atom.phase not in CONDITION_PHASES + EFFECT_PHASES + ("when",):
+            continue
+        elements = _type_of(atom.subjects, fluent.subject)
+        if elements is None or fluent.property is None:
+            continue
+        declared = {meaning for path, (mandatory, meanings, _) in elements.items()
+                    if mandatory and path.startswith("Variables/Knowledge/") and path.count("/") == 2 for meaning in meanings}
+        if fluent.property not in declared:
+            found.append(_finding("declaration.type", fluent.path))
     return found
