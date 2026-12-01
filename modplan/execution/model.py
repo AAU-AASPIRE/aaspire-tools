@@ -365,7 +365,7 @@ class OneOf:
         return {"oneOf": {"meaning": _compact(self.meaning), "outcomes": [o.to_canonical() for o in self.outcomes]}}
 
 
-Term = Union[Fluent, Condition, Effect, And, Or, Not, Exists, ForAll, When, OneOf]
+Term = Union[Condition, Effect, And, Or, Not, Exists, ForAll, When, OneOf]
 
 
 # ── Capabilities, goals, knowledge ───────────────────────────────────────────

@@ -62,9 +62,9 @@ def _codes_of_section_11() -> set[str]:
 def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_all_but_coverage():
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
-    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 40
+    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 39
     assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "operand.type", "structure.kind", "structure.operand"]   # d39, d45, d42, d44
-    assert len(INVALID) == 44
+    assert len(INVALID) == 43
     assert codes - {"translation.coverage"} <= set(execution.RULES)
     assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes - {"translation.coverage"}
 
@@ -192,9 +192,9 @@ def test_a_specific_bound_is_equal_or_tighter_where_it_admits_nothing_the_genera
     assert _within(_condition(*general), _condition(*specific)) is within
 
 
-def test_a_bare_fluent_is_eq_true_in_a_specialization_and_a_specific_eq_false_contradicts_it():
+def test_an_eq_true_in_a_specialization_is_met_by_eq_true_and_contradicted_by_a_specific_eq_false():
     from modreg.execution_levels import _counterpart
-    fluent = Fluent("p/Term_00", "lab:Weighed", SubjectRef(0))
+    fluent = Condition("p", Fluent("p/Term_00", "lab:Weighed", SubjectRef(0)), "eq", Literal("boolean", True))
     false = Condition("q", Fluent("q/Term_00", "lab:Weighed", SubjectRef(0)), "eq", Literal("boolean", False))
     true = Condition("q", Fluent("q/Term_00", "lab:Weighed", SubjectRef(0)), "eq", Literal("boolean", True))
     assert _counterpart(fluent, [false], {0: 0}) is false

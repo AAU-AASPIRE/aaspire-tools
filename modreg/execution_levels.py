@@ -106,7 +106,6 @@ def _conjuncts(terms) -> list:
 def _counterpart(term, offered: list, corresponding: dict[int, int]):
     """True where the specific terms ``offered`` hold an equal or tighter term for the general ``term``; the first one that
     widens or contradicts it where there is one; None where there is none to compare."""
-    term, offered = _relation(term), [_relation(other) for other in offered]
     if not isinstance(term, (Condition, Effect)):
         mine = _renumbered(term.to_canonical(), corresponding)
         return True if any(mine == other.to_canonical() for other in offered) else None
@@ -119,11 +118,6 @@ def _counterpart(term, offered: list, corresponding: dict[int, int]):
         if _comparable(term, other):
             comparable = comparable or other
     return comparable
-
-
-def _relation(term):
-    """A bare Fluent (a boolean that holds) as the relation it abbreviates, `eq` true, so that a specific `eq` false contradicts it."""
-    return Condition(term.path, term, "eq", Literal("boolean", True)) if isinstance(term, Fluent) else term
 
 
 def _same_target(general, specific, corresponding: dict[int, int]) -> bool:

@@ -249,21 +249,20 @@ def _terms_of(envs, capability: str, phase: str) -> dict:
     return next(c for c in conditions["value"] if c.get("idShort") == phase)
 
 
-def test_a_bare_fluent_is_a_boolean_that_holds_and_its_negation_a_comparison_the_domain_only_checks(filling):
+def test_a_boolean_is_an_eq_true_and_its_negation_a_comparison_the_domain_only_checks(filling):
     positioning = read(filling[0], filling[1:]).capabilities["Positioning"]
     assert [(c.var, str(c.expression)) for c in positioning.pre] == [(Var("FillingLinearAxisAAS", "Referenced"), "= true")]
     changed = copy.deepcopy(filling)
     pre = _terms_of(changed, "Positioning", "Pre")
-    (fluent,) = pre["value"]
-    assert fluent["semanticId"]["keys"][0]["value"] == EXECUTION_FLUENT
-    pre["value"] = [{"idShort": "Term_00", "modelType": "SubmodelElementCollection", "value": [{**fluent, "idShort": "Term_00"}],
+    (relation,) = pre["value"]
+    pre["value"] = [{"idShort": "Term_00", "modelType": "SubmodelElementCollection", "value": [{**relation, "idShort": "Term_00"}],
                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_NOT}]},
                      "supplementalSemanticIds": [{"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": OM_NOT}]}]}]
     negated = read(changed[0], changed[1:]).capabilities["Positioning"]
     assert [(c.var, str(c.expression)) for c in negated.pre] == [(Var("FillingLinearAxisAAS", "Referenced"), "!= true")]
 
 
-def test_the_negation_of_anything_but_a_fluent_is_refused_by_name(filling):
+def test_the_negation_of_anything_but_a_boolean_eq_is_refused_by_name(filling):
     changed = copy.deepcopy(filling)
     pre = _terms_of(changed, "Dosing", "Pre")
     relation = pre["value"][0]

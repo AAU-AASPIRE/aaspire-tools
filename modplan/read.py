@@ -214,12 +214,13 @@ class _Terms:
             cap.rates[c.var] = rate
 
     def atoms(self, terms):
-        """The atoms of a phase: a conjunction is its terms; a bare Fluent (a boolean that holds) and the negation of one are atoms too."""
+        """The atoms of a phase: a conjunction is its terms; the negation of a boolean `eq` is an atom too (not known to be that value)."""
         for term in terms:
             if isinstance(term, model.And):
                 yield from self.atoms(term.terms)
-            elif isinstance(term, (model.Condition, model.Effect, model.Fluent)) or (
-                    isinstance(term, model.Not) and isinstance(term.term, model.Fluent)):
+            elif isinstance(term, (model.Condition, model.Effect)) or (
+                    isinstance(term, model.Not) and isinstance(term.term, model.Condition) and term.term.op == "eq"
+                    and isinstance(term.term.operand, model.Literal) and term.term.operand.type == "boolean"):
                 yield term
             else:
                 raise self.refuse({model.Or: "a disjunction", model.Not: "a negation", model.Exists: "a quantifier",
@@ -278,11 +279,10 @@ class _Terms:
             return parsed.tree
         return parsed
 
-    def condition(self, term: model.Condition | model.Fluent | model.Not, kind: str) -> None:
-        if isinstance(term, (model.Fluent, model.Not)):      # a boolean that holds (known true); its negation (not known true)
-            fluent = term if isinstance(term, model.Fluent) else term.term
-            self.add(kind, self.var(fluent.subject, fluent.property, fluent.path),
-                     Expression("=" if isinstance(term, model.Fluent) else "!=", True))
+    def condition(self, term: model.Condition | model.Not, kind: str) -> None:
+        if isinstance(term, model.Not):                      # Not(Equals(Fluent, v)): not known to be v (5.6)
+            inner = term.term
+            self.add(kind, self.var(inner.subject, inner.property, inner.path), Expression("!=", inner.operand.value))
             return
         var = self.var(term.subject, term.property, term.path)
         if term.op == "unchanged":
@@ -293,18 +293,13 @@ class _Terms:
             raise self.refuse(f"the operator {term.op}", term.path)
         self.add(kind, var, e)
 
-    def post_condition(self, term: model.Condition | model.Fluent | model.Not) -> None:
+    def post_condition(self, term: model.Condition | model.Not) -> None:
         """A Post condition (checked, not caused: spec 5.6). A Post was once both what a capability does and what it has to
         reach, and the planner's goals are its ``=`` Posts (``plan.goals``): a Post condition ``= v`` is read as such a goal, planned
         for and not checked afterwards; one that an End effect of the capability already establishes (the same state, the same
         value) is that effect's check and adds nothing. Another operator has no goal in modplan: refused."""
         if isinstance(term, model.Not):
             raise self.refuse("the Post condition not (a Post is a goal, an equality)", term.path)
-        if isinstance(term, model.Fluent):
-            var = self.var(term.subject, term.property, term.path)
-            if not any(c.var == var and c.expression == Expression("=", True) for c in self.cap.post):
-                self.add("Post", var, Expression("=", True))
-            return
         if term.op != "eq":
             raise self.refuse(f"the Post condition {term.op} (a Post is a goal, an equality)", term.path)
         var = self.var(term.subject, term.property, term.path)

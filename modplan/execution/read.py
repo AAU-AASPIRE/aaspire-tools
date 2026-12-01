@@ -582,8 +582,9 @@ class _Reader:
             self.report("structure.placement", path)
         elif kind == "oneof" and (phase != "end" or nested):
             self.report("structure.placement", path)
-        if kind == "fluent":
-            return self._fluent(element, path, context)
+        if kind == "fluent":                          # draft 8: a Fluent is the child of a relation or an effect only
+            self.report("structure.placement", path)
+            return None
         if kind in ("condition", "effect"):
             return self._atom(element, path, context, kind, phase)
         if kind in ("and", "or"):
@@ -851,9 +852,7 @@ def _operand_features(found: set, value) -> None:
 def _collect(found: set, terms, mode: str) -> None:
     """The features of terms (`condition` or `effect` mode)."""
     def walk(term, mode: str) -> None:
-        if isinstance(term, Fluent):
-            pass
-        elif isinstance(term, (Condition, Effect)):
+        if isinstance(term, (Condition, Effect)):
             if term.op in NUMERIC_OPERATORS:
                 found.add("numeric")
             if term.op in SET_OPERATORS:

@@ -23,7 +23,7 @@ from .environment import Environment, children, semantic_id
 from .ontology import Finding as Line
 
 SEVERITIES = {
-    "fluent.not-boolean": "error", "operand.type": "error", "operator.cardinality": "error", "operator.unchanged": "error", "operator.during": "error",
+    "operand.type": "error", "operator.cardinality": "error", "operator.unchanged": "error", "operator.during": "error",
     "operator.equal-measured": "warning", "formula.linear": "error", "effect.conflict": "error", "effect.target": "error",
     "declaration.vocabulary": "error", "declaration.kind": "error", "declaration.missing": "error",
     "constraint.state": "error", "translation.realized-by": "error",
@@ -36,7 +36,6 @@ RULES = {
     "structure.kind": "a term's semanticId is a known kind and its children are the kind's",
     "structure.meaning": "a Fluent has exactly one supplemental semanticId, a vocabulary property",
     "structure.operand": "a relation or effect has its Fluent and exactly one operand, or none for measured, unchanged, clear and a Process's effect",
-    "fluent.not-boolean": "a bare Fluent, a condition on its own, is on a property that is not boolean",
     "structure.rate": "a Rate only on an End effect or a Process's effect",
     "structure.not-arity": "Not has exactly one term",
     "structure.placement": "condition kinds in conditions, effect kinds in effects, OneOf at End and not nested",
@@ -96,7 +95,7 @@ def validate(environment: dict, vocabulary: Optional[Vocabulary] = None) -> list
     reading = read(environment, vocabulary)
     model = _Model(Environment(environment), reading, vocabulary)
     found = [*reading.findings]
-    for rule in (bare_fluents, operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
+    for rule in (operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
                  declaration_vocabulary, declaration_kinds, constraints_on_state, translations, specialization,
                  dynamics, derivations, goals):
         found += rule(model)
@@ -115,9 +114,9 @@ def check(environment: dict, vocabulary: Optional[Vocabulary] = None, partial: b
 
 @dataclass(frozen=True)
 class Atom:
-    """A relation, an effect or a bare Fluent, the phase it is in (``when`` for the condition of a When, ``goal`` in a Goal) and the
+    """A relation or an effect, the phase it is in (``when`` for the condition of a When, ``goal`` in a Goal) and the
     subjects of the capability or goal it belongs to."""
-    term: Condition | Effect | Fluent
+    term: Condition | Effect
     phase: str
     subjects: tuple
 
@@ -155,14 +154,11 @@ class _Model:
 
     @cached_property
     def fluents(self) -> list[tuple[Fluent, Atom, str]]:
-        """Every Fluent of an atom with its atom and its role: ``bare`` (a term of its own), ``target`` (the first child of an effect),
+        """Every Fluent of an atom with its atom and its role: ``target`` (the first child of an effect),
         ``read`` (the first child of a relation) or ``operand`` (the second child of either)."""
         found = []
         for atom in self.atoms:
             term = atom.term
-            if isinstance(term, Fluent):
-                found.append((term, atom, "bare"))
-                continue
             if term.fluent is not None:
                 found.append((term.fluent, atom, "target" if isinstance(term, Effect) else "read"))
             if isinstance(term.operand, Fluent):
@@ -210,7 +206,7 @@ class _Model:
 
 def _atoms(terms, phase: str, subjects: tuple) -> Iterator[Atom]:
     for term in terms:
-        if isinstance(term, (Condition, Effect, Fluent)):
+        if isinstance(term, (Condition, Effect)):
             yield Atom(term, phase, subjects)
         elif isinstance(term, (And, Or)):
             yield from _atoms(term.terms, phase, subjects)
@@ -253,13 +249,6 @@ def operand_types(model: _Model) -> list[Finding]:
             if other is not None and other.value_type and (other.value_type != known.value_type or other.cardinality == "set"):
                 found.append(_finding("operand.type", path))
     return found
-
-
-def bare_fluents(model: _Model) -> list[Finding]:
-    """[`fluent.not-boolean`] A bare Fluent (a condition that holds where its value is known true) is on a boolean property."""
-    return [_finding("fluent.not-boolean", fluent.path) for fluent, _, role in model.fluents if role == "bare"
-            and (known := model.vocabulary.properties.get(fluent.property)) is not None and known.value_type
-            and known.value_type != "boolean"]
 
 
 def operators(model: _Model) -> list[Finding]:

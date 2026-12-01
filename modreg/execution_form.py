@@ -7,8 +7,8 @@ being a property too (the form of the BasicConstraint of IDTA 02020, which was t
 in the capability's CapabilityRelations:
 
 - a Pre or an Invariant comparison: a Relation of ConditionSet/Pre or /Invariant with the same operator (its symbol the node's
-  supplemental semanticId) on the Fluent of the state; an `= true` is the bare Fluent (draft 6: there is no `= true`), an `= false`
-  stays a Relation `eq`; an Invariant `unchanged`: a Relation `unchanged`;
+  supplemental semanticId) on the Fluent of the state; a boolean is a Relation `eq` of the Fluent and a True or False literal (draft 8:
+  there is no bare Fluent); an Invariant `unchanged`: a Relation `unchanged`;
 - a Post `= v`: an Effect `assign` in EffectSet/End; `+= x`: `increase`; `measured`: `measured`; `given`: `assign` of the value of
   the realizing Operation's parameter;
 - an Invariant `= formula` that no Post sets (a defined quantity: OutletImmersion): an Effect `assign` with the Formula in
@@ -247,8 +247,6 @@ class Form:
             self.invariant.append(condition(iri, ref, "unchanged"))
         elif kind == "Invariant" and e.op == "=" and isinstance(e.operand, Formula) and meant not in self.execution.changed:
             self.during.append(effect(iri, ref, "assign", self.operand(e)))
-        elif e.op == "=" and e.operand is True:               # a boolean that holds is the bare Fluent (draft 6)
-            (self.pre if kind == "Pre" else self.invariant).append(fluent(iri, ref))
         else:
             (self.pre if kind == "Pre" else self.invariant).append(condition(iri, ref, CONDITIONS[e.op], self.operand(e)))
 
