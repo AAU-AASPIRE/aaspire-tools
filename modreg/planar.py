@@ -137,7 +137,7 @@ class PlanarDescriber(Describer):
 
     def skill(self, name: str) -> model.ModuleSkill:
         made = super().skill(name)
-        made.Conditions = made.Completion = None          # the controller decides when a move has ended
+        made.Conditions = made.Duration = made.Timeout = None   # the controller decides when a move has ended
         # An Operation's variables need names of their own (AASd-022): the results, where the move
         # ended, are Reached<X>; they show the controller's Results/<X> all the same (their meaning).
         for operation in made.Start.SkillOperation.values():

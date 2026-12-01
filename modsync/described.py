@@ -20,6 +20,13 @@ class NotDescribed(ValueError):
     """The AAS does not describe a module in the way the module rules need."""
 
 
+
+def timeout(element) -> str | None:
+    """A primitive's Timeout (ARSO 0.15: a Value in seconds) as the spec writes a duration (``<n>ms``); None where it has none or a
+    Formula (a timeout over the skill's parameters the spec cannot state)."""
+    value = (at(element, "Value") or {}).get("value") if element else None
+    return f"{round(float(value) * 1000)}ms" if value is not None else None
+
 def value_of(text, typ: str):
     """A value as the AAS writes it, as a Python value of the IEC type ``typ``."""
     if text is None:
@@ -76,13 +83,14 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
             results = {v["idShort"]: v for v in variables(start, "outputVariables")}
             equipment[item].inputs.update({r: Input.model_construct(type=IEC[v["valueType"]], unit=qualifier(v, "Unit"))
                                            for r, v in results.items()})
-            # What ends a primitive: its Conditions and Completion (ARSO 0.11), in an older AAS its Contract.
+            # What ends a primitive: its Conditions and its Timeout (ARSO 0.15: a Value in seconds; before, Completion's string, in
+            # an older AAS still its Contract).
             term = lambda *path: (at(skill, *path) or {}).get("value")  # noqa: E731
             skills[skill["idShort"]] = Skill.model_construct(
                 equipment=item, parameters={v["idShort"]: parameter(v) for v in variables(start, "inputVariables")},
                 results={r: r for r in results}, offered=at(skill, "Start", "InterfaceReference") is not None,
                 postcondition=term("Conditions", "Postcondition") or term("Contract", "Ensures"),
-                timeout=term("Completion", "Timeout") or term("Contract", "Timeout") or "10s")
+                timeout=timeout(at(skill, "Timeout")) or term("Completion", "Timeout") or term("Contract", "Timeout") or "10s")
 
     def condition(element: dict, where: str):
         """A decision's condition: a comparison of a parameter of the skill (OperandType parameter:

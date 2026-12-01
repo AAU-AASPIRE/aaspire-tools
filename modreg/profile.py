@@ -34,6 +34,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import re
 
 from aas_model.constants import AID_WOT_NAME, BASE_URL
 from aas_model.json_schema_aid import datapoint_from_schema
@@ -52,7 +53,7 @@ from aas_pydantic.submodel_templates.nameplate import ManufacturerProductDesigna
 from modgen.library import q
 from modgen.module import parameter_port
 from modgen.spec import (AllOf, AnyOf, Capability as CapabilitySpec, CapabilityProperty, Decision, ModuleSpec, Parallel,
-                         Parameter, Step, walk)
+                         Parameter, Step, ms, walk)
 from modsync.compare import Drift, expected, expected_values
 from modsync.device import Snapshot, literal
 
@@ -272,12 +273,33 @@ def conditions(decl) -> arso.Conditions_2 | None:
     return arso.Conditions_2(**terms) if terms else None
 
 
-def completion(decl) -> arso.Completion | None:
-    """How a primitive ends when no Postcondition ends it, and the longest it may run."""
-    # A time ends it by itself: the longest it may run is said only where a sensor ends it.
-    terms = stated({"After": decl.after if decl.postcondition is None else None,
-                    "Timeout": decl.timeout if decl.postcondition is not None else None})
-    return arso.Completion(**terms) if terms else None
+FORMULA_NAME = re.compile(r"(?<![0-9A-Za-z_.$])[A-Za-z_][A-Za-z0-9_]*")
+
+
+def ending(name: str, decl) -> dict:
+    """How a primitive ends (ARSO 0.15): the ``Duration`` it runs where a time ends it (the spec's ``after``: a number of seconds,
+    or a formula over its parameters, whose Arguments are the inputs of its Start Operation), else the ``Timeout`` its Postcondition
+    has (the spec's ``timeout``, in seconds). Both in the execution model's form of a Duration."""
+    from aas_model.submodel_templates.execution import ExecutionDuration, FormulaOperand, TermValue, formula_fields
+    from aas_model.submodel_templates.skills import SkillTimeout
+
+    def seconds(value: float) -> TermValue:
+        return TermValue(value=repr(float(value)), value_type="xs:double")
+
+    if decl.postcondition is None and decl.after is not None:
+        after = decl.after
+        try:
+            return {"Duration": ExecutionDuration(Value=seconds(float(after)))}
+        except (TypeError, ValueError):
+            pass
+        names = dict.fromkeys(n for n in FORMULA_NAME.findall(str(after)) if n not in ("pi", "min", "max"))
+        start = (Key(type_="Submodel", value=SKILLS), Key(type_=SMC, value=name), Key(type_=SMC, value="Start"),
+                 Key(type_="Operation", value="Start"))
+        return {"Duration": ExecutionDuration(**formula_fields(FormulaOperand.of(str(after), **{
+            n: ModelReference(key=(*start, Key(type_="Property", value=n))) for n in names}).typed(unit="s")))}
+    if decl.postcondition is not None and decl.timeout:
+        return {"Timeout": SkillTimeout(Value=seconds(ms(decl.timeout) / 1000))}
+    return {}
 
 
 MODULE_METHODS = ["Reset", "Start", "Stop", "Abort", "Clear"]
@@ -675,7 +697,9 @@ class Describer:
             # A module level skill has no type of its own: it is its Control block, a SKILL_Core.
             self.instances[f"{name}.Control"] = (CONTROL_TYPE, path(where, *here))
         else:
-            skill.Conditions, skill.Completion = conditions(decl), completion(decl)
+            skill.Conditions = conditions(decl)
+            for field_name, value in ending(name, decl).items():
+                setattr(skill, field_name, value)
             if offered:
                 self.instances[name] = (block_type(spec, name), path(where, *here))
         if offered or (composite and decl.stop):
