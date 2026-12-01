@@ -148,6 +148,12 @@ def slim(node, dumped, known, declared=None, name=None):
                                                      item_type(type(node), f) if isinstance(node, ELEMENT) else None, f)
             if part is not SAME and not (f == "id_short" and part == name):
                 out[f] = part
+        alike = [c for c in typing.get_args(declared) if isinstance(c, type) and c is not type(node)
+                 and issubclass(c, BaseModel) and set(c.model_fields) == set(type(node).model_fields)]
+        if alike and isinstance(dumped, dict) and "modelType" in dumped:
+            # Its class, where another of the choice has the same fields (the connectives And, Or and Not differ only in what
+            # they mean): the reader cannot tell it from what it states.
+            out["modelType"] = dumped["modelType"]
         return out
     if isinstance(node, BaseModel):
         new = not isinstance(known, dict)
