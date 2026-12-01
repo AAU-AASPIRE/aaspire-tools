@@ -87,6 +87,7 @@ class Input(Model):
     sim: float | bool = 0                                             # value when simulated (backend sim)
     unit: str | None = None
     computed: bool = False            # worked out by the equipment itself (its position): no IO point
+    meaning: str | None = None        # what the signal means: a lab term's local name or an IRI (a primitive's Conditions read it)
 
     short_gpio = field_validator("gpio", mode="before")(line_only)
 

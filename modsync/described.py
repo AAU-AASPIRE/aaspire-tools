@@ -5,6 +5,8 @@ procedures. What the module could not carry out is refused while reading (``NotD
 rules a module spec is checked by."""
 from __future__ import annotations
 
+import re
+
 from modgen.spec import (AllOf, AnyOf, Comparison, Composite, Decision, Equipment, Input, ModuleSpec, Parallel, Parameter,
                          Skill, Step)
 
@@ -19,6 +21,47 @@ IEC = {"xs:double": "LREAL", "xs:boolean": "BOOL", "xs:short": "INT", "xs:int": 
 class NotDescribed(ValueError):
     """The AAS does not describe a module in the way the module rules need."""
 
+
+
+# The ST of a relation's or connective's symbol (its supplemental semantic id, by its name in its content dictionary).
+ST = {"eq": "=", "neq": "<>", "lt": "<", "leq": "<=", "gt": ">", "geq": ">="}
+
+
+def connective(term: dict) -> str:
+    """The name of a term's symbol (``and``, ``eq``, ...)."""
+    return next((s["keys"][0]["value"].rsplit("#", 1)[-1] for s in term.get("supplementalSemanticIds") or []), "")
+
+
+def st(term: dict) -> str:
+    """A term of a primitive's Conditions (ARSO 0.16) as the ST its program checks: a relation of a Fluent (named after what
+    it means) and its operand (a Value, an input of the Start Operation, a Formula over them), And, Or, Not."""
+    symbol = connective(term)
+    parts = [c for c in children(term) if c["idShort"].startswith("Term_")]
+    if symbol in ("and", "or"):
+        return f" {symbol.upper()} ".join(f"({st(p)})" if connective(p) in ("and", "or") else st(p) for p in parts)
+    if symbol == "not":
+        return f"NOT ({st(parts[0])})"
+    fluent = (at(term, "Term_00").get("supplementalSemanticIds") or [{"keys": [{"value": "?"}]}])[0]["keys"][0]["value"]
+    name = fluent.rstrip("/").rsplit("/", 1)[-1]
+    operand = at(term, "Term_01") if any(c["idShort"] == "Term_01" for c in children(term)) else None
+    if operand is None:
+        return name
+    if operand["modelType"] == "Property":
+        value = operand.get("value")
+        value = value.upper() if value in ("true", "false") else value
+    elif operand["modelType"] == "ReferenceElement":
+        value = operand["value"]["keys"][-1]["value"]
+    else:                                   # a Formula: its Text with each $i the name of what its argument reads
+        names = [a["second"]["keys"][-1]["value"] for a in children(at(operand, "Arguments"))]
+        value = re.sub(r"\$(\d+)", lambda m: names[int(m.group(1))], at(operand, "Text")["value"])
+    return f"{name} {ST.get(symbol, symbol)} {value}"
+
+
+def condition_text(skill: dict, section: str) -> str | None:
+    """A section (Pre, Invariant, Post) of a primitive's Conditions as one ST expression; None where it has none."""
+    found = at(skill, "Conditions", section)
+    terms = children(found) if found else []
+    return " AND ".join(st(t) for t in terms) or None
 
 
 def timeout(element) -> str | None:
@@ -89,7 +132,7 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
             skills[skill["idShort"]] = Skill.model_construct(
                 equipment=item, parameters={v["idShort"]: parameter(v) for v in variables(start, "inputVariables")},
                 results={r: r for r in results}, offered=at(skill, "Start", "InterfaceReference") is not None,
-                postcondition=term("Conditions", "Postcondition") or term("Contract", "Ensures"),
+                postcondition=condition_text(skill, "Post") or term("Conditions", "Postcondition") or term("Contract", "Ensures"),
                 timeout=timeout(at(skill, "Timeout")) or term("Completion", "Timeout") or term("Contract", "Timeout") or "10s")
 
     def condition(element: dict, where: str):

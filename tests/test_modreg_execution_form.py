@@ -79,7 +79,8 @@ def test_every_state_a_term_reads_or_changes_is_declared_in_the_aas_of_its_subje
     declared = {env["assetAdministrationShells"][0]["idShort"]: [e["idShort"] for s in env["submodels"] if s["idShort"] == "Variables"
                                                                  for k in s["submodelElements"] if k["idShort"] == "Knowledge"
                                                                  for e in k["value"] if e["idShort"] != "Target"] for env in new}
-    assert declared[next(a for a in declared if a.endswith("LinearAxisAAS"))] == ["Position", "Referenced"]
+    # Its capabilities' states, then what its skills' Conditions read besides (ARSO 0.16): the home switch, whether it moves.
+    assert declared[next(a for a in declared if a.endswith("LinearAxisAAS"))] == ["Position", "Referenced", "AtHome", "Moving"]
     assert not declared[next(a for a in declared if a.endswith("ModuleAAS"))]
 
 
@@ -181,9 +182,10 @@ def test_the_mapping_that_reads_the_data_point_sinks_into_the_variable_returning
     spec, new = built(name)
     found = sinks_of(new)
     axis = next(a for a in found if a.endswith("LinearAxisAAS"))
-    assert set(found[axis]) == {"Position", "Referenced"}
+    assert set(found[axis]) == {"Position", "Referenced", "AtHome", "Moving"}
     assert "Position = sources.LinearAxis_ActualPosition" in found[axis]["Position"]
     assert "Referenced = sources.LinearAxis_Homed" in found[axis]["Referenced"]
+    assert "AtHome = sources.LinearAxis_AtHome" in found[axis]["AtHome"] and "Moving = sources.LinearAxis_Moving" in found[axis]["Moving"]
     for aas, variables in found.items():                                  # each AAS's own variables, nothing else
         declared = {e["idShort"] for env in new if env["assetAdministrationShells"][0]["idShort"] == aas for s in env["submodels"]
                     if s["idShort"] == "Variables" for k in s["submodelElements"] if k["idShort"] == "Knowledge" for e in k["value"]}

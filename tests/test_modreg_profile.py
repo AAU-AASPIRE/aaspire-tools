@@ -256,9 +256,24 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     assert ids(position)[:1] == ids(data["MoveAxis_Parameter_Position"])[1:] == [f"{BASE}/skills/MoveAxis/Parameters/Position"]
     assert ids(position)[1:] == [f"{BASE}/semantics/Position"]              # what it means, as the spec says
     # What starts, ends and bounds it: its conditions, and how it completes.
-    assert at(move, "Conditions", "Precondition")["value"] == "Homed"      # an axis that knows where it is
-    assert at(move, "Conditions", "Postcondition")["value"] == decl.postcondition
-    assert "Invariant" not in names(at(move, "Conditions"))
+    # ARSO 0.16: the execution model's terms over the axis's own Knowledge (its signals, observed) and the Start's inputs.
+    conditions = at(move, "Conditions")
+    assert names(conditions) == ["Subjects", "Pre", "Post"]                     # no Invariant
+    assert children(at(conditions, "Subjects"))[0]["value"]["keys"][0]["value"] == shell["id"]          # the axis itself
+    meant = lambda e: e["supplementalSemanticIds"][0]["keys"][0]["value"].rsplit("/", 1)[-1]  # noqa: E731
+    pre, post = children(at(conditions, "Pre")), children(at(conditions, "Post"))
+    assert [(meant(at(t, "Term_00")), meant(t)) for t in pre] == [("Referenced", "relation1#eq")]   # an axis that knows where it is
+    # NOT Moving AND ABS(ActualPosition - Position) < 0.001: stopped, within the tolerance of the target on either side.
+    assert [(meant(at(t, "Term_00")), meant(t)) for t in post] == [
+        ("Moving", "relation1#eq"), ("Position", "relation1#gt"), ("Position", "relation1#lt")]
+    assert at(post[0], "Term_01")["value"] == "false"
+    assert [at(t, "Term_01", "Text")["value"] for t in post[1:]] == ["$0 - 0.001", "$0 + 0.001"]
+    argument = children(at(post[1], "Term_01", "Arguments"))[0]
+    assert [k["value"] for k in argument["second"]["keys"]][-2:] == ["Start", "Position"]       # MoveAxis's input
+    # Each state the terms read is declared in the axis's Knowledge and observed from the signal's data point.
+    assert {"Referenced", "Moving", "Position"} <= set(names(at(submodel(axis, "Variables"), "Knowledge")))
+    observed = at(submodel(axis, "AssetInterfacesMappingConfiguration"), "MappingConfigurations")
+    assert "LinearAxis_Homed" in json.dumps(observed) and "LinearAxis_Moving" in json.dumps(observed)
     # ARSO 0.15: a Timeout where its Postcondition ends it, a Duration where a time does, each a Value in seconds (or a Formula).
     assert at(move, "Timeout", "Value")["value"] == "8.0" and "Duration" not in names(move)
     press = at(submodel(stoppering_all["StopperingPistonAAS"], "Skills"), "PressStopper")

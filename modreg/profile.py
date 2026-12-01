@@ -36,7 +36,7 @@ import hashlib
 import json
 import re
 
-from aas_model.constants import AID_WOT_NAME, BASE_URL
+from aas_model.constants import AID_WOT_NAME, BASE_URL, LAB
 from aas_model.json_schema_aid import datapoint_from_schema
 from aas_model.resource_template.references import series_segment_ref
 from aas_model.submodel_templates import (
@@ -58,6 +58,7 @@ from modsync.compare import Drift, expected, expected_values
 from modsync.device import Snapshot, literal
 
 from . import model
+from .conditions import skill_conditions
 from .authoring import (
     delegated, mapping_configuration, operation_log, put, record_field, response_sink, response_source, sink, source,
     time_series,
@@ -84,6 +85,8 @@ CAPABILITY = "https://admin-shell.io/idta/CapabilityDescription/Capability/1/0"
 OFFERED = "https://admin-shell.io/idta/CapabilityDescription/CapabilityRoleQualifier/Offered/1/0"
 OFFERED_SET = "OfferedCapabilities"
 SMC = "SubmodelElementCollection"
+# The value type of a state variable of a signal's IEC type (a signal the vocabulary does not type).
+VALUE_TYPES = {"BOOL": "boolean", "LREAL": "number"}
 XSD = {"BOOL": "xs:boolean", "LREAL": "xs:double", "INT": "xs:short", "DINT": "xs:int", "UINT": "xs:unsignedShort",
        "UDINT": "xs:unsignedInt", "USINT": "xs:unsignedByte", "WSTRING": "xs:string"}
 JSON = {"BOOL": "boolean", "LREAL": "number", "WSTRING": "string"}       # everything else is an integer
@@ -261,16 +264,9 @@ def declared_parameter(name: str, pr: Parameter, value) -> Property:
         qualifiers=[Qualifier(type_=k, value=text(v), kind="ConceptQualifier") for k, v in declared if v is not None])
 
 
-def stated(terms: dict) -> dict:
-    """The terms as properties, without those not given or plainly true."""
-    return {k: prop(v) for k, v in terms.items() if v is not None and v != "TRUE"}
-
-
-def conditions(decl) -> arso.Conditions_2 | None:
-    """What has to hold when a primitive starts, when it has succeeded and while it runs, as the
-    module spec states it (``Conditions_2``: a decision's group of conditions is ``Conditions``)."""
-    terms = stated({"Precondition": decl.precondition, "Postcondition": decl.postcondition, "Invariant": decl.invariant})
-    return arso.Conditions_2(**terms) if terms else None
+def signal_concept(item: str | None, signal: str) -> str:
+    """What the data point of an item's signal is (its concept): what a signal no vocabulary term means is meant by."""
+    return f"{BASE_URL}/variables/{item}/{signal}"
 
 
 FORMULA_NAME = re.compile(r"(?<![0-9A-Za-z_.$])[A-Za-z_][A-Za-z0-9_]*")
@@ -367,6 +363,7 @@ class Describer:
         # What a capability needs and changes is written in the execution model (``execution_form``); ``written`` holds the
         # declarations its terms make (the Knowledge of the AASs), once the capabilities are described.
         self.written = None
+        self.signal_states = {}                                 # (item, variable) -> a signal a primitive's Conditions read
         self.opcua = opcua or f"opc.tcp://{spec.targets[target].host}:4840"
         self.namespace = 1                                      # of the module's nodes on its OPC UA server
         self.actions: dict[str, OpcuaAction] = {}
@@ -697,7 +694,12 @@ class Describer:
             # A module level skill has no type of its own: it is its Control block, a SKILL_Core.
             self.instances[f"{name}.Control"] = (CONTROL_TYPE, path(where, *here))
         else:
-            skill.Conditions = conditions(decl)
+            # What has to hold when it starts, while it runs and when it has succeeded (ARSO 0.16): the spec's ST as terms over
+            # the signals of its equipment, each a variable of the Knowledge of the AAS whose skill it is, observed from its point.
+            aas = component_identity(spec, item)[1] if item else self.module_id
+            skill.Conditions, signals = skill_conditions(spec, name, decl, aas, LAB, signal_concept)
+            for signal in signals.values():
+                self.signal_states[(item, signal.variable)] = signal
             for field_name, value in ending(name, decl).items():
                 setattr(skill, field_name, value)
             if offered:
@@ -999,6 +1001,14 @@ class Describer:
         asset.capability_description, described = self.capabilities()
         for item, part in parts.items():
             part.capability_description = described.get(item)
+        if self.signal_states and self.written is None:
+            from .execution_form import Execution
+            self.written = Execution(module=self.module_id)
+        for (item, variable), signal in self.signal_states.items():
+            self.written.declared.add(item, variable)
+            self.written.declared.points.setdefault((item, variable), signal.point)
+            if signal.meaning != meaning(variable):
+                self.written.declared.given[(item, variable)] = (signal.meaning, VALUE_TYPES.get(signal.type))
         if self.written is not None:                  # the states the terms are about, declared in the AAS of their subject
             for item, part in parts.items():
                 if (knowledge := self.written.declared.knowledge(item)) is not None:

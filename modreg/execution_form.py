@@ -91,6 +91,8 @@ class Declarations:
     the module's): the meanings (local names) in the order the terms found them."""
     found: dict[str | None, dict[str, None]] = field(default_factory=dict)
     points: dict[tuple[str | None, str], str] = field(default_factory=dict)      # (item, meaning) -> the data point that is its value
+    # (item, variable) -> its meaning and value type where the variable is no lab term of that name (a signal a skill's Conditions read)
+    given: dict[tuple[str | None, str], tuple[str, str | None]] = field(default_factory=dict)
 
     def add(self, item: str | None, prop: str) -> None:
         self.found.setdefault(item, {})[prop] = None
@@ -107,10 +109,14 @@ class Declarations:
         vocabulary = StateVocabulary.default().properties
         variables = {}
         for prop in self.found[item]:
-            known = vocabulary.get(meaning(prop))
-            variable = StateVariable.own(meaning(prop))
+            iri, value_type = self.given.get((item, prop), (meaning(prop), None))
+            known = vocabulary.get(iri)
+            variable = StateVariable.own(iri)
             if known is not None and known.value_type and variable.ValueType is None:
                 variable.ValueType = StateVariableValueType(value=known.value_type)
+            elif known is None and value_type is not None:
+                variable.ValueType = StateVariableValueType(value=value_type)
+                variable.Cardinality = StateVariableCardinality(value="single")
             if known is not None and known.cardinality and variable.Cardinality is None:
                 variable.Cardinality = StateVariableCardinality(value=known.cardinality)
             variables[prop] = variable
