@@ -731,8 +731,9 @@ class Describer:
 
     def coordinates(self) -> Coordinates:
         """Where the module and its points are: its base, not placed until it is put on a line; for an
-        item with a location, its mount, and for an axis also its end effector, which moves along the
-        mount's Z axis as the axis' actual position (a record field); its points of interest."""
+        axis, its origin (where it is fixed, at its zero) and its end effector, which moves along the
+        origin's Z axis as the axis' actual position (a record field); for other equipment with a
+        location, where it is; its points of interest."""
         spec, base = self.spec, coordinate_ref("ModuleBase")
         found = {"ModuleBase": coordinate("ModuleBase", "ModuleBase", description=f"The base of the {spec.module} module")}
         for item, eq in spec.equipment.items():
@@ -740,10 +741,10 @@ class Describer:
                 continue
             actual = f"{item}_ActualPosition"
             if eq.position is not None and actual in self.datapoints:
-                found[f"{item}Mount"] = coordinate(f"{item}Mount", "Mount", eq.location, base,
-                                                   description=f"Where {item} is mounted, at its zero; Z along its travel")
-                found[item] = coordinate(item, "EndEffector", None, coordinate_ref(f"{item}Mount"), {"Z": field_ref(spec, actual)},
-                                         description=f"The tool point of {item}, its actual position along the mount's Z")
+                found[f"{item}Origin"] = coordinate(f"{item}Origin", "AxisOrigin", eq.location, base,
+                                                    description=f"Where {item} is fixed, at its zero; Z along its travel")
+                found[item] = coordinate(item, "EndEffector", None, coordinate_ref(f"{item}Origin"), {"Z": field_ref(spec, actual)},
+                                         description=f"The tool point of {item}, its actual position along the origin's Z")
             else:
                 found[item] = coordinate(item, None, eq.location, base, description=eq.description or f"Equipment {item}")
         for name, point in spec.points.items():

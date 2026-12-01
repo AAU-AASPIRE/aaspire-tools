@@ -1,4 +1,4 @@
-"""Where things are: a module's base, mounts, end effectors and points as coordinates in
+"""Where things are: a module's base, axis origins, end effectors and points as coordinates in
 its Variables, each relative to another by reference, composed up to the planar table's base."""
 import math
 from pathlib import Path
@@ -38,22 +38,24 @@ def test_poses_compose_and_invert():
 def test_a_modules_coordinates_are_where_its_spec_says():
     envs = [model.build(p) for p in profiles.describe_all(load(SPECS / "filling.yaml"), "pi")]
     found = coordinates(envs[0])
-    assert list(found) == ["ModuleBase", "LinearAxisMount", "LinearAxis", "Transfer", "Fill"]
+    assert list(found) == ["ModuleBase", "LinearAxisOrigin", "LinearAxis", "Transfer", "Fill"]
     transfer = found["Transfer"]
     assert transfer["semanticId"]["keys"][0]["value"] == f"{BASE}/variables/Coordinate/1/0"
     assert transfer["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/TransferPoint"
     assert at(transfer, "X")["semanticId"]["keys"][0]["value"] == "https://admin-shell.io/idta/cds/xframe/1"
     assert {q["type"]: q["value"] for q in at(transfer, "Yaw")["qualifiers"]} == {"Unit": "deg"}
+    origin = found["LinearAxisOrigin"]
+    assert origin["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/AxisOrigin"
     spec = load(SPECS / "filling.yaml")
     point = spec.points["Transfer"].location
     assert close(where(envs, "FillingModuleAAS", "Transfer").position, (point.x, point.y, point.z))
     # Not placed yet: the module's base is the root of its own tree.
     assert chain(envs, "FillingModuleAAS", "Transfer")[-1] == ("FillingModuleAAS", "ModuleBase")
-    # The needle: its mount is fixed (Z down the stroke), the end effector follows the axis' position.
+    # The needle: its origin is fixed (Z down the stroke), the end effector follows the axis' position.
     needle = found["LinearAxis"]
     assert at(needle, "ZSource")["value"]["keys"][-1]["value"] == "LinearAxis_ActualPosition"
-    mount = where(envs, "FillingModuleAAS", "LinearAxisMount")
-    at_fill = mount @ Pose.of(z=40.0)                                    # the axis 40 mm down: in the vial
+    origin = where(envs, "FillingModuleAAS", "LinearAxisOrigin")
+    at_fill = origin @ Pose.of(z=40.0)                                    # the axis 40 mm down: in the vial
     assert close(at_fill.position, where(envs, "FillingModuleAAS", "Fill").position)
     # No point is a part: the bill of material has the components only.
     nodes = children(at(submodel(envs[0], "HierarchicalStructures"), "EntryNode"))
