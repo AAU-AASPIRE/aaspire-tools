@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 
 from .fbxml import (STD, Basic, Composite, Project, Simple, SubNet, Wiring, arrange, connections, elem, fb,
                     hide_connections, publish, save, server, subapp, subscribe, wstr)
+from . import binding
 from .library import cat, lit, q, ua
 from .layout import Sizer, networks, place_new, relayout
 from .explain import comment_application
@@ -719,6 +720,35 @@ def result_type(spec: ModuleSpec, steps: list[Step], source: str) -> str:
 # Application and system
 # --------------------------------------------------------------------------------------------
 
+def result_pin(source: str) -> str:
+    """The output of a step's block that holds its result ``<step>.<result>``."""
+    step, _, result = source.partition(".")
+    return f"{step}.R_{result}"
+
+
+def formula_type(owner: str, flow_name: str, step: str, param: str) -> str:
+    """The block type that computes what a step of a module level skill's flow is handed by a formula."""
+    return f"BF_{owner}_{flow_name}_{step}_{param}"
+
+
+def make_formulas(p: Project, spec: ModuleSpec):
+    """BF_<skill>_<flow>_<step>_<input>: for each input of a step a formula is bound to (modgen.binding), a block that
+    computes it at REQ from its pins (the parameters and results it names) and gives it at CNF (OUT); the flow starts the
+    step on CNF."""
+    for owner, comp in spec.composites.items():
+        for flow_name, nodes in (("Execute", comp.execute), ("Stop", comp.stop)):
+            for step in walk(nodes):
+                for param, value in step.bind.items():
+                    if binding.kind(value, comp.parameters) != "formula":
+                        continue
+                    formula = binding.parse(value)
+                    pins = [binding.pin(n) for n in formula.names]
+                    Simple(p, spec.package, formula_type(owner, flow_name, step.name, param),
+                           f"{owner}: what {step.name}.{param} is handed, {value}",
+                           {"REQ": pins}, {"CNF": ["OUT"]}, {pin_: "LREAL" for pin_ in pins}, {"OUT": "LREAL"},
+                           {"REQ": (f"OUT := {binding.st(formula)};", "CNF")}, folder="Skills/Bindings").write()
+
+
 def skill_instance(net, spec: ModuleSpec, step: Step, x, y, ua_path: str, token: str, top: bool, methods: bool,
                    ua_root: str):
     """An SK_ instance for a step, with its constant parameter bindings; ``top``: it releases its
@@ -813,8 +843,26 @@ def flow(net, spec: ModuleSpec, name: str, nodes: list, x, y, ua_prefix: str, to
     def node_block(node, row: int) -> Block:
         if isinstance(node, Step):
             skill_instance(inner, spec, node, at(), row, f"{ua_prefix}/{node.name}", holder, token is None, False, ua_root)
-            da.extend((v, f"{node.name}.{p_}") for p_, v in node.bind.items() if isinstance(v, str))
-            return Block([f"{node.name}.START"], [f"{node.name}.SUCCESS"], [(f"{node.name}.FAILURE", f"{node.name}.ErrorID")])
+            computed = []
+            for p_, v in node.bind.items():
+                how = binding.kind(v, params)
+                if how == "parameter":
+                    da.append((v, f"{node.name}.{p_}"))
+                elif how == "result":
+                    da.append((result_pin(v), f"{node.name}.{p_}"))
+                elif how == "formula":
+                    # Computed by a block of its own as the step starts (formula_type), from the parameters and results.
+                    calc = f"{node.name}_{p_}"
+                    fb(inner, calc, f"{spec.package}::{formula_type(token or '', name, node.name, p_)}", at(), row + 2500)
+                    da.extend((n_ if n_ in params else result_pin(n_), f"{calc}.{binding.pin(n_)}")
+                              for n_ in binding.parse(v).names)
+                    da.append((f"{calc}.OUT", f"{node.name}.{p_}"))
+                    computed.append(calc)
+            ev.extend((f"{a}.CNF", f"{b}.REQ") for a, b in zip(computed, computed[1:]))
+            if computed:
+                ev.append((f"{computed[-1]}.CNF", f"{node.name}.START"))
+            return Block([f"{computed[0]}.REQ" if computed else f"{node.name}.START"], [f"{node.name}.SUCCESS"],
+                         [(f"{node.name}.FAILURE", f"{node.name}.ErrorID")])
         if isinstance(node, Parallel):
             join, n = node.name, len(node.branches)
             fb(inner, join, q(f"SKILL_Join{n}"), at(), row)
@@ -1066,4 +1114,5 @@ def make_module(p: Project, spec: ModuleSpec):
         make_equipment_port(p, spec.package, name, eq)
     for name, skill in spec.skills.items():
         make_skill(p, spec.package, name, skill, spec.equipment[skill.equipment] if skill.equipment else None)
+    make_formulas(p, spec)
     make_system(p, spec)

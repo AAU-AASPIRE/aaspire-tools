@@ -761,3 +761,41 @@ def test_a_module_names_its_pwm_channels_as_its_board_does():
     assert written["LinearAxis.Down_Address"] == "'gpio[0:27:active_low]'"     # the switch at the other end
     assert written["LinearAxis.AtHome_Address"] == "'gpio[0:23:pull_up]'"     # normally closed, to GND
     assert flat("StopperingModule", "Stoppering_pi")[2]["LinearAxis.Step_Address"].startswith("'pwm[0:2:")  # a Pi 5 too
+
+
+def formula_filler(tmp_path, bind):
+    """The test module whose Fill hands MoveNeedleDown's Distance ``bind`` (a formula over Depth and Clearance)."""
+    data = raw()
+    data["composites"]["Fill"]["parameters"]["Clearance"] = {"type": "LREAL", "unit": "mm", "minimum": 0.0, "maximum": 5.0,
+                                                             "default": 1.0}
+    data["composites"]["Fill"]["execute"] = [{"MoveNeedleDown": {"Distance": bind}}, "MoveNeedleUp"]
+    spec = ModuleSpec.model_validate(data)
+    generate(spec, tmp_path / spec.project)
+    return tmp_path / spec.project
+
+
+def test_a_formula_binding_is_computed_by_a_block_of_its_own_before_the_step_starts(tmp_path):
+    """D40: a step is handed a formula over the skill's parameters (and earlier steps' results); a block computes it at REQ
+    and the step starts on its CNF."""
+    project = formula_filler(tmp_path, "max(0.0, Depth - Clearance)")
+    _, code = code_of(project / "Type Library" / "Skills" / "Bindings" / "BF_Fill_Execute_MoveNeedleDown_Distance.fbt")
+    assert code == "OUT := MAX(0.0, Depth - Clearance);"
+    commands = load_application(project / f"{project.name}.sys", "Filler").commands("RES")
+    created = {c.name: c.type for c in commands if c.op == "create_fb"}
+    wired = {(c.source, c.destination) for c in commands if c.op == "connect"}
+    calc = "Fill.Execute.MoveNeedleDown_Distance"
+    assert created[calc] == "filler::BF_Fill_Execute_MoveNeedleDown_Distance"
+    assert {(f"{calc}.CNF", "Fill.Execute.MoveNeedleDown.START"), (f"{calc}.OUT", "Fill.Execute.MoveNeedleDown.Distance"),
+            ("Fill.Depth.Value", f"{calc}.Depth"), ("Fill.Clearance.Value", f"{calc}.Clearance")} <= wired
+    assert any(destination == f"{calc}.REQ" for _, destination in wired)          # started where the step was
+
+
+@pytest.mark.parametrize("bind, message", [
+    ("Depth - Clearance", "beyond the limits"),                       # may give -5 mm
+    ("Depth * Speed", "neither a parameter of the skill nor a result"),
+    ("MoveNeedleUp.Done", "no result of a step that has run before it"),
+    ("Depth +", "is no formula"),
+])
+def test_a_formula_binding_stays_within_what_the_input_takes(tmp_path, bind, message):
+    with pytest.raises(ValueError, match=message):
+        formula_filler(tmp_path, bind)

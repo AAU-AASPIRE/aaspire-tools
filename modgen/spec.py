@@ -24,6 +24,8 @@ from typing import Iterator, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import yaml
 
+from . import binding
+
 IDENT = r"^[A-Za-z][A-Za-z0-9_]*$"
 Ident = Field(pattern=IDENT)
 # ST words allowed in contract expressions besides signals and parameters.
@@ -369,7 +371,8 @@ class Step(Model):
     """One skill instance in a sequence: its skill, instance name and parameter bindings."""
     skill: str
     name: str
-    bind: dict[str, float | bool | str] = Field(default_factory=dict)   # constant or parent parameter name
+    # What each input is handed (modgen.binding): a constant, a parameter of the parent, <step>.<result> or a formula over them
+    bind: dict[str, float | bool | str] = Field(default_factory=dict)
 
 
 OPERATORS = Literal["eq", "ne", "gt", "gte", "lt", "lte"]
@@ -732,7 +735,7 @@ class ModuleSpec(Model):
         """A flow: its steps (``check_steps``), names unique across steps and blocks, parallel branches on
         different equipment (each step holds its equipment under the skill's name, so two branches would
         command one item at once), and conditions on what is known when they are evaluated."""
-        self.check_steps(owner, list(walk(nodes)), parent_params)
+        self.check_steps(owner, list(walk(nodes)), parent_params, flow=True)
         taken = [s.name for s in walk(nodes)] + [b.name for b in blocks(nodes)]
         if clash := sorted({n for n in taken if taken.count(n) > 1}):
             raise ValueError(f"{owner}: names used twice in its flow {clash}")
@@ -744,6 +747,7 @@ class ModuleSpec(Model):
             known = dict(known)
             for node in seq:
                 if isinstance(node, Step):
+                    self.check_handed(f"{owner}.{node.name}", node, parent_params, known)
                     skill = self.skills[node.skill]
                     eq = self.equipment.get(skill.equipment) if skill.equipment else None
                     known.update({f"{node.name}.{r}": eq.inputs[i].type for r, i in skill.results.items()} if eq else {})
@@ -753,8 +757,8 @@ class ModuleSpec(Model):
                         for b in items[i + 1:]:
                             if shared := a & b:
                                 raise ValueError(f"{owner}.{node.name}: two branches use {sorted(shared)}")
-                    for branch in node.branches:
-                        known.update(check(branch, known))
+                    # A branch knows what ran before the block, not what a branch beside it gives; after it, all of them.
+                    known.update({k: v for branch in node.branches for k, v in check(branch, known).items()})
                 else:
                     self.check_condition(f"{owner}.{node.name}", node.condition, known)
                     check(node.then, known)
@@ -762,6 +766,41 @@ class ModuleSpec(Model):
             return known
 
         check(nodes, {p: pr.type for p, pr in parent_params.items()})
+
+    def check_handed(self, where: str, step: Step, parameters: dict[str, Parameter], known: dict[str, str]):
+        """What a step is handed besides constants and parameters: an earlier step's result (``known``, of the same type as
+        the input) or a formula over parameters and such results (numbers, into an LREAL input). Where the input has limits,
+        the value has to stay within them for every value its parameters may take (the formula's ``bounds``; a result has
+        none, so a formula over one clamps it with ``min`` and ``max``)."""
+        takes = self.skills[step.skill].parameters
+        for param, value in step.bind.items():
+            how = binding.kind(value, parameters)
+            if how == "result":
+                if value not in known:
+                    raise ValueError(f"{where}.{param}: {value} is no result of a step that has run before it")
+                if known[value] != takes[param].type:
+                    raise ValueError(f"{where}.{param}: {value} is {known[value]}, the parameter {takes[param].type}")
+                if takes[param].minimum is not None or takes[param].maximum is not None:
+                    raise ValueError(f"{where}.{param}: {value} has no limits, {step.skill}.{param} has; bound it through "
+                                     f"a formula that keeps it within them (min, max)")
+            elif how == "formula":
+                if re.match(IDENT, value):
+                    raise ValueError(f"{where}.{param}: {value} is not a parameter of {where.rsplit('.', 1)[0]}")
+                formula = binding.parse(value)
+                if takes[param].type != "LREAL":
+                    raise ValueError(f"{where}.{param}: a formula gives an LREAL, the parameter is {takes[param].type}")
+                for name in formula.names:
+                    if name not in known:
+                        raise ValueError(f"{where}.{param}: {name} in {value!r} is neither a parameter of the skill nor a "
+                                         "result of a step that has run before it")
+                    if known[name] not in NUMERIC:
+                        raise ValueError(f"{where}.{param}: {name} in {value!r} is {known[name]}, not a number")
+                low, high = takes[param].minimum, takes[param].maximum
+                if low is not None or high is not None:
+                    found = binding.bounds(formula, {p: (pr.minimum, pr.maximum) for p, pr in parameters.items()})
+                    if found is None or (low is not None and found[0] < low) or (high is not None and found[1] > high):
+                        raise ValueError(f"{where}.{param}: {value!r} may give {found or 'any value'}, beyond the limits of "
+                                         f"{step.skill}.{param} ({low} to {high})")
 
     def check_condition(self, where: str, condition, known: dict[str, str]):
         if isinstance(condition, (AllOf, AnyOf)):
@@ -779,10 +818,12 @@ class ModuleSpec(Model):
         if typ == "BOOL" and condition.op not in ("eq", "ne"):
             raise ValueError(f"{where}: a BOOL is compared by eq or ne, not {condition.op}")
 
-    def check_steps(self, owner, seq: list[Step], parent_params: dict[str, Parameter]):
+    def check_steps(self, owner, seq: list[Step], parent_params: dict[str, Parameter], flow: bool = False):
         """Steps name skill primitives (composites of composites come later), bind known parameters, are unique.
         What is bound to a step's parameter stays within its limits: a skill started by a parent does not
-        check its values itself (only a Start over OPC UA is range checked)."""
+        check its values itself (only a Start over OPC UA is range checked). In a module level skill's flow
+        (``flow``) a step may also be handed an earlier step's result or a formula (``modgen.binding``), which
+        ``check_flow`` checks where it knows what has run; a procedure's steps take constants and nothing else."""
         seen = set()
         for step in seq:
             target = self.skills.get(step.skill)
@@ -794,6 +835,8 @@ class ModuleSpec(Model):
             for param, value in step.bind.items():
                 if param not in target.parameters:
                     raise ValueError(f"{owner}.{step.name}: {step.skill} has no parameter {param}")
+                if flow and binding.kind(value, parent_params) in ("result", "formula"):
+                    continue                                    # checked by check_flow, which knows what has run
                 if isinstance(value, str) and value not in parent_params:
                     raise ValueError(f"{owner}.{step.name}.{param}: {value} is not a parameter of {owner}")
                 takes = target.parameters[param]
