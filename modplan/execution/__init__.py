@@ -15,6 +15,7 @@ from modplan.execution.model import (
     VariableRef, Violations, When, compact,
 )
 from modplan.execution.read import read
+from modplan.execution.kinds import kind, kinds
 from modplan.execution.vocabulary import Vocabulary, VocabularyProperty
 
 __all__ = [
@@ -22,5 +23,5 @@ __all__ = [
     "Exists", "Finding", "FixedSubject", "Fluent", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
     "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading",
     "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Call", "CallInput", "Variable", "VariableRef", "Violations",
-    "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "parse", "piecewise", "read",
+    "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "kind", "kinds", "parse", "piecewise", "read",
 ]

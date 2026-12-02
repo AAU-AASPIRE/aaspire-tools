@@ -399,11 +399,13 @@ class ModelReference:
 
 @dataclass(frozen=True)
 class CapabilityProperty:
-    """A property of the capability's PropertySet: its idShort, its meaning and, where it is a Property, its value."""
+    """A property of the capability's PropertySet: its idShort, its meaning and, where it is a Property, its value; where it is
+    a Range, its bounds (D40: an input sent a Range is free)."""
     path: str
     id_short: str
     meaning: Optional[str]
     value: Optional[Literal] = None
+    range: Optional[tuple[Optional[float], Optional[float]]] = None
 
 
 @dataclass(frozen=True)

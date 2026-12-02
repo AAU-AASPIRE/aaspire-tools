@@ -1,12 +1,14 @@
-"""[`call.realized-by`] and [`call.coverage`] of the execution model (section 9 of ``docs/execution-model.md``, D40): a capability
-with a Call is realized by exactly one Operation, and its Call fits that Operation: one Input for every input (and InOut) that is
-not optional, none for a variable it lacks, and Success and ErrorCode name its outputs.
+"""[`call.realized-by`], [`call.coverage`] and [`call.range`] of the execution model (section 9 of ``docs/execution-model.md``, D40):
+a capability with a Call is realized by exactly one Operation, and its Call fits that Operation: one Input for every input (and
+InOut) that is not optional, none for a variable it lacks, Success and ErrorCode name its outputs, and a free Input's Range lies
+within the Minimum and Maximum of the input it is sent to.
 """
 from __future__ import annotations
 
 from typing import Optional
 
 from modplan.execution import Capability, Finding
+from modplan.execution.kinds import kind, property_of
 
 from .environment import Environment, children
 
@@ -32,7 +34,29 @@ def check(capability: Capability, environment: Environment) -> list[Finding]:
             and (call.success is None or (within(call.success[0]) and call.success[0].rpartition("/")[2] in outputs
                                           and call.success[1] is not None))
             and (call.error_code is None or (within(call.error_code) and call.error_code.rpartition("/")[2] in outputs)))
-    return [] if fits else [Finding("call.coverage", call.path, "error")]
+    if not fits:
+        return [Finding("call.coverage", call.path, "error")]
+    return [Finding("call.range", i.path, "error") for i in call.inputs
+            if kind(i.operand, capability) == "free" and not _within(property_of(i.operand, capability), inputs.get(i.variable))]
+
+
+def _within(held, entry: Optional[dict]) -> bool:
+    """Whether a Range property lies within an input's Minimum and Maximum qualifiers (a bound not stated holds); a free Formula
+    is not checked here."""
+    if held is None or entry is None:
+        return True
+    limits = {q.get("type"): q.get("value") for q in (entry.get("value") or {}).get("qualifiers") or ()}
+    low, high = held.range
+    minimum, maximum = _number(limits.get("Minimum")), _number(limits.get("Maximum"))
+    return ((minimum is None or (low is not None and low >= minimum))
+            and (maximum is None or (high is not None and high <= maximum)))
+
+
+def _number(text) -> Optional[float]:
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
 
 
 def _variable(entry: dict) -> Optional[str]:

@@ -457,7 +457,8 @@ class _Reader:
             found.append(CapabilityProperty(
                 entry_path, _named(entry, i), _supplemental(value)[0] if value else None,
                 self._literal(value, f"{entry_path}/{value.get('idShort')}")
-                if value and value.get("modelType") == "Property" else None))
+                if value and value.get("modelType") == "Property" else None,
+                (_bound(value.get("min")), _bound(value.get("max"))) if value and value.get("modelType") == "Range" else None))
         return tuple(found)
 
     def _goal(self, submodel: dict) -> Goal:
@@ -1010,6 +1011,14 @@ def _collect(found: set, terms, mode: str) -> None:
 
     for term in terms:
         walk(term, mode)
+
+
+def _bound(text) -> Optional[float]:
+    """A Range's min or max as a number (None where it is not one)."""
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
 
 
 def _features(phases: dict, duration: Optional[Operand], has_cost: bool = False, cost: Optional[Operand] = None) -> tuple[str, ...]:
