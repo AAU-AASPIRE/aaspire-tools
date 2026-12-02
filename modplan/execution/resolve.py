@@ -66,14 +66,22 @@ def _aas(index: int, capability: Capability, bound: dict[int, str]) -> str:
 
 
 def _read(envs: list[dict], aas: str, path: str, meaning: Optional[str]) -> float:
-    """The element at ``path`` (from a submodel's idShort) of the AAS ``aas``; read as a coordinate's absolute position where
+    """The element at ``path`` (from a submodel's idShort, or ``<submodel id>#<path>`` in another AAS) of the AAS ``aas``; read as a coordinate's absolute position where
     the meaning says so."""
     from modreg import frames                            # where the frame chain is composed
     from modsync.aasjson import at, submodel
+    if "#" in path:                                     # an element of another AAS: <submodel id>#<idShortPath>
+        held, path = path.split("#", 1)
+        env = frames._env(envs, held)
+        aas = env["assetAdministrationShells"][0]["id"]
+        sm = next((s for s in env["submodels"] if s["id"] == held), None)
+    else:
+        env = frames._env(envs, aas)
+        first, path = path.split("/", 1)
+        sm = submodel(env, first)
     if meaning in THROUGH_FRAMES:
         return round(frames.where(envs, aas, path.rsplit("/", 1)[-1]).position[THROUGH_FRAMES[meaning]], 9)
-    first, *rest = path.split("/")
-    element = at(submodel(frames._env(envs, aas), first) or {}, *rest)
+    element = at(sm or {}, *path.split("/"))
     if element is None or element.get("value") in (None, ""):
         raise Unresolved(f"{aas} has no value at {path}")
     return float(element["value"])
