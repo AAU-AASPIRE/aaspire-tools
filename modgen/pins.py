@@ -390,6 +390,9 @@ KINDS = {
         "N_Goal": "Sent: the position to move to",
         "PhaseDT": "How long the phase lasts",
     },
+    "BF_": {
+        "OUT": "The formula's value: what the step's input is handed (D40)",
+    },
     "EQ_": {"Name": "The equipment item's name: its local channels and OPC UA folder",
             "CycleTime": "How often the inputs are read"},
 }

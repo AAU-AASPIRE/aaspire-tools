@@ -362,13 +362,15 @@ def test_a_primitives_own_part_is_its_contract_the_run_is_the_same_for_all():
 @pytest.mark.parametrize("spec_path", ALL, ids=lambda p: p.stem)
 def test_module_level_skills_need_no_type_of_their_own(spec_path):
     """A module level skill is only instances of library types, generic comm FBs and the module's
-    skill primitives, so FORTE can create a new one online without being rebuilt."""
+    skill primitives, so FORTE can create a new one online without being rebuilt; a step handed a formula adds the
+    formula's own block type (BF_, D40), which has to be on the device first."""
     spec = load(spec_path)
     created = flat(spec.project, app_name(spec, next(iter(spec.targets))))[0]
     primitives = {f"{spec.package}::SK_{s}" for s in spec.skills}
     for name in spec.composites:
         types = {t for n, t in created.items() if n.startswith(name + ".")}
-        assert types and all(t.startswith(("modlib::", "iec61499::net::")) or t in primitives for t in types), types
+        assert types and all(t.startswith(("modlib::", "iec61499::net::", f"{spec.package}::BF_{name}_")) or t in primitives
+                             for t in types), types
 
 
 def test_composite_parameters_must_not_take_the_names_of_its_blocks():
@@ -500,7 +502,7 @@ def test_blocks_inside_equipment_skills_and_module_level_skills_are_grouped():
     system = ET.parse(system_file("FillingModule")).getroot()
     app = next(a for a in system.iter("Application") if a.get("Name") == "Filling").find("SubAppNetwork")
     inner = next(s for s in app.findall("SubApp") if s.get("Name") == "Dispensing").find("SubAppNetwork")
-    assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "PubParams"],
+    assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "NestPosition", "RimHeight", "InsertDepth", "PubParams"],
                              "Sequences": ["Execute", "Stop"], "Results": ["PubResults"]}
     assert all(len(g) for g in groups(inner).values())
 

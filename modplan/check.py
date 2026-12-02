@@ -36,6 +36,20 @@ from .expression import Formula
 EPS = 1e-9                         # s: events this close are at the same time
 
 
+def _formula(text: str, values: dict) -> float | None:
+    """The value of a step's formula binding from the values given (None: not a formula, or one over something not known,
+    an earlier step's result)."""
+    from modgen import binding
+    try:
+        formula = binding.parse(text)
+    except ValueError:
+        return None
+    if any(not isinstance(values.get(n), (int, float)) or isinstance(values.get(n), bool) for n in formula.names):
+        return None
+    found = binding.bounds(formula, {n: (values[n], values[n]) for n in formula.names})
+    return None if found is None else round(found[0], DIGITS)
+
+
 @dataclass(frozen=True)
 class Finding:
     step: str                      # the step it is about ("end": the skill's end)
@@ -161,6 +175,8 @@ class _Checker:
             if isinstance(bound, str):
                 if bound in self.values:
                     args[name] = self.values[bound]
+                elif (value := _formula(bound, self.values)) is not None:
+                    args[name] = value              # a formula over the skill's parameters (D40: the needle's depth)
                 else:
                     args.pop(name, None)            # handed a value nobody knows yet
             else:

@@ -934,7 +934,7 @@ class Describer:
         self.written = Execution(posted(self.spec, classes - {None}), identity(self.spec)[1])
         components = component_descriptions(self.spec, self.written)
         parts = composition(self.spec, realized_in(components), {item: component_identity(self.spec, item)[1] for item in components})
-        return capability_description(found, stated, parts=parts, execution=self.written), components
+        return capability_description(found, stated, parts=parts, execution=self.written, spec=self.spec), components
 
     def control_configuration(self) -> model.ModuleControlConfiguration:
         snap, drift, t = self.snap, self.drift, self.spec.targets[self.target]
@@ -1079,7 +1079,8 @@ def capability_property(name: str, iri: str, value: CapabilityProperty, derived:
 def capability_description(found: list[Offer], stated: dict[str, tuple[str, CapabilitySpec]],
                            named: dict[tuple[str, str], str] | None = None,
                            parts: dict[str, dict[str, ModelReference]] | None = None,
-                           *, execution) -> model.ModuleCapabilityDescription | None:
+                           *, execution, spec: ModuleSpec | None = None,
+                           held: dict[str, list[tuple[str, str]]] | None = None) -> model.ModuleCapabilityDescription | None:
     """The capabilities ``found`` (derived from the skills), each with its meaning (marked Derived),
     the properties its skill sets (marked Derived), the facts ``stated`` for its class (meaning ->
     (name, what is stated)), and the skill realizing it (CapabilityRealizedBy, a reference into the
@@ -1141,6 +1142,10 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
             CapabilityRelations=model.ModuleCapabilityRelations(id_short="CapabilityRelations", CapabilityRealizedBy=realized,
                                                                 ComposedOfSet=composed))
         constrain_offer(containers[id_short], OFFERED_SET, local(offer.capability), execution)
+        if spec is not None and offer.keys and offer.skill_name in spec.composites:
+            # D40: what the composite is sent, bound by meaning (``call_form``)
+            from .call_form import write_call
+            write_call(containers[id_short], id_short, local(offer.capability), offer.skill_name, spec, used, held)
     if not containers:
         return None
     return model.ModuleCapabilityDescription(id_short="CapabilityDescription", CapabilitySet={

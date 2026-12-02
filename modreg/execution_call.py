@@ -69,7 +69,8 @@ def _optional(entry: dict) -> bool:
 
 
 def _operation(capability: Capability, environment: Environment) -> Optional[tuple[dict, str]]:
-    """The one Operation of the one skill that realizes the capability, and its idShort path."""
+    """The Operation of the one skill that realizes the capability, and its idShort path: its only one, or the one of its Start
+    command."""
     if len(capability.realized_by) != 1:
         return None
     keys = capability.realized_by[0].keys
@@ -85,4 +86,6 @@ def _operation(capability: Capability, environment: Environment) -> Optional[tup
             operations.append((element, at))
         else:
             pending.extend((child, f"{at}/{child.get('idShort')}") for child in children(element))
+    if len(operations) > 1:                   # a skill with a command each (Start, Stop, Abort, ...): its Start is what is called
+        operations = [(op, at) for op, at in operations if at.rsplit("/", 2)[-2:-1] == ["Start"]]
     return operations[0] if len(operations) == 1 else None

@@ -28,7 +28,7 @@ from modgen.spec import Composite, Modbus, ModuleSpec, Parameter
 
 from .compare import Candidate
 from .device import literal, read_values
-from .structure import read_primitives, structure, nodes_of
+from .structure import formulas_of, read_primitives, structure, nodes_of
 from .sync import Status, inspect
 
 
@@ -53,7 +53,7 @@ def running_spec(client: Client, status: Status) -> tuple[ModuleSpec, list[str]]
             read_values(client, snap, [port])
         return snap.values.get(port)
 
-    found = structure(snap.fbs, snap.connections, value, read_primitives(project_dir(spec.project) / "Type Library"))
+    found = structure(snap.fbs, snap.connections, value, read_primitives(project_dir(spec.project) / "Type Library"), formulas_of(spec))
     changes = []
 
     def parameters(read: dict, before: dict[str, Parameter]) -> dict[str, Parameter]:

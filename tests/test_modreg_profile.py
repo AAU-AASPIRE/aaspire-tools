@@ -296,7 +296,7 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert list(found) == ["FillingModuleAAS", "FillingLinearAxisAAS", "FillingPumpAAS", "FillingScaleAAS"]
     dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
     start = at(dispensing, "Start", "Start")
-    assert variables(start, "inputVariables") == ["Session", "Volume"]
+    assert variables(start, "inputVariables") == ["Session", "Volume", "NestPosition", "RimHeight", "InsertDepth"]
     assert variables(start, "outputVariables") == ["Accepted", "ErrorID", "Weight"]
     volume, weight = at(start, "Volume"), at(start, "Weight")
     assert float(volume["value"]) == 1.0 and {q["type"]: q["value"] for q in volume["qualifiers"]}["Unit"] == "mL"
@@ -509,7 +509,8 @@ def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
     data.pop("capabilities")
     [bare] = offered_capabilities(model.build(profiles.describe(ModuleSpec.model_validate(data), "pi")))
     # What its skill sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
-    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume"]
+    # The vials whose rim its needle depth admits (D40: the depth follows the rim) characterize Filling too.
+    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/RimHeight"]
     env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
     capability = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling")
     marked = lambda element: {q["type"]: q["value"] for q in element.get("qualifiers", [])}  # noqa: E731

@@ -10,7 +10,7 @@ import yaml
 from modgen import SPECS, library_specs, load, project_dir, specs
 from modgen.spec import ModuleSpec
 from modsync.compare import expected
-from modsync.structure import read_primitives, stated, structure
+from modsync.structure import formulas_of, read_primitives, stated, structure
 
 FILLING = SPECS / "filling.yaml"
 
@@ -21,7 +21,7 @@ def read(spec: ModuleSpec, values: dict | None = None) -> dict:
     app = expected(spec, "pi")
     written = {**app.parameters, **(values or {})}
     return structure(app.fbs, [*app.event_connections, *app.data_connections], written.get,
-                     read_primitives(project_dir(spec.project) / "Type Library"))
+                     read_primitives(project_dir(spec.project) / "Type Library"), formulas_of(spec))
 
 
 @pytest.mark.parametrize("path", [*specs(), *library_specs()], ids=lambda p: p.stem)
@@ -45,11 +45,14 @@ def test_what_a_module_is_made_of():
     assert found["skills"]["Weigh"]["results"] == ["Weight"]
     dispensing = found["composites"]["Dispensing"]
     assert dispensing["offered"] and dispensing["results"] == {"Weight": "Weigh.Weight"}
-    assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0}}
+    assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
+                                        "NestPosition": {"type": "LREAL", "default": 70.0, "minimum": 60.0, "maximum": 70.0},
+                                        "RimHeight": {"type": "LREAL", "default": 35.0, "minimum": 20.0, "maximum": 60.0},
+                                        "InsertDepth": {"type": "LREAL", "default": 5.0, "minimum": 0.0, "maximum": 10.0}}
     assert [s["skill"] for s in dispensing["execute"]] == ["MoveAxis", "Dispense", "Home", "Weigh"]
-    # The step has a name of its own and where it goes, a constant of the step.
+    # The step has a name of its own and where it goes: a formula over the skill's parameters (D40), its block's.
     assert [(s["name"], s["bind"]) for s in dispensing["execute"] if s["skill"] == "MoveAxis"] == \
-        [("NeedleDown", {"Position": 40.0})]
+        [("NeedleDown", {"Position": "NestPosition - RimHeight + InsertDepth"})]
     # The volume is the skill's parameter, the flow rate a constant of the step.
     assert dispensing["execute"][1]["bind"] == {"Volume": "Volume", "FlowRate": 1.0}
     assert [s["skill"] for s in dispensing["stop"]] == ["Home"]

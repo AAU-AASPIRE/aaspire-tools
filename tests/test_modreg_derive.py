@@ -23,7 +23,8 @@ from test_modsync_desired import aas, wanting                               # no
 BASE = "https://smartproductionlab.aau.dk"
 # What each module of the line offers, as its specs stated it by hand before 26 Oct: the capability,
 # the skill realizing it, and the properties a parameter of that skill sets (name, limits, unit).
-LINE = {"filling": ("Filling", "Dispensing", [("FillVolume", "0.5", "10.0", "mL", "Volume")]),
+LINE = {"filling": ("Filling", "Dispensing", [("FillVolume", "0.5", "10.0", "mL", "Volume"),
+                                              ("RimHeight", "20.0", "60.0", "mm", "RimHeight")]),
         "stoppering": ("Stoppering", "Stoppering", []),
         "capping": ("Capping", "Capping", []),
         "planned/inspection": ("Inspection", "Inspection", [])}

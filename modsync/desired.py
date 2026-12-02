@@ -46,7 +46,7 @@ from modgen.spec import ModuleSpec, Parameter
 
 from .compare import Drift, expected, expected_values, init_link, owner
 from .device import BOOT, Snapshot, literal, outside, read_structure, read_values
-from .structure import driven_by, shape, stated, structure, walk
+from .structure import driven_by, formulas_of, shape, stated, structure, walk
 # What the AAS says, where it is, and what it describes: re-exported, so ``desired`` stays the one
 # name a caller needs.
 from .aasjson import also, at, children, meaning, qualifier, skill_path, skills_in, submodel, target, variables  # noqa: F401
@@ -137,7 +137,7 @@ def read(client: Client, host: str, port: int, module: dict, components: list[di
     # A described skill the program has only part of (a change that was cut) is read as one it lacks,
     # and so created, that is completed; the rest of the program is read without it.
     partial = {s: why for s in spec.composites if (why := partly(spec, snap, s, value))}
-    running = structure(*without(snap.fbs, snap.connections, partial), value, primitives)
+    running = structure(*without(snap.fbs, snap.connections, partial), value, primitives, formulas_of(spec))
     found = differences(wanted, running, spec)
     # A skill the program has all of, running, that the skills were not read from is not to be
     # created: the INIT chain does not reach it, or its blocks do not make a skill (a restart).

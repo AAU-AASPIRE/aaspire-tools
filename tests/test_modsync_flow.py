@@ -10,7 +10,7 @@ import yaml
 from modgen import SPECS
 from modgen.spec import ModuleSpec, always, walk
 from modsync.compare import Candidate
-from modsync.structure import canonical, shape, stated, structure
+from modsync.structure import canonical, formulas_of, shape, stated, structure
 
 FILLING = SPECS / "filling.yaml"
 LIGHT = {"operand": "Weigh.Weight", "op": "lt", "value": 1.9}
@@ -55,7 +55,7 @@ def read_back(spec: ModuleSpec) -> dict:
     app = Candidate(None, spec, "pi").app
     primitives = {n: {"package": spec.package, **{k: v for k, v in d.items() if k != "offered"}}
                   for n, d in stated(spec)["skills"].items()}
-    return structure(app.fbs, set(app.event_connections + app.data_connections), app.parameters.get, primitives)
+    return structure(app.fbs, set(app.event_connections + app.data_connections), app.parameters.get, primitives, formulas_of(spec))
 
 
 @pytest.mark.parametrize("name", FLOWS)

@@ -101,6 +101,10 @@ class Vocabulary:
     def process(self, capability: str) -> bool:
         return self._below(LAB[capability], LAB.ProcessCapability)
 
+    def narrower(self, prop: str) -> set[str]:
+        """The properties narrower than ``prop`` (its subclasses: NestPosition, FillPosition of Position)."""
+        return {local(c) for c in self.graph.transitive_subjects(RDFS.subClassOf, LAB[prop])} - {prop}
+
     def characterizes(self, prop: str) -> set[str]:
         return {local(c) for c in self.graph.objects(LAB[prop], LAB.characterizes)}
 

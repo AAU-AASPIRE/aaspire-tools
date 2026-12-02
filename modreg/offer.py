@@ -38,6 +38,7 @@ from . import model
 from .derive import Offer, Property, local, offers as derived_offers
 from .model import Module
 from aas_model.submodel_templates.arso import skills as arso
+from .call_form import held_by_aas
 from .profile import OFFERED_SET, Describer, capability_description, prop, put
 from .projection import project, target
 
@@ -324,7 +325,8 @@ def capabilities(module: dict, components: list[dict]) -> dict:
     stated, named, by_hand = stated_facts(old)
     found = reached_offers(module, components, derived_offers(project([module, *components], structure=False)))
     found += planned_offers(module, components, {o.capability for o in found})
-    description = capability_description(found, stated, named, composed(module, components), execution=written(module, components, found))
+    description = capability_description(found, stated, named, composed(module, components), execution=written(module, components, found),
+                                         spec=described(module, components), held=held_by_aas(components))
     derived = {o.capability for o in found}
     kept = [box for box in by_hand if at(box, "Capability")["supplementalSemanticIds"][0]["keys"][0]["value"] not in derived]
     # Sets the module's own description holds besides (its components', in an AAS written before the

@@ -75,7 +75,8 @@ def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
     read from the AAS alone, each is what the module spec writes."""
     data = yaml.safe_load(FILLING.read_text())
     data["composites"]["Dispensing"]["execute"] = [
-        {"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
+        {"MoveAxis": {"Position": "NestPosition - RimHeight + InsertDepth"}, "as": "NeedleDown"},
+        {"Dispense": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
         "Home", "Weigh", {"MoveAxis": {"Position": "min(60.0, max(0.0, Weigh.Weight))"}, "as": "Back"}]
     spec = ModuleSpec.model_validate(data)
     found = described(*aas(spec), spec.module, spec.package, spec.opcua_root)
@@ -372,7 +373,8 @@ def test_a_skill_written_in_the_skill_editor_is_built(delivered):
     from pathlib import Path
     edited = json.loads(gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()))
     module, components = copy.deepcopy(delivered)
-    module["submodels"] = [edited if s["idShort"] == "Skills" else s for s in module["submodels"]]
+    # Its DoubleDose, beside the delivered module's own skills (the file's Dispensing is the one before D40's needle depth).
+    submodel(module, "Skills")["submodelElements"].append(at(edited, "DoubleDose"))
     made = described(module, components).composites["DoubleDose"]
     assert at(edited, "DoubleDose", "Start", "InterfaceReference") is None and made.offered
     assert [(s.name, s.skill) for s in made.execute] == [("NeedleDown", "MoveAxis"), ("Dispense", "Dispense"),
@@ -479,9 +481,9 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
     with pytest.raises(desired.NotDescribed, match="Polish, which no component of the module has"):
         described(module, components)
     module, components = copy.deepcopy(delivered)
-    at(step_of(module, "Step_0000"), "Bindings", "Binding_0000", "Value")["value"] = "75.0"
+    at(step_of(module, "Step_0001"), "Bindings", "Binding_0001", "Value")["value"] = "7.5"
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
-    assert data["skills"]["MoveAxis"]["parameters"]["Position"]["maximum"] == 60.0
+    assert data["skills"]["Dispense"]["parameters"]["FlowRate"]["maximum"] == 5.0
     with pytest.raises(desired.NotDescribed, match="outside"):
         described(module, components)
     # A skill may not offer more than the component it hands the value to can do (the pump: 10 mL).
