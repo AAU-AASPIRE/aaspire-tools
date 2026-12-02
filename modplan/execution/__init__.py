@@ -11,7 +11,7 @@ from modplan.grammar import FormulaSyntaxError, aliases, arguments, degree, pars
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, Finding,
     FixedSubject, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, MetricValue, Metric, ModelReference, Not, OneOf, Or,
-    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
+    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Call, CallInput, Variable,
     VariableRef, Violations, When, compact,
 )
 from modplan.execution.read import read
@@ -21,6 +21,6 @@ __all__ = [
     "And", "Capability", "CapabilityProperty", "Condition", "Constraint", "Derivation", "Dynamics", "Effect", "Element",
     "Exists", "Finding", "FixedSubject", "Fluent", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
     "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading",
-    "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Translation", "Variable", "VariableRef", "Violations",
+    "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Call", "CallInput", "Variable", "VariableRef", "Violations",
     "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "parse", "piecewise", "read",
 ]

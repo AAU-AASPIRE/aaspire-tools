@@ -321,7 +321,9 @@ class _Terms:
 
     def effect(self, term: model.Effect, kind: str, during: bool = False) -> None:
         var = self.var(term.subject, term.property, term.path)
-        if term.op == "assign":
+        if term.op == "assign" and isinstance(term.operand, model.Parameter) and term.operand.output and not during:
+            self.add(kind, var, Expression("measured"))     # D40: what the call answered, known once it has run
+        elif term.op == "assign":
             e = self.expression("=", term.operand, term.path)
             given = isinstance(term.operand, model.Parameter) and term.operand.operation == f"Skills/{self.cap.skill}/Start/Start"
             if given and not during:                    # the property ends at the value the capability was given

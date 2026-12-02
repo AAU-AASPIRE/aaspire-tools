@@ -14,8 +14,6 @@ leaving out what it could not read.
 
 from __future__ import annotations
 
-import base64
-import binascii
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -25,7 +23,7 @@ from aas_model.submodel_templates import execution as _templates
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
     Finding, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
-    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Translation, Variable,
+    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Call, CallInput, Variable,
     VariableRef, Violations, When,
 )
 from modplan.execution.vocabulary import Vocabulary
@@ -394,10 +392,12 @@ class _Reader:
             duration=duration_operand, cost=cost_operand,
             features=_features(phases, duration_operand, cost is not None, cost_operand),
             **self._relations(relations, relations_path),
+            call=self._call(_find(relations, c.EXECUTION_CALL), f"{relations_path}/Call", context)
+            if _find(relations, c.EXECUTION_CALL) is not None else None,
             properties=self._properties(container, path))
 
     def _relations(self, relations: dict, path: str) -> dict:
-        found = {"realized_by": [], "generalized_by": [], "translation": None}
+        found = {"realized_by": [], "generalized_by": [], "call": None}
         for i, child in enumerate(_children(relations)):
             child_path = f"{path}/{_named(child, i)}"
             if _sid(child) == REALIZED_BY:
@@ -405,12 +405,37 @@ class _Reader:
             elif _sid(child) == GENERALIZED_BY_SET:
                 found["generalized_by"] += [self._relation(g, f"{child_path}/{_named(g, j)}")
                                             for j, g in enumerate(_children(child)) if _sid(g) == GENERALIZED_BY]
-            elif _sid(child) == c.EXECUTION_TRANSLATION:
-                found["translation"] = Translation(*(self._blob(_find(child, sid))
-                                                      for sid in (c.EXECUTION_TRANSLATION_CALL,
-                                                                  c.EXECUTION_TRANSLATION_REPLY)), path=child_path)
-        return {"realized_by": tuple(found["realized_by"]), "generalized_by": tuple(found["generalized_by"]),
-                "translation": found["translation"]}
+            elif _sid(child) == c.EXECUTION_CALL:
+                found["call"] = child_path
+        return {"realized_by": tuple(found["realized_by"]), "generalized_by": tuple(found["generalized_by"])}
+
+    def _call(self, element: dict, path: str, context: _Context) -> Call:
+        """A Call (D40): each Input's Variable and operand (a Value, ValueReference, Formula or Fluent), Success, ErrorCode."""
+        inputs = []
+        listed = _find(element, c.EXECUTION_CALL_INPUTS)
+        for i, item in enumerate(_children(listed) if listed is not None else ()):
+            item_path = f"{path}/{listed.get('idShort')}/{_named(item, i)}"
+            variable = _find(item, c.EXECUTION_CALL_VARIABLE)
+            target = self.resolve(_reference_value(variable)) if variable is not None else None
+            if variable is None:
+                self.report("structure.operand", item_path)
+            elif target is None:
+                self.report("reference.unresolved", f"{item_path}/{variable.get('idShort')}")
+            fluent = _find(item, c.EXECUTION_FLUENT)
+            operand = (self._fluent(fluent, f"{item_path}/{fluent.get('idShort')}", context) if fluent is not None
+                       else self._operand(item, item_path, context, True))
+            inputs.append(CallInput(target.path[-1] if target else None, target.text if target else None, operand,
+                                    c.EXECUTION_CALL_UUID in _supplemental(item), item_path))
+        success, code = _find(element, c.EXECUTION_CALL_SUCCESS), _find(element, c.EXECUTION_CALL_ERROR_CODE)
+        output = lambda holder: self.resolve(_reference_value(holder)) if holder is not None else None  # noqa: E731
+        answered = None
+        if success is not None:
+            value = _find(success, c.EXECUTION_TERM_VALUE)
+            target = output(_find(success, c.EXECUTION_CALL_OUTPUT))
+            answered = (target.text if target else None,
+                        self._literal(value, f"{path}/{success.get('idShort')}/{value.get('idShort')}") if value else None)
+        coded = output(code)
+        return Call(tuple(inputs), answered, coded.text if coded else (None if code is None else ""), path)
 
     def _relation(self, element: dict, path: str) -> ModelReference:
         """What a RealizedBy or GeneralizedBy points at (its ``second``)."""
@@ -420,13 +445,6 @@ class _Reader:
             self.report("reference.unresolved", path)
         return ModelReference(tuple((k["type"], k["value"]) for k in reference.get("keys") or ()),
                               None if target is None else self.identity(target))
-
-    @staticmethod
-    def _blob(element: Optional[dict]) -> Optional[str]:
-        try:
-            return base64.b64decode(element["value"], validate=True).decode("utf-8")
-        except (TypeError, KeyError, ValueError, binascii.Error):
-            return None
 
     def _properties(self, container: dict, path: str) -> tuple:
         found = []
@@ -638,9 +656,19 @@ class _Reader:
                           key=lambda pair: _named(pair[1], pair[0]))
         if len(outcomes) < 2 or len(outcomes) != len(_children(element)):
             self.report("structure.kind", path)
+        def selects(o: dict, at: str) -> tuple:
+            """D40: the Outcome's Condition, conditions on the state after the action."""
+            condition = _find(o, c.EXECUTION_OUTCOME_CONDITION)
+            return self._terms(condition, f"{at}/{condition.get('idShort')}", context, "condition", "post", True) \
+                if condition is not None else ()
+
+        def effects(o: dict) -> dict:
+            return {**o, "value": [e for e in _children(o) if _sid(e) != c.EXECUTION_OUTCOME_CONDITION]}
+
         return OneOf((_meanings(element) or [None])[0], tuple(Outcome(
             _named(o, i), (_supplemental(o) or [None])[0],
-            self._terms(o, f"{path}/{_named(o, i)}", context, "effect", phase, True), f"{path}/{_named(o, i)}")
+            self._terms(effects(o), f"{path}/{_named(o, i)}", context, "effect", phase, True), f"{path}/{_named(o, i)}",
+            selects(o, f"{path}/{_named(o, i)}"))
             for i, o in outcomes), path)
 
     def _quantifier(self, element: dict, path: str, context: _Context, mode: str, phase: str, kind: str):
@@ -770,7 +798,9 @@ class _Reader:
             self.report("reference.scope" if kind == "scope" else "reference.subject", path)
             return None
         if target.operation_at is not None and len(target.path) > target.operation_at + 1:
-            return Parameter(self.render(target, target.operation_at + 1, context.aas), target.path[target.operation_at + 1])
+            operation, name = target.nodes[target.operation_at], target.path[target.operation_at + 1]
+            output = any((v.get("value") or {}).get("idShort") == name for v in operation.get("outputVariables") or ())
+            return Parameter(self.render(target, target.operation_at + 1, context.aas), name, output)
         return Element(self.identity(target) if target.kind == "aas" else self.render(target, len(target.path), context.aas))
 
     def _operand(self, element: dict, path: str, context: _Context, expected: bool) -> Optional[Operand]:
@@ -947,7 +977,8 @@ def _collect(found: set, terms, mode: str) -> None:
                 found.add("set-valued")
             if term.op == "unchanged":
                 found.add("locks")
-            if term.op == "measured":
+            if term.op == "measured" or (isinstance(term, Effect) and isinstance(term.operand, Parameter)
+                                         and term.operand.output):  # D40: known once the action has run
                 found.add("non-deterministic")
             _operand_features(found, term.operand)
             if isinstance(term, Effect) and term.rate is not None:

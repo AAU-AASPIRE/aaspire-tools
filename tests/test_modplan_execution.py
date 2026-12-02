@@ -62,9 +62,10 @@ def test_an_invalid_fixture_of_the_validators_codes_reads_without_a_finding_of_t
 
 
 def test_a_reading_has_what_the_validator_needs_beside_the_canonical_form():
-    reading = _reading("d26-translation-realized-by")
+    reading = _reading("d26-call-realized-by")
     (dosing,) = reading.capabilities
-    assert dosing.translation is not None and "call" in dosing.translation.call and dosing.realized_by == ()
+    (sent,) = dosing.call.inputs                                            # D40: Volume := 1.0, to a skill that is not there
+    assert (sent.variable, sent.operand.value, dosing.realized_by) == ("Volume", 1.0, ())
     specialization = _reading("c04-specialization-superset").capability("CapabilityDescription/AuxiliaryCapabilities/NeedlePositioning")
     (general,) = specialization.generalized_by
     assert general.target == ("https://smartproductionlab.aau.dk/aas/fixtures/c04-specialization-superset/component/"

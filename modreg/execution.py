@@ -15,10 +15,10 @@ from typing import Iterator, Optional
 
 from modplan.execution import (
     And, Condition, Effect, Exists, Finding, FixedSubject, Fluent, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
-    Reading, State, SubjectRef, When, Vocabulary, degree, piecewise, read,
+    Reading, RequirementSubject, State, SubjectRef, When, Vocabulary, degree, piecewise, read,
 )
 
-from . import execution_levels, execution_translation
+from . import execution_call, execution_levels
 from .environment import Environment, children, semantic_id
 from .ontology import Finding as Line
 
@@ -26,7 +26,7 @@ SEVERITIES = {
     "operand.type": "error", "operator.cardinality": "error", "operator.unchanged": "error", "operator.during": "error",
     "operator.equal-measured": "warning", "formula.linear": "error", "effect.conflict": "error", "effect.target": "error",
     "declaration.vocabulary": "error", "declaration.kind": "error", "declaration.missing": "error",
-    "constraint.state": "error", "translation.realized-by": "error",
+    "constraint.state": "error", "call.realized-by": "error", "call.coverage": "error",
     "level.widening": "error", "level.incomplete": "warning",
     "dynamics.rate-missing": "error", "dynamics.operator": "error", "dynamics.event-rate": "error",
     "derivation.target": "error", "derivation.value-type": "error", "derivation.missing": "error",
@@ -60,7 +60,8 @@ RULES = {
     "declaration.kind": "more than one mapping sinks into the variable, or one into a derived variable",
     "declaration.missing": "the subject's property is not declared",
     "constraint.state": "a BasicConstraint names a state property",
-    "translation.realized-by": "a capability with a Translation is not realized by exactly one Operation",
+    "call.realized-by": "a capability with a Call is not realized by exactly one Operation",
+    "call.coverage": "the Call does not send exactly the inputs of the Operation, or names what is not its output",
     "level.widening": "a specialization widens or contradicts the capability it specializes",
     "level.incomplete": "a specialization lacks a term of the capability it specializes",
     "dynamics.rate-missing": "a Process's effect has no Rate",
@@ -99,7 +100,7 @@ def validate(environment: dict, vocabulary: Optional[Vocabulary] = None) -> list
     model = _Model(Environment(environment), reading, vocabulary)
     found = [*reading.findings]
     for rule in (operand_types, operators, equal_on_measured, linear_formulas, effect_conflicts, declarations_missing,
-                 declaration_vocabulary, declaration_kinds, constraints_on_state, translations, specialization,
+                 declaration_vocabulary, declaration_kinds, constraints_on_state, calls, specialization,
                  dynamics, derivations, goals, type_elements, declaration_types):
         found += rule(model)
     return sorted(set(found), key=lambda f: (f.path, f.code))
@@ -222,6 +223,7 @@ def _atoms(terms, phase: str, subjects: tuple) -> Iterator[Atom]:
             yield from _atoms(term.then, phase, subjects)
         elif isinstance(term, OneOf):
             for outcome in term.outcomes:
+                yield from _atoms(outcome.condition, "post", subjects)      # D40: what selects it, after the action
                 yield from _atoms(outcome.effects, phase, subjects)
 
 
@@ -269,7 +271,11 @@ def operators(model: _Model) -> list[Finding]:
             found.append(_finding("operator.unchanged", term.path))
         if atom.phase == "during" and term.op != "assign":
             found.append(_finding("operator.during", term.path))
-        if known is not None and not _suits(term.op, known.cardinality, known.value_type):
+        # D40: in/notin of a number with a requirement subject (bound to a Range) as the operand: within it.
+        ranged = term.op in ("in", "notin") and isinstance(term.operand, SubjectRef) and \
+            term.operand.index < len(atom.subjects) and isinstance(atom.subjects[term.operand.index], RequirementSubject)
+        if known is not None and not (ranged and known.value_type == "number") and \
+                not _suits(term.op, known.cardinality, known.value_type):
             found.append(_finding("operator.cardinality", term.path))
     return found
 
@@ -436,11 +442,11 @@ def _constrained(container: dict, model: _Model) -> list[Optional[str]]:
     return found
 
 
-# ── Translations and levels ──────────────────────────────────────────────────
+# ── Calls and levels ──────────────────────────────────────────────────
 
-def translations(model: _Model) -> list[Finding]:
-    """[`translation.realized-by`] (section 9): see ``execution_translation``."""
-    return [f for c in model.reading.capabilities for f in execution_translation.check(c, model.environment)]
+def calls(model: _Model) -> list[Finding]:
+    """[`call.realized-by`] and [`call.coverage`] (section 9, D40): see ``execution_call``."""
+    return [f for c in model.reading.capabilities for f in execution_call.check(c, model.environment)]
 
 
 def specialization(model: _Model) -> list[Finding]:

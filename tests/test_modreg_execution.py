@@ -1,7 +1,7 @@
 """modreg's validator of the execution model (``modreg.execution``) against the shared fixtures in aas-model
 (``tests/fixtures/execution/``, sections 11 and 15 of its ``docs/execution-model.md``), aas-model's example AASs, and the edge
 cases of its rules that the fixtures do not reach. Needs aas-model beside this repository (or $AAS_MODEL), the lab vocabulary
-and rdflib. `translation.coverage` (fixture d27) is the line planner's compiler's, not modreg's."""
+and rdflib."""
 from __future__ import annotations
 
 import copy
@@ -39,8 +39,8 @@ def test_a_valid_fixture_has_no_findings(name):
     assert _findings(name) == []
 
 
-# What the shared fixtures test that is not modreg's: the Translations' coverage is checked by the line planner's compiler.
-NOT_MODREGS = {"d27-translation-coverage"}
+# What the shared fixtures test that is not modreg's: none since D40 (the Call is declarative, so modreg checks its coverage).
+NOT_MODREGS: set[str] = set()
 
 
 STALE: dict[str, str] = {}
@@ -59,15 +59,15 @@ def _codes_of_section_11() -> set[str]:
     return set(re.findall(r"^\| `([a-z]+\.[a-z-]+)` \| (?:error|warning)", table, re.MULTILINE))
 
 
-def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_all_but_coverage():
+def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_checks_them():
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
     # draft 10: reference.type-element, reference.meaning, declaration.type (d48 to d50)
     assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 41
     assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "operand.type", "structure.kind", "structure.operand"]   # d39, d45, d42, d44
     assert len(INVALID) == 46
-    assert codes - {"translation.coverage"} <= set(execution.RULES)
-    assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes - {"translation.coverage"}
+    assert codes <= set(execution.RULES)
+    assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes
 
 
 # ── the examples ─────────────────────────────────────────────────────────────

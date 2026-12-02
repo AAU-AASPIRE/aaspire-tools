@@ -3,7 +3,7 @@ model (``docs/execution-model.md``), and the findings where the model is not as 
 
 Every class that section 15 (the canonical reading) states has a ``to_canonical()`` that gives exactly that JSON: IRIs
 written with the prefixes ``lab:``, ``exec:`` and ``fixture:``, terms in idShort order. What the validator needs and the
-canonical reading leaves out (the ``path`` of every element, RealizedBy and GeneralizedBy, the Translation, the property
+canonical reading leaves out (the ``path`` of every element, RealizedBy and GeneralizedBy, the Call, the property
 set, the number of mappings that sink into a variable) is in the fields beside.
 """
 
@@ -131,12 +131,14 @@ class VariableRef:
 
 @dataclass(frozen=True)
 class Parameter:
-    """An Operation variable: ``operation`` is the idShort path of the Operation, ``variable`` the variable's idShort."""
+    """An Operation variable: ``operation`` is the idShort path of the Operation, ``variable`` the variable's idShort;
+    ``output`` where it is an output (D40: what the call answered, known once the action has run)."""
     operation: str
     variable: str
+    output: bool = False
 
     def to_canonical(self) -> dict:
-        return {"parameter": {"operation": self.operation, "variable": self.variable}}
+        return {"parameter": {"operation": self.operation, "variable": self.variable, **({"output": True} if self.output else {})}}
 
 
 @dataclass(frozen=True)
@@ -361,13 +363,16 @@ class When:
 
 @dataclass(frozen=True)
 class Outcome:
-    id: str                                                 # the idShort the Translation's Reply names
+    id: str                                                 # its idShort
     meaning: Optional[str]
     effects: tuple["Term", ...]
     path: str = ""
+    condition: tuple["Term", ...] = ()                      # D40: what selects it, on the state after the action
 
     def to_canonical(self) -> dict:
-        return {"id": self.id, "meaning": _compact(self.meaning), "effects": [t.to_canonical() for t in self.effects]}
+        return {"id": self.id, "meaning": _compact(self.meaning),
+                **({"condition": [t.to_canonical() for t in self.condition]} if self.condition else {}),
+                "effects": [t.to_canonical() for t in self.effects]}
 
 
 @dataclass(frozen=True)
@@ -402,10 +407,23 @@ class CapabilityProperty:
 
 
 @dataclass(frozen=True)
-class Translation:
-    """The Lua of the behaviour tree's Translation, as text."""
-    call: Optional[str]
-    reply: Optional[str]
+class CallInput:
+    """One input of a Call (D40): the Operation's variable it is sent to (its idShort; ``target`` the variable's idShort path,
+    None where the reference resolves to nothing) and its operand; ``uuid`` where the uuid of the operand's IRI is sent."""
+    variable: Optional[str]
+    target: Optional[str]
+    operand: Optional["Operand"]
+    uuid: bool = False
+    path: str = ""
+
+
+@dataclass(frozen=True)
+class Call:
+    """How the behaviour tree calls the realizing Operation (D40, replacing the Lua Translation): an operand per input, the
+    output and value that say it succeeded, the output with an error code (each an output's idShort path)."""
+    inputs: tuple[CallInput, ...] = ()
+    success: Optional[tuple[Optional[str], Optional["Literal"]]] = None
+    error_code: Optional[str] = None
     path: str = ""
 
 
@@ -428,7 +446,7 @@ class Capability:
     cost: Optional[Operand] = None                          # draft 2 (5.8)
     realized_by: tuple[ModelReference, ...] = ()
     generalized_by: tuple[ModelReference, ...] = ()
-    translation: Optional[Translation] = None
+    call: Optional[Call] = None
     properties: tuple[CapabilityProperty, ...] = ()
 
     def to_canonical(self) -> dict:
