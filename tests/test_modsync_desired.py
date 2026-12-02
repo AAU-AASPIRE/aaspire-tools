@@ -70,6 +70,22 @@ def test_the_aas_describes_what_the_module_spec_states(path):
     assert stated(found) == stated(spec)
 
 
+def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
+    """D40: a step's Binding is a Value, a SourceElement (a parameter, or an earlier step's Output) or a Formula over those;
+    read from the AAS alone, each is what the module spec writes."""
+    data = yaml.safe_load(FILLING.read_text())
+    data["composites"]["Dispensing"]["execute"] = [
+        {"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
+        "Home", "Weigh", {"MoveAxis": {"Position": "min(60.0, max(0.0, Weigh.Weight))"}, "as": "Back"}]
+    spec = ModuleSpec.model_validate(data)
+    found = described(*aas(spec), spec.module, spec.package, spec.opcua_root)
+    steps = {s.name: s.bind for s in found.composites["Dispensing"].execute}
+    assert steps["Dispense"] == {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}
+    assert steps["Back"] == {"Position": "min(60.0, max(0.0, Weigh.Weight))"}
+    assert found.composites["Dispensing"].results == {"Weight": "Weigh.Weight"}
+    assert stated(found) == stated(spec)
+
+
 def test_a_delivered_module_is_what_its_aas_describes(delivered, delivered_record):
     reading = read(FakeForte(filling()), "pi", 61499, *delivered, record_=delivered_record)
     assert reading.differences.empty, reading.differences.lines()

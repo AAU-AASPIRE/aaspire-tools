@@ -57,6 +57,8 @@ from modgen.spec import (AllOf, AnyOf, Capability as CapabilitySpec, CapabilityP
 from modsync.compare import Drift, expected, expected_values
 from modsync.device import Snapshot, literal
 
+from modgen import binding
+
 from . import model
 from .conditions import skill_conditions
 from .authoring import (
@@ -364,6 +366,7 @@ class Describer:
         # declarations its terms make (the Knowledge of the AASs), once the capabilities are described.
         self.written = None
         self.signal_states = {}                                 # (item, variable) -> a signal a primitive's Conditions read
+        self.handed = {}                                        # (flow, "<step>.<result>") -> the Output a later step is handed
         self.opcua = opcua or f"opc.tcp://{spec.targets[target].host}:4840"
         self.namespace = 1                                      # of the module's nodes on its OPC UA server
         self.actions: dict[str, OpcuaAction] = {}
@@ -525,6 +528,37 @@ class Describer:
         below = lambda id_short, *more: (*inside, (SMC, "Steps"), (SMC, id_short), *more)    # noqa: E731
         everything = list(walk(self.spec.composites[owner.split(".")[0]].execute)) if owner.split(".")[0] in self.spec.composites else []
         parameters = self.spec.composites[owner.split(".")[0]].parameters if owner.split(".")[0] in self.spec.composites else {}
+        # The results of steps that a later step is handed (D40: <step>.<result>, or named in a formula): each is an Output of
+        # the step that gives it, which the binding refers to (self.handed: (owner, "<step>.<result>") -> that Output).
+        used = {name for s in walk(sequence) for v in s.bind.values()
+                for name in ([v] if binding.kind(v, parameters) == "result" else
+                             binding.parse(v).names if binding.kind(v, parameters) == "formula" else ())
+                if name not in parameters}
+
+        def handed(step_, p, v, declared_):
+            """The StepBinding of the input ``p`` of ``step_``, handed ``v``: a Value, a SourceElement (a parameter of the
+            command, an earlier step's Output) or a Formula over those."""
+            bound = arso.StepBinding(Name=arso.Name(value=p), InputReference=arso.InputReference(value=of_skill(step_.skill, p)))
+            how = binding.kind(v, parameters) if isinstance(v, str) else "constant"
+            source = lambda name: own(name) if name in parameters else self.handed[(owner, name)]  # noqa: E731
+            if how in ("parameter", "result"):
+                bound.SourceElement = arso.SourceElement(value=source(v))
+            elif how == "formula":
+                from aas_model.submodel_templates.execution import FormulaOperand, formula_term
+
+                formula = binding.parse(v)
+                written = binding.DOTTED.sub(lambda m: binding.pin(m.group(0)), v)
+                made_ = formula_term(FormulaOperand.of(written, **{binding.pin(n): source(n) for n in formula.names}).typed(
+                    unit=declared_[p].unit))
+                for argument, name in zip(made_.Arguments.value, formula.names):
+                    argument.display_name = {"en": name}                       # as the spec writes it (Weigh.Weight)
+                bound.Formula = made_
+            else:
+                # As the module runs it, else as bound (not the skill's default).
+                bound.Value = arso.Value(
+                    value=text(current(f"{owner}.{step_.name}.{p}", declared_[p].model_copy(update={"default": v}), self.snap)),
+                    value_type=XSD[declared_[p].type])
+            return bound
 
         def condition(c, order: int | None = None) -> arso.FlowCondition:
             """A comparison, or a group of them (all, any), in the planner's elements."""
@@ -595,26 +629,22 @@ class Describer:
             made.supplemental_semantic_ids = [f"{concept}/{step.name}"]
             bindings = arso.Bindings()
             for p, v in step.bind.items():
-                bound = arso.StepBinding(Name=arso.Name(value=p), InputReference=arso.InputReference(value=of_skill(step.skill, p)))
-                if isinstance(v, str):
-                    bound.SourceElement = arso.SourceElement(value=own(v))
-                else:
-                    # As the module runs it, else as bound (not the skill's default).
-                    bound.Value = arso.Value(
-                        value=text(current(f"{owner}.{step.name}.{p}", declared[p].model_copy(update={"default": v}), self.snap)),
-                        value_type=XSD[declared[p].type])
-                put(bindings.StepBinding, f"Binding_{len(bindings.StepBinding):04d}", bound)
+                put(bindings.StepBinding, f"Binding_{len(bindings.StepBinding):04d}", handed(step, p, v, declared))
             if bindings.StepBinding:
                 made.Bindings = bindings
             outputs = arso.Outputs()
-            for output, source in (results or {}).items():
-                of, _, inner = source.partition(".")
-                if of == step.name:
-                    io = result_input(self.spec, step.skill, inner)
-                    put(outputs.StepOutput, f"Output_{len(outputs.StepOutput):04d}", arso.StepOutput(
-                        OutputId=arso.OutputId(value=output), Name=arso.Name(value=output),
-                        DataType=arso.DataType(value="boolean" if io.type == "BOOL" else "number"),
-                        Unit=arso.Unit(value=io.unit or ""), ResultReference=arso.ResultReference(value=of_skill(step.skill, inner))))
+            # What the command gives of the step (OutputId: its output), then what only later steps are handed (no OutputId).
+            given = [(output, source) for output, source in (results or {}).items() if source.partition(".")[0] == step.name]
+            given += [("", name) for name in sorted(used) if name.partition(".")[0] == step.name and name not in dict(given).values()]
+            for output, source in given:
+                inner = source.partition(".")[2]
+                io = result_input(self.spec, step.skill, inner)
+                oid = f"Output_{len(outputs.StepOutput):04d}"
+                put(outputs.StepOutput, oid, arso.StepOutput(
+                    OutputId=arso.OutputId(value=output), Name=arso.Name(value=output or source),
+                    DataType=arso.DataType(value="boolean" if io.type == "BOOL" else "number"),
+                    Unit=arso.Unit(value=io.unit or ""), ResultReference=arso.ResultReference(value=of_skill(step.skill, inner))))
+                self.handed[(owner, source)] = path(where, *at, *inside, (SMC, "Steps"), (SMC, id_short), (SMC, "Outputs"), (SMC, oid))
             if outputs.StepOutput:
                 made.Outputs = outputs
             self.step_variables(step, f"{node}/{step.name}", f"{key}_{step.name}", f"{concept}/{step.name}")

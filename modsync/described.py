@@ -156,20 +156,32 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
         value = str(raw).strip().lower() == "true" if get(expected, "DataType") == "boolean" else float(raw)
         return Comparison.model_construct(operand=what, op=get(element, "Operator"), value=value)
 
-    def sequence(steps_: dict | None, operation: dict | None, results: dict[str, str] | None = None) -> list:
+    def sequence(steps_: dict | None, operation: dict | None, results: dict[str, str] | None = None,
+                 where: tuple = ("Steps",), given_: dict | None = None) -> list:
         """The steps below ``steps_`` in their Order. A step's Bindings hand each input of its skill
-        a constant (Value) or a parameter of the skill it is a step of (SourceElement: an input
-        variable of ``operation``); its Outputs say which results of the command it gives. A step of
+        a constant (Value), a parameter of the skill it is a step of (SourceElement: an input
+        variable of ``operation``), an earlier step's Output (SourceElement) or a Formula over those
+        (D40); its Outputs with an OutputId say which results of the command it gives. A step of
         the kind parallel holds Branches, a decision a Condition and two Branches, a conditional a
-        Condition and its own Steps."""
+        Condition and its own Steps. ``where`` is the path of ``steps_`` in the flow, ``given_`` the
+        Outputs read so far (their path -> "<step>.<result>")."""
         inputs = {v["idShort"]: parameter(v) for v in variables(operation, "inputVariables")}
+        given_ = {} if given_ is None else given_
+
+        def source(reference: dict | None):
+            """What a reference hands: an input of the skill, or an earlier step's result (<step>.<result>)."""
+            keys = target(reference)
+            # The longest path that ends the reference: a step in a branch ends with what a step of the flow does too.
+            done = max(((len(path_), r) for path_, r in given_.items() if tuple(keys[-len(path_):]) == path_), default=(0, None))[1]
+            return done if done is not None else (keys or [None])[-1]
         get = lambda element, name_: (at(element, name_) or {}).get("value")  # noqa: E731
         found = []
         for step in sorted(children(steps_), key=lambda s: int(get(s, "Order") or 0)):
             name_, kind = get(step, "NodeId") or step["idShort"], get(step, "Kind") or "step"
             if kind not in RUNS:
                 raise NotDescribed(f"step {name_} is of the kind {kind}, which the control of this module cannot run")
-            branches = [sequence(at(b, "Steps"), operation, results)
+            here_ = (*where, step["idShort"])
+            branches = [sequence(at(b, "Steps"), operation, results, (*here_, "Branches", b["idShort"], "Steps"), given_)
                         for b in sorted(children(at(step, "Branches")), key=lambda b: int(get(b, "Order") or 0))]
             if kind == "parallel":
                 found.append(Parallel.model_construct(name=name_, branches=branches))
@@ -177,7 +189,7 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
             if kind in ("decision", "conditional"):
                 if kind == "decision" and len(branches) != 2:
                     raise NotDescribed(f"step {name_}: a decision has two branches, not {len(branches)}")
-                then, otherwise = (branches[0], branches[1]) if kind == "decision" else (sequence(at(step, "Steps"), operation, results), [])
+                then, otherwise = (branches[0], branches[1]) if kind == "decision" else (sequence(at(step, "Steps"), operation, results, (*here_, "Steps"), given_), [])
                 found.append(Decision.model_construct(name=name_, condition=condition(at(step, "Condition"), f"step {name_}"),
                                                       then=then, otherwise=otherwise))
                 continue
@@ -190,7 +202,20 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
                 if key not in skills[skill].parameters:
                     raise NotDescribed(f"step {name_}: {skill} has no parameter {key}")
                 declared_ = skills[skill].parameters[key]
-                handed = (target(at(given, "SourceElement")) or [None])[-1]
+                formula = at(given, "Formula")
+                if formula is not None:
+                    names = [source({"value": a.get("second")}) for a in (at(formula, "Arguments") or {}).get("value") or []]
+                    text = re.sub(r"\$(\d+)", lambda m: names[int(m.group(1))], str(get(formula, "Text") or ""))
+                    unknown = [n for n in names if n not in inputs and n not in given_.values()]
+                    if unknown:
+                        raise NotDescribed(f"step {name_}: the formula of {key} reads {', '.join(map(str, unknown))}, "
+                                           "neither a parameter of the skill nor an earlier step's result")
+                    bind[key] = text
+                    continue
+                handed = source(at(given, "SourceElement"))
+                if handed in given_.values():
+                    bind[key] = handed                      # an earlier step's result
+                    continue
                 if handed is not None and handed not in inputs:
                     raise NotDescribed(f"step {name_}: {key} is handed {handed}, which the skill does not take")
                 if handed is None and str(get(given, "Value") or "").strip() == "":
@@ -210,7 +235,8 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
                 inner = (target(at(given, "ResultReference")) or [None])[-1]
                 if inner not in skills[skill].results:
                     raise NotDescribed(f"step {name_}: {skill} has no result {inner}")
-                if results is not None:
+                given_[(*here_, "Outputs", given["idShort"])] = f"{name_}.{inner}"
+                if results is not None and get(given, "OutputId"):  # without one: only a later step is handed it
                     results[get(given, "OutputId")] = f"{name_}.{inner}"
             found.append(Step(skill=skill, name=name_, bind=bind))
         return found
