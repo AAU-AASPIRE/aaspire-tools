@@ -2,6 +2,11 @@
 planner writes into the product's recipe: per step, the module that carries it out, its skill and
 what each input of the skill is handed (a process parameter of the product, or a constant).
 
+What each input is handed follows from the Call of the capability the skill realizes (D40, 4.13 step 4): an input the
+Call sends a requirement of the product is bound to the process parameter of the step with that meaning. The rest of the
+Call is not copied: what the station holds (changed by reconfiguration), the unit's state and what the planner resolves
+per action, the tree reads or the plan gives. A capability without a Call keeps the recipe's bindings.
+
 The product's AAS is the general recipe and names no equipment; the process AAS binds it to one line.
 Until the planner writes the process AAS itself, the planner's bindings in the recipe are where this
 reads them; the registration service writes the process AAS after the planner saves
@@ -100,6 +105,16 @@ def line_for(product: dict, lines: list[dict], resources: dict[str, dict]) -> di
     return fitting[0]
 
 
+def _element(env: dict, keys: tuple[tuple[str, str], ...]) -> dict | None:
+    """The element ``keys`` (from its submodel's id) names in ``env``."""
+    if not keys:
+        return None
+    node = next((s for s in env["submodels"] if s["id"] == keys[0][1]), None)
+    for _, value in keys[1:]:
+        node = at(node, value) if node else None
+    return node
+
+
 def members(line: dict) -> set[str]:
     """The assets a line's Hierarchical Structures name, at any depth."""
     found = set()
@@ -116,6 +131,28 @@ def members(line: dict) -> set[str]:
     return found
 
 
+def call_bindings(resource: dict, skill: tuple[tuple[str, str], ...], process: dict | None) -> list[tuple[str, tuple]] | None:
+    """What the Call of the capability ``skill`` realizes hands its inputs from the product: (input, the keys of the process
+    parameter of the step, ``process``, with the requirement's meaning), in the Call's order. None: no capability the skill
+    realizes has a Call."""
+    from modplan.execution import RequirementSubject, SubjectRef, read
+    from .plancheck import semantic_ids
+    found = next((c for c in read(resource).capabilities
+                  if c.call is not None and any(r.keys == skill for r in c.realized_by)), None)
+    if found is None:
+        return None
+    parameters = {m: e for e in children(at(process, "ProductParameters")) for m in semantic_ids(e)} if process else {}
+    bound = []
+    for given in found.call.inputs:
+        operand = given.operand
+        if given.uuid or not isinstance(operand, SubjectRef) or not 0 <= operand.index < len(found.subjects):
+            continue
+        subject = found.subjects[operand.index]
+        if isinstance(subject, RequirementSubject) and subject.meaning in parameters and given.variable:
+            bound.append((given.variable, parameters[subject.meaning]["idShort"]))
+    return bound
+
+
 def process_of(product: dict, line: dict, resources: dict[str, dict], status: str = "Draft") -> dict:
     """The process AAS (an environment) of ``product`` on ``line``: a step binding per bound step of
     the recipe, and the plan check's result as its Validation. A step without a module is left
@@ -124,12 +161,22 @@ def process_of(product: dict, line: dict, resources: dict[str, dict], status: st
     product_id, line_id = shell_of(product)["id"], shell_of(line)["id"]
     id_short = f"{short(product)}On{short(line)}AAS"
     steps = {}
+    by_id = {shell_of(env)["id"]: env for env in resources.values()}
     for path, step in steps_of(recipe):
         resource, skill = keys_of(at(step, "Resource")), keys_of(at(step, "Skill"))
         if not resource or not skill:
             continue
+        given_by = children(at(step, "Bindings"))
+        process = keys_of(at(step, "ProcessReference"))
+        derived = call_bindings(by_id[resource[0][1]], skill, _element(product, process)) if resource[0][1] in by_id else None
+        if derived is not None:                     # from the Call: the product's process parameters
+            given_by = [{"value": [{"idShort": "Name", "modelType": "Property", "value": name},
+                                   {"idShort": "SourceElement", "modelType": "ReferenceElement", "value": {"keys": [
+                                       {"type": t, "value": v} for t, v in (*process, ("SubmodelElementCollection", "ProductParameters"),
+                                                                            ("Property", parameter))]}}]}
+                        for name, parameter in derived]
         inputs = {}
-        for i, given in enumerate(children(at(step, "Bindings"))):
+        for i, given in enumerate(given_by):
             name = (at(given, "Name") or {}).get("value", "")
             source, constant = keys_of(at(given, "SourceElement")), (at(given, "Value") or {}).get("value", "")
             inputs[f"Binding_{i:04d}"] = b.InputBinding(

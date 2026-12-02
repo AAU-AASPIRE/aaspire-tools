@@ -1,5 +1,6 @@
-"""modreg.process: a product's process AAS on a line, from the bindings the process sequence planner
-writes into the product's recipe; the reference vial on the example line, bound as the planner binds it."""
+"""modreg.process: a product's process AAS on a line, from the modules and skills the process sequence planner
+writes into the product's recipe, each input bound as the Call of the capability says; the reference vial on the
+example line, bound as the planner binds it."""
 import copy
 from pathlib import Path
 import sys
@@ -98,6 +99,23 @@ def test_the_planners_bindings_make_the_process_aas_of_the_product_on_its_line(l
     # The plan check followed them: the recipe fits the line.
     validation = submodel(env, "Validation")
     assert at(validation, "Result")["value"] == "Fits" and children(at(validation, "Findings")) == []
+
+
+def test_what_a_step_hands_its_skill_follows_from_the_call(line):
+    """D40: the planner only chooses the module and its skill; the Call of the capability the skill realizes says what the
+    product hands it (Dispensing's Volume is the required FillVolume). A binding the planner wrote is not what counts."""
+    resources, products, system = line
+    unbound = {name: (module, skill, []) for name, (module, skill, _) in BOUND.items()}
+    wrong = {**BOUND, "Filling": ("FillingModuleAAS", "Dispensing", [("Volume", None, "9.0")])}
+    for bound in (unbound, wrong):
+        product = planned(products["Vial2mLAAS"], bound)
+        env = process_of(product, system, resources)
+        filling = at(submodel(env, "Bindings"), "Filling")
+        assert [at(b, "Name")["value"] for b in children(at(filling, "Bindings"))] == ["Volume"]
+        volume = at(filling, "Bindings", "Binding_0000")
+        envs = [product, env, *resources.values()]
+        assert resolve(envs, at(volume, "SourceElement")["value"])["idShort"] == "FillVolume" and at(volume, "Value") is None
+        assert at(submodel(env, "Validation"), "Result")["value"] == "Fits"
 
 
 def test_what_does_not_fit_is_the_validation_and_a_recipe_without_bindings_is_refused(line):
