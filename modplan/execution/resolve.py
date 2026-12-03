@@ -16,7 +16,7 @@ from typing import Mapping, Optional
 from aas_model.constants import LAB
 from modplan import grammar
 
-from .model import Capability, Element, FixedSubject, Fluent, FormulaOperand, Literal, State, SubjectRef
+from .model import Capability, Element, FixedSubject, Fluent, FormulaOperand, Literal, State, SubjectRef, split_identity
 
 # What only a reading through the frame chain gives: the planner resolves it.
 THROUGH_FRAMES = {f"{LAB}AbsoluteZ": 2}                  # meaning -> the axis of the composed pose (X 0, Y 1, Z 2)
@@ -71,17 +71,17 @@ def _read(envs: list[dict], aas: str, path: str, meaning: Optional[str]) -> floa
     from modreg import frames                            # where the frame chain is composed
     from modsync.aasjson import at, submodel
     if "#" in path:                                     # an element of another AAS: <submodel id>#<idShortPath>
-        held, path = path.split("#", 1)
+        held, parts = split_identity(path)
         env = frames._env(envs, held)
         aas = env["assetAdministrationShells"][0]["id"]
         sm = next((s for s in env["submodels"] if s["id"] == held), None)
     else:
         env = frames._env(envs, aas)
-        first, path = path.split("/", 1)
+        first, *parts = path.split("/")
         sm = submodel(env, first)
     if meaning in THROUGH_FRAMES:
-        return round(frames.where(envs, aas, path.rsplit("/", 1)[-1]).position[THROUGH_FRAMES[meaning]], 9)
-    element = at(sm or {}, *path.split("/"))
+        return round(frames.where(envs, aas, parts[-1]).position[THROUGH_FRAMES[meaning]], 9)
+    element = at(sm or {}, *parts)
     if element is None or element.get("value") in (None, ""):
         raise Unresolved(f"{aas} has no value at {path}")
     return float(element["value"])

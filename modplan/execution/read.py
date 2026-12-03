@@ -24,7 +24,7 @@ from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
     Finding, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
     Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Call, CallInput, Variable,
-    VariableRef, Violations, When,
+    VariableRef, Violations, When, element_identity,
 )
 from modplan.execution.vocabulary import Vocabulary
 
@@ -258,15 +258,14 @@ class _Reader:
             return target.aas
         if target.kind == "submodel":
             return target.submodel["id"]
-        return f"{target.submodel['id']}#{'/'.join(target.path[1:])}"
+        return element_identity(target.submodel["id"], target.path[1:])
 
     @staticmethod
     def identity_of_keys(keys: list[dict]) -> str:
         """The identity a reference names, resolved or not."""
         if keys[0]["type"] == "AssetAdministrationShell":
             return keys[0]["value"]
-        rest = "/".join(k["value"] for k in keys[1:])
-        return f"{keys[0]['value']}#{rest}" if rest else keys[0]["value"]
+        return element_identity(keys[0]["value"], [k["value"] for k in keys[1:]])
 
     def render(self, target: _Target, count: int, home: str) -> str:
         """The first ``count`` parts of the target's path: from the submodel's idShort within the AAS ``home``, else as an
@@ -274,7 +273,7 @@ class _Reader:
         parts = target.path[:count]
         if home in self.owners.get(target.submodel["id"], ()):
             return "/".join(parts)
-        return f"{target.submodel['id']}#{'/'.join(parts[1:])}"
+        return element_identity(target.submodel["id"], parts[1:])
 
     # ── the elements that are read ───────────────────────────────────────────
 

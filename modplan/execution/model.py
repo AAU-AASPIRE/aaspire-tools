@@ -43,6 +43,47 @@ def _compact(iri: Optional[str]) -> Optional[str]:
     return None if iri is None else compact(iri)
 
 
+# ── Identities (section 13) ──────────────────────────────────────────────────
+# An element is named `<submodel id>#<idShortPath>`, the idShortPath as the AAS API defines it (IDTA-01002 Part 2,
+# `IdShortPath`, `PathItem`): idShorts joined by `.`, an item of a SubmodelElementList as `[n]`
+# (`Measurements.Coordinates.TransferPoint`, `Steps[0].Value`), as the DMP names the state it projects.
+
+_PATH_ITEM = re.compile(r"\.?([A-Za-z][A-Za-z0-9_]*)|\[([0-9]+)\]")
+
+
+def id_short_path(parts) -> str:
+    """The idShortPath of the parts of a path below a submodel (an item of a list is its index, `"0"`)."""
+    out = ""
+    for part in parts:
+        part = str(part)
+        out += f"[{part}]" if part.isdigit() else (f".{part}" if out else part)
+    return out
+
+
+def path_parts(path: str) -> list[str]:
+    """The parts of an idShortPath, a list item as its index: `Steps[0].Value` -> `["Steps", "0", "Value"]`."""
+    parts, at = [], 0
+    while at < len(path):
+        found = _PATH_ITEM.match(path, at)
+        if found is None or (at == 0 and path.startswith(".")):
+            raise ValueError(f"not an idShortPath: {path!r}")
+        parts.append(found.group(1) or found.group(2))
+        at = found.end()
+    return parts
+
+
+def element_identity(submodel_id: str, parts) -> str:
+    """`<submodel id>#<idShortPath>`; the submodel's id where there are no parts."""
+    path = id_short_path(parts)
+    return f"{submodel_id}#{path}" if path else submodel_id
+
+
+def split_identity(identity: str) -> tuple[str, list[str]]:
+    """The submodel id and the path parts of an element's identity."""
+    held, _, path = identity.partition("#")
+    return held, (path_parts(path) if path else [])
+
+
 # ── Findings ─────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)

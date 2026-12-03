@@ -12,7 +12,7 @@ from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, Finding,
     FixedSubject, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, MetricValue, Metric, ModelReference, Not, OneOf, Or,
     Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Call, CallInput, Variable,
-    VariableRef, Violations, When, compact,
+    VariableRef, Violations, When, compact, element_identity, id_short_path, path_parts, split_identity,
 )
 from modplan.execution.read import read
 from modplan.execution.kinds import kind, kinds
@@ -24,5 +24,5 @@ __all__ = [
     "Exists", "Finding", "FixedSubject", "Fluent", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
     "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading", "Unresolved", "needs_plan", "planned",
     "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Call", "CallInput", "Variable", "VariableRef", "Violations",
-    "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "kind", "kinds", "parse", "piecewise", "read",
+    "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "element_identity", "id_short_path", "path_parts", "split_identity", "kind", "kinds", "parse", "piecewise", "read",
 ]

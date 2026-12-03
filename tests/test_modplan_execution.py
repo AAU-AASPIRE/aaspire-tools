@@ -69,7 +69,7 @@ def test_a_reading_has_what_the_validator_needs_beside_the_canonical_form():
     specialization = _reading("c04-specialization-superset").capability("CapabilityDescription/AuxiliaryCapabilities/NeedlePositioning")
     (general,) = specialization.generalized_by
     assert general.target == ("https://smartproductionlab.aau.dk/aas/fixtures/c04-specialization-superset/component/"
-                              "submodels/CapabilityDescription#AuxiliaryCapabilities/Positioning/Capability")
+                              "submodels/CapabilityDescription#AuxiliaryCapabilities.Positioning.Capability")
     assert specialization.pre[0].path.endswith("ConditionSet/Pre/Term_00")
     mappings = {k.property.rsplit("/", 1)[-1]: k.mappings for k in _reading("c02-knowledge").knowledge}
     assert mappings == {"Location": 0, "ContentVolume": 0, "AbsoluteX": 1}

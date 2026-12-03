@@ -16,6 +16,8 @@ from modplan.execution import (
     And, Capability, Condition, Effect, Finding, FixedSubject, Fluent, Literal, Reading, RuntimeSubject,
 )
 
+from modplan.execution import split_identity
+
 from .environment import Environment
 
 PHASES = ("pre", "invariant", "post", "start", "during", "end")
@@ -35,11 +37,13 @@ def check(reading: Reading, environment: Environment) -> list[Finding]:
 
 def _general(reading: Reading, environment: Environment, identity: Optional[str]) -> Optional[Capability]:
     """The capability a GeneralizedBy names (the identity of its ``Capability`` element, ``<submodel id>#<path>``)."""
-    submodel, _, path = (identity or "").partition("#")
+    if not identity:
+        return None
+    submodel, parts = split_identity(identity)
     if submodel not in environment.submodels:
         return None
-    container = path.rsplit("/", 1)[0] if path.rsplit("/", 1)[-1] == "Capability" else path
-    wanted = f"{environment.submodels[submodel].get('idShort', '')}/{container}"
+    container = parts[:-1] if parts and parts[-1] == "Capability" else parts
+    wanted = "/".join([environment.submodels[submodel].get("idShort", ""), *container])
     return next((c for c in reading.capabilities if c.path == wanted and c.aas in environment.owners.get(submodel, ())), None)
 
 
