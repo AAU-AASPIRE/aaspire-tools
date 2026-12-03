@@ -44,17 +44,18 @@ def test_what_a_module_is_made_of():
     assert move["parameters"] == {"Position": {"type": "LREAL", "default": 0.0, "minimum": 0.0, "maximum": 60.0}}
     assert found["skills"]["Weigh"]["results"] == ["Weight"]
     dispensing = found["composites"]["Dispensing"]
-    assert dispensing["offered"] and dispensing["results"] == {"Weight": "Weigh.Weight"}
+    assert dispensing["offered"] and dispensing["results"] == {"FillWeight": "Weigh.Weight", "ContentVolume": "Weigh.Weight / Density"}
     assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
+                                        "Density": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 2.0},
                                         "NestPosition": {"type": "LREAL", "default": 70.0, "minimum": 60.0, "maximum": 70.0},
                                         "RimHeight": {"type": "LREAL", "default": 35.0, "minimum": 20.0, "maximum": 60.0},
                                         "InsertDepth": {"type": "LREAL", "default": 5.0, "minimum": 0.0, "maximum": 10.0}}
-    assert [s["skill"] for s in dispensing["execute"]] == ["MoveAxis", "Dispense", "Home", "Weigh"]
+    assert [s["skill"] for s in dispensing["execute"]] == ["Tare", "MoveAxis", "Dispense", "Home", "Weigh"]
     # The step has a name of its own and where it goes: a formula over the skill's parameters (D40), its block's.
     assert [(s["name"], s["bind"]) for s in dispensing["execute"] if s["skill"] == "MoveAxis"] == \
         [("NeedleDown", {"Position": "NestPosition - RimHeight + InsertDepth"})]
     # The volume is the skill's parameter, the flow rate a constant of the step.
-    assert dispensing["execute"][1]["bind"] == {"Volume": "Volume", "FlowRate": 1.0}
+    assert dispensing["execute"][2]["bind"] == {"Volume": "Volume", "FlowRate": 1.0}
     assert [s["skill"] for s in dispensing["stop"]] == ["Home"]
     assert {n: [s["skill"] for s in p] for n, p in found["procedures"].items()} == \
         {"Resetting": ["Home", "Tare"], "Stopping": ["Home"]}

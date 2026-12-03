@@ -83,7 +83,7 @@ def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
     steps = {s.name: s.bind for s in found.composites["Dispensing"].execute}
     assert steps["Dispense"] == {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}
     assert steps["Back"] == {"Position": "min(60.0, max(0.0, Weigh.Weight))"}
-    assert found.composites["Dispensing"].results == {"Weight": "Weigh.Weight"}
+    assert found.composites["Dispensing"].results == {"FillWeight": "Weigh.Weight", "ContentVolume": "Weigh.Weight / Density"}
     assert stated(found) == stated(spec)
 
 
@@ -117,7 +117,7 @@ def test_a_constant_and_a_limit_changed_in_the_aas_are_written_online(delivered)
     """The engineer raises the flow rate of the dispensing step and lowers the largest volume."""
     module, components = copy.deepcopy(delivered)
     dispensing = at(submodel(module, "Skills"), "Dispensing")
-    at(dispensing, "Start", "Steps", "Step_0001", "Bindings", "Binding_0001", "Value")["value"] = "2.0"
+    at(dispensing, "Start", "Steps", "Step_0002", "Bindings", "Binding_0001", "Value")["value"] = "2.0"
     volume = next(v["value"] for v in at(dispensing, "Start", "Start")["inputVariables"] if v["value"]["idShort"] == "Volume")
     next(q for q in volume["qualifiers"] if q["type"] == "Maximum")["value"] = "8.0"
     forte = FakeForte(filling())
@@ -481,7 +481,7 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
     with pytest.raises(desired.NotDescribed, match="Polish, which no component of the module has"):
         described(module, components)
     module, components = copy.deepcopy(delivered)
-    at(step_of(module, "Step_0001"), "Bindings", "Binding_0001", "Value")["value"] = "7.5"
+    at(step_of(module, "Step_0002"), "Bindings", "Binding_0001", "Value")["value"] = "7.5"
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
     assert data["skills"]["Dispense"]["parameters"]["FlowRate"]["maximum"] == 5.0
     with pytest.raises(desired.NotDescribed, match="outside"):
@@ -503,4 +503,4 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
     steps = at(submodel(module, "Skills"), "Dispensing", "Start", "Steps")
     steps["value"].reverse()
     assert [s.name for s in described(module, components).composites["Dispensing"].execute] == \
-        ["NeedleDown", "Dispense", "Home", "Weigh"]
+        ["Tare", "NeedleDown", "Dispense", "Home", "Weigh"]

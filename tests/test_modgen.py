@@ -502,7 +502,7 @@ def test_blocks_inside_equipment_skills_and_module_level_skills_are_grouped():
     system = ET.parse(system_file("FillingModule")).getroot()
     app = next(a for a in system.iter("Application") if a.get("Name") == "Filling").find("SubAppNetwork")
     inner = next(s for s in app.findall("SubApp") if s.get("Name") == "Dispensing").find("SubAppNetwork")
-    assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "NestPosition", "RimHeight", "InsertDepth", "PubParams"],
+    assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "Density", "NestPosition", "RimHeight", "InsertDepth", "PubParams"],
                              "Sequences": ["Execute", "Stop"], "Results": ["PubResults"]}
     assert all(len(g) for g in groups(inner).values())
 

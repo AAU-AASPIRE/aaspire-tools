@@ -296,23 +296,26 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert list(found) == ["FillingModuleAAS", "FillingLinearAxisAAS", "FillingPumpAAS", "FillingScaleAAS"]
     dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
     start = at(dispensing, "Start", "Start")
-    assert variables(start, "inputVariables") == ["Session", "Volume", "NestPosition", "RimHeight", "InsertDepth"]
-    assert variables(start, "outputVariables") == ["Accepted", "ErrorID", "Weight"]
-    volume, weight = at(start, "Volume"), at(start, "Weight")
+    assert variables(start, "inputVariables") == ["Session", "Volume", "Density", "NestPosition", "RimHeight", "InsertDepth"]
+    assert variables(start, "outputVariables") == ["Accepted", "ErrorID", "FillWeight", "ContentVolume"]
+    volume, weight = at(start, "Volume"), at(start, "FillWeight")
     assert float(volume["value"]) == 1.0 and {q["type"]: q["value"] for q in volume["qualifiers"]}["Unit"] == "mL"
     assert weight["embeddedDataSpecifications"][0]["dataSpecificationContent"]["unit"] == "g"
     steps = children(at(dispensing, "Start", "Steps"))
-    assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in steps] == ["MoveAxis", "Dispense", "Home", "Weigh"]
-    dispense = steps[1]
+    assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in steps] == ["Tare", "MoveAxis", "Dispense", "Home", "Weigh"]
+    dispense = steps[2]
     handed = {at(b, "Name")["value"]: b for b in children(at(dispense, "Bindings"))}
     assert list(handed) == ["Volume", "FlowRate"]
     assert float(at(handed["FlowRate"], "Value")["value"]) == 1.0 and "SourceElement" not in names(handed["FlowRate"])
     source = at(handed["Volume"], "SourceElement")
     assert resolve(envs, source["value"]) is volume                           # a variable of the Operation
     assert [k["type"] for k in source["value"]["keys"]][-2:] == ["Operation", "Property"]
-    # The last step gives the command's result: the output is named, and where it comes from.
-    given = at(steps[3], "Outputs", "Output_0000")
-    assert at(given, "OutputId")["value"] == "Weight" == weight["idShort"] and at(given, "Unit")["value"] == "g"
+    # The last step gives the command's results: the output is named, and where it comes from, or how it is computed.
+    given = at(steps[4], "Outputs", "Output_0000")
+    assert at(given, "OutputId")["value"] == "FillWeight" == weight["idShort"] and at(given, "Unit")["value"] == "g"
+    computed = at(steps[4], "Outputs", "Output_0001")
+    assert at(computed, "OutputId")["value"] == "ContentVolume" and at(computed, "Unit")["value"] == "mL"
+    assert "ResultReference" not in names(computed) and at(computed, "Formula", "Text")["value"] == "$0 / $1"
     assert resolve(envs, at(given, "ResultReference")["value"])["idShort"] == "Weight"
     assert at(given, "ResultReference")["value"]["keys"][0]["value"].endswith("FillingScaleAAS/submodels/Skills")
     # The step's skill takes what it is handed under the same name.
@@ -333,9 +336,11 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert not [r for path, r in references(submodel(module_aas, "Skills"), "") if "CapabilityDescription" in r["keys"][0]["value"]]
     # A result carries the unit of the equipment input behind it, through the step for a composite.
     properties = at(submodel(module_aas, "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "properties")
-    for key in ("Weigh_Result_Weight", "Dispensing_Result_Weight"):
+    for key in ("Weigh_Result_Weight", "Dispensing_Result_FillWeight"):
         assert at(properties, key, "unit")["value"] == spec.equipment["Scale"].inputs["Weight"].unit == "g"
         assert at(properties, key, "type")["value"] == "number"
+    # A result that is a formula (Weigh.Weight / Density) is in the unit the vocabulary gives what it is named after.
+    assert at(properties, "Dispensing_Result_ContentVolume", "unit")["value"] == "mL"
     assert "Parameters" not in [s["idShort"] for s in module_aas["submodels"]]
 
 
@@ -351,7 +356,7 @@ def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
     actions = at(submodel(found["FillingModuleAAS"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "actions")
     assert not [a for a in names(actions) if a.startswith("Dispense_")]
     # It still runs as a step, and the block that is that step is known.
-    step = children(at(submodel(found["FillingModuleAAS"], "Skills"), "Dispensing", "Start", "Steps"))[1]
+    step = children(at(submodel(found["FillingModuleAAS"], "Skills"), "Dispensing", "Start", "Steps"))[2]
     assert resolve(list(found.values()), at(step, "Skill")["value"]) is pump
     assert "ControlConfiguration" not in names({"submodelElements": found["FillingModuleAAS"]["submodels"]})
     instances = at(record(ModuleSpec.model_validate(data)), "Instances")
@@ -509,8 +514,9 @@ def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
     data.pop("capabilities")
     [bare] = offered_capabilities(model.build(profiles.describe(ModuleSpec.model_validate(data), "pi")))
     # What its skill sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
-    # The vials whose rim its needle depth admits (D40: the depth follows the rim) characterize Filling too.
-    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/RimHeight"]
+    # The vials whose rim its needle depth admits (D40: the depth follows the rim) characterize Filling too, and the
+    # liquids whose density its weighing reads a volume from.
+    assert list(bare["properties"]) == [f"{BASE}/semantics/Density", f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/RimHeight"]
     env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
     capability = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling")
     marked = lambda element: {q["type"]: q["value"] for q in element.get("qualifiers", [])}  # noqa: E731

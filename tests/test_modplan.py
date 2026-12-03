@@ -177,7 +177,7 @@ def test_a_missing_step_is_found_with_the_step_that_makes_it_hold():
     """T6: Dispensing without NeedleDown doses with the needle up; moving it to 40 mm first fixes it."""
     domain = filling()
     skill = load(SPECS / "filling.yaml").composites["Dispensing"]
-    without = Composite(**{**skill.model_dump(), "execute": [n.model_dump() for n in skill.execute[1:]]})
+    without = Composite(**{**skill.model_dump(), "execute": [n.model_dump() for n in skill.execute if getattr(n, "name", None) != "NeedleDown"]})
     (finding,) = check(domain, without)
     assert finding.step == "Dispense" and "Position >= 40.0, but it is 0.0" in finding.what
     assert finding.fix == ("MoveAxis(Position=40.0)",)
@@ -233,11 +233,11 @@ def test_in_time_a_dose_that_is_in_before_the_needle_leaves_is_kept():
 
 
 def test_a_skill_takes_as_long_as_its_steps_in_time():
-    """Dispensing: 3.2 s down at 12.5 mm/s, 1 s to dose 1 mL, 3.2 s home, 0.2 s to weigh; the bottom-up
+    """Dispensing: 2 s to tare, 3.2 s down at 12.5 mm/s, 1 s to dose 1 mL, 3.2 s home, 0.2 s to weigh; the bottom-up
     skill's rising dose takes as long as its longer branch."""
     domain = filling()
     _, took = timed(domain, load(SPECS / "filling.yaml").composites["Dispensing"])
-    assert took == pytest.approx(3.2 + 1.0 + 3.2 + 0.2)
+    assert took == pytest.approx(2.0 + 3.2 + 1.0 + 3.2 + 0.2)
     _, took = timed(domain, Composite(**BOTTOM_UP))
     assert took == pytest.approx(58 / 12.5 + max(1 / 0.7, 18 / 12.5) + 40 / 12.5 + 0.2)
 

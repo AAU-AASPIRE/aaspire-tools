@@ -92,13 +92,13 @@ def test_each_component_has_the_capabilities_its_primitives_realize_in_its_own_a
 
 
 def test_an_offered_capability_is_composed_of_what_its_skills_steps_realize(filling):
-    """Filling, realized by Dispensing: its steps home and move the axis, dose and weigh; each a
+    """Filling, realized by Dispensing: its steps tare the scale, home and move the axis, dose and weigh; each a
     capability of a component, in that component's AAS (IDTA 02020 CapabilityComposedOf)."""
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
     (composition,) = children(at(offered, "CapabilityRelations", "ComposedOfSet"))
     assert composition["idShort"] == "Dispensing"
     parts = {r["idShort"]: resolve(filling, r["second"]) for r in children(composition)}
-    assert sorted(parts) == ["LinearAxisPositioning", "LinearAxisReferencing", "PumpDosing", "ScaleWeighing"]
+    assert sorted(parts) == ["LinearAxisPositioning", "LinearAxisReferencing", "PumpDosing", "ScaleTaring", "ScaleWeighing"]
     assert all(found is not None and found["modelType"] == "Capability" for found in parts.values())
     (relation,) = [r for r in children(composition) if r["idShort"] == "PumpDosing"]
     assert relation["second"]["keys"][0]["value"].endswith("FillingPumpAAS/submodels/CapabilityDescription")
@@ -140,8 +140,9 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end", "Weighed", "assign", "true"), ("end", "Weight", "measured", ""), ("invariant", "Position", "unchanged", ""),
         ("pre", "Position", "eq", "0.0"), ("pre", "Tared", "eq", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
-    # The container on the shuttle whose mount the needle's depth follows from (D40).
-    assert terms(filling, "OfferedCapabilities", "Filling") == [("end", "ContentVolume", "assign", "FillVolume"),
+    # The container on the shuttle whose mount the needle's depth follows from (D40). It ends with what the Call sends Dispensing's
+    # Volume (the required FillVolume).
+    assert terms(filling, "OfferedCapabilities", "Filling") == [("end", "ContentVolume", "assign", "Volume"),
                                                                 ("pre", "ContentVolume", "eq", "0.0"),
                                                                 ("pre", "HeldBy", "eq", "Shuttle holding it")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None

@@ -40,7 +40,7 @@ def test_elements_are_named_as_references_address_them_and_typed_by_the_structur
     assert (element, PPRL.describes, skill("FillingModuleAAS", "Dispensing")) in filling
     assert any(str(t).startswith(str(ARSO)) for t in filling.objects(element, RDF.type))
     # A step's reference resolves to the element of the skill it runs, in the component's AAS.
-    runs = URIRef(f"{BASE}/aas/FillingModuleAAS/submodels/Skills/Dispensing/Start/Steps/Step_0001/Skill")
+    runs = URIRef(f"{BASE}/aas/FillingModuleAAS/submodels/Skills/Dispensing/Start/Steps/Step_0002/Skill")
     assert filling.value(runs, PA.refersTo) == URIRef(f"{BASE}/aas/FillingPumpAAS/submodels/Skills/Dispense")
 
 
@@ -49,7 +49,7 @@ def test_skills_are_of_their_kind_and_type_and_use_the_skills_of_their_steps(fil
     assert {PPRL.CompositeSkill, CSS.Skill} <= set(filling.objects(dispensing, RDF.type))
     assert {PPRL.PrimitiveSkill, CSS.Skill, SKILLS.Dispense} <= set(filling.objects(dispense, RDF.type))
     used = set(filling.objects(dispensing, PPRL.usesSkill))
-    assert used == {skill("FillingLinearAxisAAS", "MoveAxis"), dispense, skill("FillingLinearAxisAAS", "Home"),
+    assert used == {skill("FillingScaleAAS", "Tare"), skill("FillingLinearAxisAAS", "MoveAxis"), dispense, skill("FillingLinearAxisAAS", "Home"),
                     skill("FillingScaleAAS", "Weigh")}
     # The skill type says which capability a step contributes.
     assert (SKILLS.Dispense, LAB.contributes, LAB.Filling) in filling
@@ -64,7 +64,7 @@ def test_parameters_say_what_they_mean_and_where_their_value_comes_from(filling)
     # FlowRate is a constant of the step: handed nothing. Session and the answer are no parameters.
     assert not set(filling.objects(parameter("FillingPumpAAS", "Dispense", "FlowRate"), PPRL.handedFrom))
     assert (parameter("FillingModuleAAS", "Dispensing", "Session"), RDF.type, CSS.SkillParameter) not in filling
-    assert (parameter("FillingModuleAAS", "Dispensing", "Weight"), RDF.type, CSS.OutputParameter) in filling
+    assert (parameter("FillingModuleAAS", "Dispensing", "FillWeight"), RDF.type, CSS.OutputParameter) in filling
 
 
 def test_offered_capabilities_are_specified_and_realized_and_provided(filling):
