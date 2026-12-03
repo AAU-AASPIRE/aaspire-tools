@@ -710,7 +710,9 @@ def make_skill(p: Project, pkg: str, name: str, skill: Skill, eq: Equipment | No
 
 
 def result_type(spec: ModuleSpec, steps: list[Step], source: str) -> str:
-    """Type of a sequence result ``<step>.<result>``: the equipment input behind the step's result."""
+    """Type of a sequence result ``<step>.<result>``: the equipment input behind the step's result; a formula's is LREAL."""
+    if not binding.RESULT.match(source):
+        return "LREAL"
     step_name, _, res = source.partition(".")
     skill = spec.skills[next(s for s in steps if s.name == step_name).skill]
     return spec.equipment[skill.equipment].inputs[skill.results[res]].type
@@ -731,6 +733,11 @@ def formula_type(owner: str, flow_name: str, step: str, param: str) -> str:
     return f"BF_{owner}_{flow_name}_{step}_{param}"
 
 
+def result_formula_type(owner: str, flow_name: str, result: str) -> str:
+    """The block type that computes a result of a module level skill that is a formula."""
+    return formula_type(owner, flow_name, "Result", result)
+
+
 def make_formulas(p: Project, spec: ModuleSpec):
     """BF_<skill>_<flow>_<step>_<input>: for each input of a step a formula is bound to (modgen.binding), a block that
     computes it at REQ from its pins (the parameters and results it names) and gives it at CNF (OUT); the flow starts the
@@ -747,6 +754,14 @@ def make_formulas(p: Project, spec: ModuleSpec):
                            f"{owner}: what {step.name}.{param} is handed, {value}",
                            {"REQ": pins}, {"CNF": ["OUT"]}, {pin_: "LREAL" for pin_ in pins}, {"OUT": "LREAL"},
                            {"REQ": (f"OUT := {binding.st(formula)};", "CNF")}, folder="Skills/Bindings").write()
+        for result, value in comp.results.items():
+            if binding.kind(value, comp.parameters) != "formula":
+                continue
+            formula = binding.parse(value)
+            pins = [binding.pin(n) for n in formula.names]
+            Simple(p, spec.package, result_formula_type(owner, "Execute", result), f"{owner}: its result {result}, {value}",
+                   {"REQ": pins}, {"CNF": ["OUT"]}, {pin_: "LREAL" for pin_ in pins}, {"OUT": "LREAL"},
+                   {"REQ": (f"OUT := {binding.st(formula)};", "CNF")}, folder="Skills/Bindings").write()
 
 
 def skill_instance(net, spec: ModuleSpec, step: Step, x, y, ua_path: str, token: str, top: bool, methods: bool,
@@ -905,7 +920,22 @@ def flow(net, spec: ModuleSpec, name: str, nodes: list, x, y, ua_prefix: str, to
 
     top = build(nodes, y)
     ev.extend(("START", s_) for s_ in top.starts)
-    ev.extend((d, "DONE") for d in top.done)
+    # A result that is a formula is computed by a block of its own once the flow is done, before DONE (result_formula_type).
+    computed = []
+    for r, src in results.items():
+        if binding.kind(src, params) != "formula":
+            continue
+        calc = f"Result_{r}"
+        fb(inner, calc, f"{spec.package}::{result_formula_type(token or '', name, r)}", at(), y + 2500)
+        da.extend((n_ if n_ in params else result_pin(n_), f"{calc}.{binding.pin(n_)}") for n_ in binding.parse(src).names)
+        da.append((f"{calc}.OUT", r))
+        computed.append(calc)
+    if computed:
+        ev.extend((d, f"{computed[0]}.REQ") for d in top.done)
+        ev.extend((f"{a}.CNF", f"{b}.REQ") for a, b in zip(computed, computed[1:]))
+        ev.append((f"{computed[-1]}.CNF", "DONE"))
+    else:
+        ev.extend((d, "DONE") for d in top.done)
     event, error = merged(top.failures, "Fail", y)
     ev.append((event, "FAILED"))
     da.append((error, "ErrorID"))
@@ -916,6 +946,8 @@ def flow(net, spec: ModuleSpec, name: str, nodes: list, x, y, ua_prefix: str, to
         for e in ["HALT", "ABORT", "RESET"]:
             ev += [(e, f"{n_}.{e}") for n_ in names_]
     for r, src in results.items():
+        if binding.kind(src, params) == "formula":
+            continue
         st, _, res = src.partition(".")
         da.append((f"{st}.R_{res}", r))
     connections(inner, ev, da)

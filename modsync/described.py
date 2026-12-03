@@ -175,6 +175,18 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
             done = max(((len(path_), r) for path_, r in given_.items() if tuple(keys[-len(path_):]) == path_), default=(0, None))[1]
             return done if done is not None else (keys or [None])[-1]
         get = lambda element, name_: (at(element, name_) or {}).get("value")  # noqa: E731
+        computed = {}                       # the results of the command a step computes: OutputId -> (Formula, what it is)
+
+        def written(formula: dict, what: str, step_: str | None = None) -> str:
+            """A Formula as the spec writes it: its Text with each $i the name of what its argument reads (a parameter, or the
+            result of an earlier step, or of the step ``step_`` that computes it)."""
+            names = [source({"value": a.get("second")}) for a in (at(formula, "Arguments") or {}).get("value") or []]
+            unknown = [n for n in names if n not in inputs and n not in given_.values()]
+            if unknown:
+                raise NotDescribed(f"step {step_ or '?'}: {what} reads {', '.join(map(str, unknown))}, "
+                                   "neither a parameter of the skill nor an earlier step's result")
+            return re.sub(r"\$(\d+)", lambda m: names[int(m.group(1))], str(get(formula, "Text") or ""))
+
         found = []
         for step in sorted(children(steps_), key=lambda s: int(get(s, "Order") or 0)):
             name_, kind = get(step, "NodeId") or step["idShort"], get(step, "Kind") or "step"
@@ -204,13 +216,7 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
                 declared_ = skills[skill].parameters[key]
                 formula = at(given, "Formula")
                 if formula is not None:
-                    names = [source({"value": a.get("second")}) for a in (at(formula, "Arguments") or {}).get("value") or []]
-                    text = re.sub(r"\$(\d+)", lambda m: names[int(m.group(1))], str(get(formula, "Text") or ""))
-                    unknown = [n for n in names if n not in inputs and n not in given_.values()]
-                    if unknown:
-                        raise NotDescribed(f"step {name_}: the formula of {key} reads {', '.join(map(str, unknown))}, "
-                                           "neither a parameter of the skill nor an earlier step's result")
-                    bind[key] = text
+                    bind[key] = written(formula, f"the formula of {key}", name_)
                     continue
                 handed = source(at(given, "SourceElement"))
                 if handed in given_.values():
@@ -232,6 +238,11 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
                                        f"to {declared_.maximum})")
                 bind[key] = handed if handed is not None else constant
             for given in children(at(step, "Outputs")):
+                formula = at(given, "Formula")
+                if formula is not None:     # a result of the command computed as the step has ended
+                    if results is not None and get(given, "OutputId"):
+                        computed[get(given, "OutputId")] = (formula, f"the formula of the result {get(given, 'OutputId')}")
+                    continue
                 inner = (target(at(given, "ResultReference")) or [None])[-1]
                 if inner not in skills[skill].results:
                     raise NotDescribed(f"step {name_}: {skill} has no result {inner}")
@@ -239,6 +250,9 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
                 if results is not None and get(given, "OutputId"):  # without one: only a later step is handed it
                     results[get(given, "OutputId")] = f"{name_}.{inner}"
             found.append(Step(skill=skill, name=name_, bind=bind))
+            for output, (formula, what) in computed.items():   # it may read this step's own results
+                results[output] = written(formula, what, name_)
+            computed.clear()
         return found
 
     composites, procedures = {}, {}

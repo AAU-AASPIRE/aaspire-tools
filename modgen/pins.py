@@ -391,7 +391,7 @@ KINDS = {
         "PhaseDT": "How long the phase lasts",
     },
     "BF_": {
-        "OUT": "The formula's value: what the step's input is handed (D40)",
+        "OUT": "The formula's value: what a step's input is handed, or a result of the skill (D40)",
     },
     "EQ_": {"Name": "The equipment item's name: its local channels and OPC UA folder",
             "CycleTime": "How often the inputs are read"},
@@ -451,6 +451,13 @@ def domain(spec) -> dict[str, str]:
                 bounds = (f", {p.minimum} to {p.maximum}" if p.minimum is not None and p.maximum is not None else "")
                 unit = f" {p.unit}" if p.unit else ""
                 found.setdefault(name, f"Parameter {name}{unit}{bounds}{': ' + p.description if p.description else ''}")
+    # A step's result, as a formula reads it (Weigh.Weight: the pin Weigh_Weight).
+    from .spec import walk
+
+    for comp in spec.composites.values():
+        for step in walk([*comp.execute, *comp.stop]):
+            for r in spec.skills[step.skill].results if step.skill in spec.skills else ():
+                found.setdefault(f"{step.name}_{r}", f"Result {r} of the step {step.name}")
     return found
 
 

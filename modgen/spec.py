@@ -496,7 +496,7 @@ class Composite(Model):
     parameters: dict[str, Parameter] = Field(default_factory=dict)
     execute: list[Node]
     stop: list[Node] = Field(default_factory=list)
-    results: dict[str, str] = Field(default_factory=dict)   # result name -> <step>.<result>
+    results: dict[str, str] = Field(default_factory=dict)   # result name -> <step>.<result>, or a formula over those and parameters
     offered: bool = True
     # The capability class (the lab's vocabulary) it is written for, when narrower than what its
     # steps contribute: BottomUpFilling, where its Dispense step alone contributes Filling.
@@ -643,6 +643,9 @@ class ModuleSpec(Model):
             self.check_flow(name, comp.execute, comp.parameters)
             self.check_flow(name, comp.stop, comp.parameters)
             for result, source in comp.results.items():
+                if binding.kind(source, comp.parameters) == "formula":
+                    self.check_result_formula(name, comp, result, source)
+                    continue
                 step, _, res = source.partition(".")
                 found = next((s for s in always(comp.execute) if s.name == step), None)
                 if found is None or res not in self.skills[found.skill].results:
@@ -766,6 +769,21 @@ class ModuleSpec(Model):
             return known
 
         check(nodes, {p: pr.type for p, pr in parent_params.items()})
+
+    def check_result_formula(self, owner: str, comp: "Composite", result: str, source: str):
+        """A result of a module level skill that is a formula (``Weigh.Weight / Density``): over the skill's parameters and the
+        results of execute steps that run on every path, all numbers; it is an LREAL."""
+        known = {p: pr.type for p, pr in comp.parameters.items()}
+        for step in always(comp.execute):
+            skill = self.skills[step.skill]
+            eq = self.equipment.get(skill.equipment) if skill.equipment else None
+            known.update({f"{step.name}.{r}": eq.inputs[i].type for r, i in skill.results.items()} if eq else {})
+        for name in binding.parse(source).names:
+            if name not in known:
+                raise ValueError(f"{owner}.results.{result}: {name} in {source!r} is neither a parameter of {owner} nor a result "
+                                 "of an execute step that runs on every path")
+            if known[name] not in NUMERIC:
+                raise ValueError(f"{owner}.results.{result}: {name} in {source!r} is {known[name]}, not a number")
 
     def check_handed(self, where: str, step: Step, parameters: dict[str, Parameter], known: dict[str, str]):
         """What a step is handed besides constants and parameters: an earlier step's result (``known``, of the same type as

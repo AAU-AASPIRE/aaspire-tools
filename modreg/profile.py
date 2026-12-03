@@ -35,6 +35,7 @@ from collections import Counter
 import hashlib
 import json
 import re
+from types import SimpleNamespace
 
 from aas_model.constants import AID_WOT_NAME, BASE_URL, LAB
 from aas_model.json_schema_aid import datapoint_from_schema
@@ -333,9 +334,15 @@ def component_identity(spec: ModuleSpec, item: str) -> tuple[str, str, str, str]
 
 def result_input(spec: ModuleSpec, skill: str, result: str):
     """The equipment input behind a skill's result (its type and unit); a composite's result is
-    the result of one of its execute steps."""
+    the result of one of its execute steps, or a formula: an LREAL in the unit the vocabulary gives
+    the property it is named after (ContentVolume: mL)."""
     if skill in spec.composites:
-        step_name, _, inner = spec.composites[skill].results[result].partition(".")
+        source = spec.composites[skill].results[result]
+        if binding.kind(source, spec.composites[skill].parameters) == "formula":
+            from .capabilities import vocabulary
+
+            return SimpleNamespace(type="LREAL", unit=vocabulary().unit(result))
+        step_name, _, inner = source.partition(".")
         step = next(s for s in walk(spec.composites[skill].execute) if s.name == step_name)
         return result_input(spec, step.skill, inner)
     decl = spec.skills[skill]
@@ -535,6 +542,27 @@ class Describer:
                              binding.parse(v).names if binding.kind(v, parameters) == "formula" else ())
                 if name not in parameters}
 
+        def computed(v: str, unit):
+            """The execution model's Formula of the spec's formula ``v`` over the command's parameters and steps' Outputs."""
+            from aas_model.submodel_templates.execution import FormulaOperand, formula_term
+
+            formula = binding.parse(v)
+            written = binding.DOTTED.sub(lambda m: binding.pin(m.group(0)), v)
+            source = lambda name: own(name) if name in parameters else self.handed[(owner, name)]  # noqa: E731
+            made_ = formula_term(FormulaOperand.of(written, **{binding.pin(n): source(n) for n in formula.names}).typed(unit=unit))
+            for argument, name in zip(made_.Arguments.value, formula.names):
+                argument.display_name = {"en": name}                       # as the spec writes it (Weigh.Weight)
+            return made_
+
+        # A result that is a formula is an Output of the last step whose result it names (of the last step if it names none),
+        # computed as that step has ended.
+        top = [s for s in self.spec.composites[owner.split(".")[0]].execute if isinstance(s, Step)] if everything else []
+        computed_at = {}
+        for output, v in (results or {}).items():
+            if binding.kind(v, parameters) == "formula":
+                named = [n.partition(".")[0] for n in binding.parse(v).names if n not in parameters]
+                computed_at[output] = max(named, key=[s.name for s in everything].index) if named else top[-1].name
+
         def handed(step_, p, v, declared_):
             """The StepBinding of the input ``p`` of ``step_``, handed ``v``: a Value, a SourceElement (a parameter of the
             command, an earlier step's Output) or a Formula over those."""
@@ -544,15 +572,7 @@ class Describer:
             if how in ("parameter", "result"):
                 bound.SourceElement = arso.SourceElement(value=source(v))
             elif how == "formula":
-                from aas_model.submodel_templates.execution import FormulaOperand, formula_term
-
-                formula = binding.parse(v)
-                written = binding.DOTTED.sub(lambda m: binding.pin(m.group(0)), v)
-                made_ = formula_term(FormulaOperand.of(written, **{binding.pin(n): source(n) for n in formula.names}).typed(
-                    unit=declared_[p].unit))
-                for argument, name in zip(made_.Arguments.value, formula.names):
-                    argument.display_name = {"en": name}                       # as the spec writes it (Weigh.Weight)
-                bound.Formula = made_
+                bound.Formula = computed(v, declared_[p].unit)
             else:
                 # As the module runs it, else as bound (not the skill's default).
                 bound.Value = arso.Value(
@@ -634,7 +654,8 @@ class Describer:
                 made.Bindings = bindings
             outputs = arso.Outputs()
             # What the command gives of the step (OutputId: its output), then what only later steps are handed (no OutputId).
-            given = [(output, source) for output, source in (results or {}).items() if source.partition(".")[0] == step.name]
+            given = [(output, source) for output, source in (results or {}).items()
+                     if output not in computed_at and source.partition(".")[0] == step.name]
             given += [("", name) for name in sorted(used) if name.partition(".")[0] == step.name and name not in dict(given).values()]
             for output, source in given:
                 inner = source.partition(".")[2]
@@ -645,6 +666,12 @@ class Describer:
                     DataType=arso.DataType(value="boolean" if io.type == "BOOL" else "number"),
                     Unit=arso.Unit(value=io.unit or ""), ResultReference=arso.ResultReference(value=of_skill(step.skill, inner))))
                 self.handed[(owner, source)] = path(where, *at, *inside, (SMC, "Steps"), (SMC, id_short), (SMC, "Outputs"), (SMC, oid))
+            for output, source in (results or {}).items():
+                if computed_at.get(output) == step.name:
+                    unit = result_input(self.spec, owner.split(".")[0], output).unit
+                    put(outputs.StepOutput, f"Output_{len(outputs.StepOutput):04d}", arso.StepOutput(
+                        OutputId=arso.OutputId(value=output), Name=arso.Name(value=output), DataType=arso.DataType(value="number"),
+                        Unit=arso.Unit(value=unit or ""), Formula=computed(source, unit)))
             if outputs.StepOutput:
                 made.Outputs = outputs
             self.step_variables(step, f"{node}/{step.name}", f"{key}_{step.name}", f"{concept}/{step.name}")

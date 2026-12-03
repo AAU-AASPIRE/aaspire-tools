@@ -95,9 +95,12 @@ def formulas_of(spec) -> dict[str, str]:
     """The formula each formula block type of the module computes (``modgen.module.formula_type``, D40): type -> the text the spec
     binds, as a step's binding reads back from the program."""
     from modgen import binding
-    from modgen.module import formula_type
+    from modgen.module import formula_type, result_formula_type
     found = {}
     for owner, composite in spec.composites.items():
+        for r, v in composite.results.items():
+            if binding.kind(v, composite.parameters) == "formula":
+                found[f"{spec.package}::{result_formula_type(owner, 'Execute', r)}"] = v
         for flow_name, flow_ in (("Execute", composite.execute), ("Stop", composite.stop)):
             for step_ in spec_walk(flow_):
                 for p, v in step_.bind.items():
@@ -278,7 +281,10 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
                                       value(f"{name}.{p}.Lower"), value(f"{name}.{p}.Upper")) for _, p in latches}
             # The results are published in the order the ID names them.
             published = [path.rpartition("/")[2] for path in (literal(value(f"{name}.PubResults.ID")) or "").strip("]").split(";")[1:]]
-            results = {published[int(d.rpartition("_")[2]) - 1]: ".".join(s.split(".")[-2:]).replace(".R_", ".")
+            # A result is a step's (<step>.R_<result>) or a formula block's OUT, read as the formula it computes.
+            results = {published[int(d.rpartition("_")[2]) - 1]:
+                       (formulas or {}).get(fbs.get(s.rpartition(".")[0], ""))
+                       or ".".join(s.split(".")[-2:]).replace(".R_", ".")
                        for s, d in connections if d.startswith(f"{name}.PubResults.SD_")}
             composites[name] = {"offered": literal(value(f"{name}.Control.Methods")) is True, "parameters": parameters,
                                 "execute": steps(f"{name}.Execute"), "stop": steps(f"{name}.Stop"),
