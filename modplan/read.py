@@ -258,12 +258,35 @@ class _Terms:
     def element(self, operand, where: str) -> str:
         """The name of a property of the capability or of a parameter of the realizing skill that an operand refers to."""
         if isinstance(operand, model.Parameter):
+            # An input of the Operation is named by what the Call sends it (D40): a requirement by its meaning (FillVolume), a
+            # property of the capability by its name; else by the variable.
+            required = self.required(operand)
+            if required is not None:
+                return required
+            call = self.found.call
+            sent = next((i.operand for i in (call.inputs if call else ()) if i.target == f"{operand.operation}/{operand.variable}"), None)
+            if not operand.output and isinstance(sent, model.Element):
+                try:
+                    return self.element(sent, where)
+                except Unsupported:
+                    pass
             return operand.variable
         if isinstance(operand, model.Element):
             parts = operand.path.split("/")
             if operand.path.startswith(self.properties) and len(parts) == len(self.properties.split("/")) + 1 and parts[-1] == "Value":
                 return parts[-2]
         raise self.refuse("an operand that is not a property of the capability or a parameter of its skill", where)
+
+    def required(self, operand) -> str | None:
+        """The meaning of the requirement the Call sends an input of the Operation (FillVolume), if it sends one."""
+        call = self.found.call
+        if not isinstance(operand, model.Parameter) or operand.output or call is None:
+            return None
+        sent = next((i.operand for i in call.inputs if i.target == f"{operand.operation}/{operand.variable}"), None)
+        if isinstance(sent, model.SubjectRef) and sent.index < len(self.found.subjects) \
+                and isinstance(self.found.subjects[sent.index], model.RequirementSubject):
+            return local(self.found.subjects[sent.index].meaning)
+        return None
 
     def expression(self, op: str, operand, where: str) -> Expression:
         """The expression of an operator and an operand."""
@@ -327,13 +350,20 @@ class _Terms:
             self.add("Post", var, e)
 
     def effect(self, term: model.Effect, kind: str, during: bool = False) -> None:
+        if term.operand is None and term.op != "measured" and self.cap.component is None:
+            # What the module's skill was sent (D40), where that skill is no longer in its AAS (taken out, to be planned again): the
+            # vocabulary's Post says what the capability reaches (its results).
+            return
         var = self.var(term.subject, term.property, term.path)
         if term.op == "assign" and isinstance(term.operand, model.Parameter) and term.operand.output and not during:
             self.add(kind, var, Expression("measured"))     # D40: what the call answered, known once it has run
         elif term.op == "assign":
             e = self.expression("=", term.operand, term.path)
-            given = isinstance(term.operand, model.Parameter) and term.operand.operation == f"Skills/{self.cap.skill}/Start/Start"
-            if given and not during:                    # the property ends at the value the capability was given
+            # The property ends at the value the capability was given, unless the Call sends it what the product requires: then
+            # it ends at that requirement (= FillVolume), as the vocabulary's Post says.
+            given = isinstance(term.operand, model.Parameter) and term.operand.operation == f"Skills/{self.cap.skill}/Start/Start" \
+                and self.required(term.operand) is None
+            if given and not during:
                 e = Expression("given")
             self.add(kind, var, e, prop=term.operand.variable if given and not during else None)
         elif term.op == "increase" and not during:

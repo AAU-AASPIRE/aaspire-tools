@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
-    Call, ConditionSet, ExecutionSubject, FormulaOperand, PreTerms, RequirementSubject, SubjectElement, Subjects,
+    Call, ConditionSet, ExecutionSubject, FormulaOperand, PreTerms, RequirementSubject, SubjectElement, Subjects, TermValueReference,
     condition, fluent, name_capability_terms, type_element, type_reference,
 )
 from aas_model.product_template.asset import LiquidProduct
@@ -29,6 +29,20 @@ SESSION = "Session"
 # Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z).
 FRAMED = {"NestPosition": "AxisOrigin - Mount"}
 CARRIER_TYPE = "Shuttle"
+
+
+def sent_as(relations, sent: dict[str, ModelReference]) -> None:
+    """An End effect that assigns a property of the capability itself (written before the Call, from a constraint such as the
+    vocabulary's ``ContentVolume = FillVolume``) assigns what the Call sends for it: the Operation's input of the property's
+    meaning (``sent``: property name -> input). The property may be a Range, which as an operand would be a free choice
+    (section 9), while the Call sends the requirement; the input is the one value both read."""
+    end = relations.EffectSet.End if relations.EffectSet is not None else None
+    for term in (end.term.values() if end is not None else ()):
+        operand = getattr(term, "Term_01", None)
+        keys = getattr(getattr(operand, "value", None), "key", ())
+        at = next((i for i, k in enumerate(keys) if k.type_ == SMC and k.value == "PropertySet"), None)
+        if at is not None and at + 2 < len(keys) and keys[at + 2].value == "Value" and keys[at + 1].value in sent:
+            term.Term_01 = TermValueReference(value=sent[keys[at + 1].value])
 
 
 def axes_by_spec(spec: ModuleSpec) -> set[str]:
@@ -210,4 +224,5 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             inputs.append((variable(name), path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, name),
                                                 ("Range", "Value"))))
     relations.Call = Call.of(inputs)
+    sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()})
     name_capability_terms(relations)                # what was added after the build: named as the validator names terms
