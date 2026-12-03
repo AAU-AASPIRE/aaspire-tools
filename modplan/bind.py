@@ -5,9 +5,11 @@ In this order, the first that has the input's meaning wins:
 
 1. the unit type's Knowledge (``unit``): the element of the unit being processed (its rim, its content);
 2. the product's requirement (``requirement``): what the unit's product requires of the capability (the fill volume);
-3. a property of a capability the composite is made of that has a value (``property``): a station constant (where the nest
-   is); where several have the meaning, the one of the step the input is handed to;
-4. otherwise a new Range (``range``): a free input, within the input's own limits, for the planner to choose.
+3. what follows from where things are (``frames``): a meaning the caller can read through the frame chain (the nest's position
+   along an axis: the axis's origin less the mount of the carrier holding the unit), which the planner resolves per action;
+4. a property of a capability the composite is made of that has a value (``property``): a station constant; where several
+   have the meaning, the one of the step the input is handed to;
+5. otherwise a new Range (``range``): a free input, within the input's own limits, for the planner to choose.
 
 Where the input's meaning is broader than what a source has (Position, where a capability has FillPosition), the narrower
 meaning is taken if exactly one source of that rank has one; two leave the binding open (``Ambiguous``): generation stops
@@ -35,16 +37,18 @@ class Source:
 def bind(inputs: Mapping[str, Optional[str]], unit: Iterable[str] = (), requirements: Iterable[str] = (),
          properties: Optional[Mapping[str, Iterable[object]]] = None,
          preferred: Optional[Mapping[str, Iterable[object]]] = None,
-         narrower: Callable[[str], Iterable[str]] = lambda meaning: ()) -> dict[str, Source]:
+         narrower: Callable[[str], Iterable[str]] = lambda meaning: (), framed: Iterable[str] = ()) -> dict[str, Source]:
     """Each input (name -> its meaning, a local name; None: its name) and what it is bound to. ``properties``: meaning -> the
     handles of the properties with that meaning and a value; ``preferred``: input -> the handles of the capability of the step
-    it is handed to (they win a tie); ``narrower``: the meanings narrower than one (the vocabulary's subclasses)."""
-    unit, requirements, properties = set(unit), set(requirements), dict(properties or {})
+    it is handed to (they win a tie); ``narrower``: the meanings narrower than one (the vocabulary's subclasses); ``framed``: the
+    meanings read through the frame chain."""
+    unit, requirements, properties, framed = set(unit), set(requirements), dict(properties or {}), set(framed)
     found = {}
     for name, meant in inputs.items():
         meant = meant or name
         found[name] = (_one(name, meant, unit, "unit", narrower)
                        or _one(name, meant, requirements, "requirement", narrower)
+                       or _one(name, meant, framed, "frames", narrower)
                        or _property(name, meant, properties, list((preferred or {}).get(name, ())), narrower)
                        or Source("range", meant))
     return found

@@ -48,6 +48,8 @@ def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, s
             return o.path.split("/")[-2]
         if isinstance(o, execution.FormulaOperand):                                     # the text over the Arguments' names
             return re.sub(r"\$(\d+)", lambda m: o.names[int(m.group(1))], o.text)
+        if isinstance(o, execution.SubjectRef):                                         # another subject: by its name
+            return capability.subjects[o.index].name
         return o.variable
     # a bare Fluent (a boolean that holds) is the `eq` true it abbreviates
     found = [(phase, t.property.rsplit("/", 1)[-1], getattr(t, "op", "eq"), operand(getattr(t, "operand", execution.Literal("boolean", True))))
@@ -138,8 +140,10 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end", "Weighed", "assign", "true"), ("end", "Weight", "measured", ""), ("invariant", "Position", "unchanged", ""),
         ("pre", "Position", "eq", "0.0"), ("pre", "Tared", "eq", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
+    # The container on the shuttle whose mount the needle's depth follows from (D40).
     assert terms(filling, "OfferedCapabilities", "Filling") == [("end", "ContentVolume", "assign", "FillVolume"),
-                                                                ("pre", "ContentVolume", "eq", "0.0")]
+                                                                ("pre", "ContentVolume", "eq", "0.0"),
+                                                                ("pre", "HeldBy", "eq", "Shuttle holding it")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
 
 

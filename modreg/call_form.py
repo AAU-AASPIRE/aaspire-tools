@@ -1,13 +1,20 @@
 """The Call of a capability a composite skill realizes (D40, 4.13 step 3), written from what each input of the composite's
 Operation means (``modplan.bind``): the unit's element of that meaning (a Fluent of the unit subject), else what the unit's
-product requires (a requirement subject), else the property of that meaning of a capability the composite is made of (a
-station constant), else a new Range of the offered capability (a free input, within the input's own limits). The caller's
+product requires (a requirement subject), else what follows from where things are (the nest's position along the axis the
+input is handed to: the axis's origin less the mount of the shuttle holding the unit, ``FRAMED``; the capability gains the
+shuttle as a subject and the container's being on it as a Pre), else the property of that meaning of a capability the
+composite is made of (a station constant), else a new Range of the offered capability (a free input, within the input's own
+limits). The caller's
 ``Session`` (the occupation session the module accepts commands under) is the uuid of the unit it serves, as a station's
 queue holds it (D35).
 """
 from __future__ import annotations
 
-from aas_model.submodel_templates.execution import Call, ExecutionSubject, RequirementSubject, Subjects, fluent, type_reference
+from aas_model.constants import LAB
+from aas_model.submodel_templates.execution import (
+    Call, ConditionSet, ExecutionSubject, FormulaOperand, PreTerms, RequirementSubject, SubjectElement, Subjects,
+    condition, fluent, name_capability_terms, type_element, type_reference,
+)
 from aas_model.product_template.asset import LiquidProduct
 from aas_pydantic import Key, ModelReference
 
@@ -19,6 +26,38 @@ from .execution_form import UNIT_TYPE, local, skill_start
 from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, meaning, path
 
 SESSION = "Session"
+# Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z).
+FRAMED = {"NestPosition": "AxisOrigin - Mount"}
+CARRIER_TYPE = "Shuttle"
+
+
+def axes_by_spec(spec: ModuleSpec) -> set[str]:
+    """The equipment with an origin coordinate (``<item>Origin``, as ``profile.Describer.coordinates`` writes it): an axis with
+    a location."""
+    return {item for item, eq in spec.equipment.items() if eq.location is not None and eq.position is not None}
+
+
+def axes_by_aas(module: dict) -> set[str]:
+    """The same, read from the module's coordinates: those meaning AxisOrigin, named ``<item>Origin``."""
+    from modreg.frames import coordinates
+    from .plancheck import semantic_ids
+    return {name.removesuffix("Origin") for name, c in coordinates(module).items()
+            if name.endswith("Origin") and f"{LAB}AxisOrigin" in semantic_ids(c)}
+
+
+def origins(spec: ModuleSpec, composite, name: str, axes: set[str]) -> list[str]:
+    """The axes (of ``axes``) the composite's input ``name`` is handed to, in a step's binding or its formula."""
+    found = []
+    for step in walk(composite.execute):
+        decl = spec.skills.get(step.skill)
+        if decl is None or decl.equipment not in axes:
+            continue
+        for v in step.bind.values():
+            names = [v] if isinstance(v, str) and v in composite.parameters else (
+                binding.parse(v).names if isinstance(v, str) and binding.kind(v, composite.parameters) == "formula" else [])
+            if name in names and decl.equipment not in found:
+                found.append(decl.equipment)
+    return found
 
 
 def unit_knowledge() -> set[str]:
@@ -77,11 +116,13 @@ def held_by_aas(components: list[dict]) -> dict[str, list[tuple[str, str]]]:
 
 
 def write_call(container, id_short: str, cls: str, composite_name: str, spec: ModuleSpec, parts: dict[str, ModelReference],
-               held: dict[str, list[tuple[str, str]]] | None = None) -> None:
+               held: dict[str, list[tuple[str, str]]] | None = None, axes: set[str] | None = None) -> None:
     """Give the offered capability ``container`` (``id_short`` in the offered set, of the class ``cls``) the Call of the composite
     ``composite_name`` that realizes it; ``parts``: what the composite is made of (``capabilities.composition``); ``held``: the
-    properties with a value of each part (``held_by_aas``; by default ``held_by_spec``)."""
+    properties with a value of each part (``held_by_aas``; by default ``held_by_spec``); ``axes``: the equipment with an origin
+    coordinate (``axes_by_aas``; by default ``axes_by_spec``)."""
     held = held_by_spec(spec) if held is None else held
+    axes = axes_by_spec(spec) if axes is None else axes
     from .capabilities import vocabulary
     composite = spec.composites[composite_name]
     relations = container.CapabilityRelations
@@ -125,8 +166,14 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             for name in names:
                 preferred.setdefault(name, []).extend(handles)
 
-    found = bind({name: input_meaning(spec, composite, name) for name in composite.parameters},
-                 unit_knowledge(), requirements(cls), properties, preferred, vocabulary().narrower)
+    meanings = {name: input_meaning(spec, composite, name) for name in composite.parameters}
+    axis = {name: found[0] for name in composite.parameters if len(found := origins(spec, composite, name, axes)) == 1}
+    found = bind(meanings, unit_knowledge(), requirements(cls), properties, preferred, vocabulary().narrower,
+                 framed={meanings[name] for name in axis if meanings[name] in FRAMED})
+    carrier_type = type_reference(CARRIER_TYPE)
+    carrier = lambda: subject(ExecutionSubject(display_name={"en": "Shuttle holding it"}, description="A carrier.",  # noqa: E731
+                                               value=carrier_type),
+                              lambda s: s.value == carrier_type)
     variable = lambda name: ModelReference(key=(*skill_start(composite_name), Key(type_="Property", value=name)))  # noqa: E731
     inputs = [(variable(SESSION), unit(), True)]
     for name, source in found.items():
@@ -136,6 +183,23 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
         elif source.kind == "requirement":
             inputs.append((variable(name), subject(RequirementSubject.of(iri, display_name={"en": f"Required {source.meaning}"}),
                                                    lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)))
+        elif source.kind == "frames":
+            if name not in axis:                    # the meaning is framed, but this input is handed to no one axis
+                raise ValueError(f"{composite_name}.{name}: {source.meaning} needs the one axis it is handed to")
+            origin = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, f"{axis[name]}Origin"))
+            held_by = carrier()
+            inputs.append((variable(name), FormulaOperand.of(
+                FRAMED[source.meaning],
+                AxisOrigin=SubjectElement(ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),)),  # a fresh THIS_AAS
+                                          origin, f"{LAB}AbsoluteZ"),
+                Mount=SubjectElement(held_by, type_element(CARRIER_TYPE, "Variables", "Measurements", "Coordinates", "Mount"),
+                                     f"{LAB}AbsoluteZ"))))
+            on_it = condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle")
+            sets = relations.ConditionSet or ConditionSet()
+            pre = sets.Pre or PreTerms()
+            if not any(t == on_it for t in pre.term.values()):
+                pre.term[f"Term_{len(pre.term):02d}"] = on_it
+            sets.Pre, relations.ConditionSet = pre, sets
         elif source.kind == "property":
             inputs.append((variable(name), source.handle))
         else:
@@ -146,3 +210,4 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             inputs.append((variable(name), path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, name),
                                                 ("Range", "Value"))))
     relations.Call = Call.of(inputs)
+    name_capability_terms(relations)                # what was added after the build: named as the validator names terms

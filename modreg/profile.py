@@ -1080,7 +1080,8 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
                            named: dict[tuple[str, str], str] | None = None,
                            parts: dict[str, dict[str, ModelReference]] | None = None,
                            *, execution, spec: ModuleSpec | None = None,
-                           held: dict[str, list[tuple[str, str]]] | None = None) -> model.ModuleCapabilityDescription | None:
+                           held: dict[str, list[tuple[str, str]]] | None = None,
+                           axes: set[str] | None = None) -> model.ModuleCapabilityDescription | None:
     """The capabilities ``found`` (derived from the skills), each with its meaning (marked Derived),
     the properties its skill sets (marked Derived), the facts ``stated`` for its class (meaning ->
     (name, what is stated)), and the skill realizing it (CapabilityRealizedBy, a reference into the
@@ -1145,7 +1146,7 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
         if spec is not None and offer.keys and offer.skill_name in spec.composites:
             # D40: what the composite is sent, bound by meaning (``call_form``)
             from .call_form import write_call
-            write_call(containers[id_short], id_short, local(offer.capability), offer.skill_name, spec, used, held)
+            write_call(containers[id_short], id_short, local(offer.capability), offer.skill_name, spec, used, held, axes)
     if not containers:
         return None
     return model.ModuleCapabilityDescription(id_short="CapabilityDescription", CapabilitySet={

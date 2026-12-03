@@ -190,6 +190,11 @@ class _Terms:
             return PRODUCT
         return None
 
+    def carrier(self, reference) -> bool:
+        """Whether a subject is a carrier modplan has no variables of (the shuttle holding the unit)."""
+        stated = self.found.subjects[reference.index] if reference.index < len(self.found.subjects) else None
+        return isinstance(stated, model.RuntimeSubject) and self.subjects[reference.index] is None
+
     def var(self, reference, meant: str, where: str) -> Var:
         if not isinstance(reference, model.SubjectRef):
             raise self.refuse("a quantifier's variable", where)
@@ -205,6 +210,8 @@ class _Terms:
         found, cap = self.found, self.cap
         for phase, kind in (("pre", "Pre"), ("invariant", "Invariant")):
             for term in self.atoms(getattr(found, phase)):
+                if isinstance(term, model.Condition) and isinstance(term.operand, model.SubjectRef) and self.carrier(term.operand):
+                    continue                     # what holds the unit (a shuttle, D40): the line's, not the module's to plan
                 self.condition(term, kind)
         for term in self.atoms(found.during):                    # a definition that holds while it runs: an Invariant "="
             self.effect(term, "Invariant", during=True)

@@ -53,6 +53,28 @@ def test_the_nest_position_is_the_axis_origin_less_the_mount_of_the_shuttle_hold
     assert planned(filling(raised), raised, {4: holder}) == {"NestPosition": 57.5}
 
 
+def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
+    """The lab's filling module as modreg describes it (its Call written by meaning, call_form) and put on the line: the nest
+    position is its needle axis's origin less the mount of the shuttle holding the unit, the shuttle the planar table's."""
+    import sys
+    from pathlib import Path
+    from test_modreg_planar import SIM, envs_of
+    examples = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "examples"
+    if not examples.exists():
+        pytest.skip("aseptic-line is not beside aaspire-tools")
+    sys.path.insert(0, str(examples))
+    try:
+        import example_line
+        resources, _ = example_line.build()
+    finally:
+        sys.path.remove(str(examples))
+    table = envs_of(SIM)
+    capability = next(c for c in read(resources["FillingModuleAAS"]).capabilities if c.path.endswith("OfferedCapabilities/Filling"))
+    shuttle_id = table["PlanarShuttle1AAS"]["assetAdministrationShells"][0]["id"]
+    holder = next(i for i, s in enumerate(capability.subjects) if getattr(s, "stands_for", "").endswith("/types/Shuttle"))
+    assert planned(capability, [*resources.values(), *table.values()], {holder: shuttle_id}) == {"NestPosition": 70.0}
+
+
 def test_what_the_planner_cannot_read_before_the_run_is_refused():
     envs = line()
     capability = filling(envs)
