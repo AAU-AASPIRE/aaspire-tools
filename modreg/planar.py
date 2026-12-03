@@ -211,13 +211,23 @@ def table_parameters(table: Table) -> settings.Parameters:
     return settings.Parameters(id_short="Parameters", ParameterEntry={e.id_short: e for e in entries})
 
 
+# Where a shuttle holds the container it carries, above the table's surface: the face the container stands on in its nest.
+# Not measured yet: what the filling station's spec implies (its needle's origin 100 mm up, the nest 70 mm along the
+# axis), as the old station constant NestPosition of 70 mm was the same placeholder.
+MOUNT_Z = 30.0
+
+
 def shuttle_coordinates(table_aas: str) -> Coordinates:
     """The xbot, relative to the table's base (``table_aas``: the table's AAS id): its X, Y and
-    Yaw are the fields of the pose the controller measures (Measurements/Xbot)."""
+    Yaw are the fields of the pose the controller measures (Measurements/Xbot); and the mount, where it
+    holds what it carries, ``MOUNT_Z`` above it (D39, D40: a station's nest position follows from it)."""
     pose = {value: record_field_ref("Measurements", "Xbot", f"Xbot_{signal}")
             for value, signal in (("X", "X"), ("Y", "Y"), ("Yaw", "Rz"))}
-    return Coordinates(coordinate={"Xbot": coordinate(
-        "Xbot", "Mover", None, coordinate_ref("TableBase", table_aas), pose, description="Where the xbot is on the table")})
+    return Coordinates(coordinate={
+        "Xbot": coordinate("Xbot", "Mover", None, coordinate_ref("TableBase", table_aas), pose,
+                           description="Where the xbot is on the table"),
+        "Mount": coordinate("Mount", "Mount", Location(z=MOUNT_Z), coordinate_ref("Xbot"),
+                            description="Where the shuttle holds the container it carries: the face it stands on")})
 
 
 def describe_all(table: Table) -> list[dict]:
