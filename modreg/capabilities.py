@@ -16,8 +16,13 @@ from __future__ import annotations
 import functools
 import re
 
-from aas_model.submodel_templates.execution import name_capability_terms
-from aas_pydantic import Capability, ModelReference, Qualifier
+from aas_model.constants import LAB
+from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
+from aas_model.submodel_templates.execution import (
+    Call, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, Subjects, TermValue, condition, effect,
+    name_capability_terms, type_reference,
+)
+from aas_pydantic import Capability, Key, ModelReference, Qualifier
 from aas_pydantic.submodel_templates import capability_description as cd
 
 from modgen.spec import CapabilityProperty, ModuleSpec, Skill, walk
@@ -25,7 +30,7 @@ from modplan.expression import parse
 from modplan.vocabulary import Vocabulary
 
 from . import model
-from .execution_form import SELF, UNIT, Execution, Form, property_meaning
+from .execution_form import SELF, UNIT, UNIT_TYPE, Execution, Form, property_meaning, skill_start
 from .profile import (CAPABILITIES, CAPABILITY, SKILLS, SMC, capability_property, field_ref, identity, meaning,
                       path)
 
@@ -259,3 +264,44 @@ def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, c
     for field, found in box.relations().items():
         setattr(container.CapabilityRelations, field, found)
     name_capability_terms(container.CapabilityRelations)             # set after the build, so the validator that names the terms did not run
+
+
+def module_control() -> model.ModuleCapabilitySet:
+    """Occupying (realized by Occupy) and Releasing (Release): the module starts serving the unit on a shuttle and stops. Both
+    calls send the unit's uuid as the Session (D35) and fail where they answer an error code. Who the module serves (OccupiedBy)
+    is observed: the module publishes its occupant's session (Occupation/OccupiedBy) and the AAS's Occupation mapping sinks it
+    into the state store, so the tree waits for the End effect rather than writing it (D36, D37). Custody stays at the
+    shuttle (D39)."""
+    def container(name: str, skill: str, carrier: str, unit: str, pre, end) -> model.ModuleCapabilityContainer:
+        at = lambda *steps: path(CAPABILITIES, (SMC, MODULE_CONTROL), (SMC, name), *steps)                   # noqa: E731
+        subject = lambda i: at((SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"), ("ReferenceElement", str(i)))  # noqa: E731
+        start = lambda v: ModelReference(key=(*skill_start(skill), Key(type_="Property", value=v)))           # noqa: E731
+        this, shuttle, held = subject(0), subject(1), subject(2)
+        relations = model.ModuleCapabilityRelations(
+            id_short="CapabilityRelations",
+            CapabilityRealizedBy={"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=at(("Capability", "Capability")),
+                                                                      second=path(SKILLS, (SMC, skill)))},
+            Subjects=Subjects(value=[
+                ExecutionSubject(display_name={"en": "This module"}, description="The resource owning the capability.",
+                                 value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))),
+                ExecutionSubject(display_name={"en": carrier}, description="A carrier.", value=type_reference("Shuttle")),
+                ExecutionSubject(display_name={"en": unit}, description="A unit of a product.", value=type_reference(UNIT_TYPE))]),
+            ConditionSet=ConditionSet(Pre=PreTerms(term={f"Term_{i:02d}": t for i, t in enumerate(pre(this, shuttle, held))})),
+            EffectSet=EffectSet(End=EndTerms(term={f"Term_{i:02d}": t for i, t in enumerate(end(this, shuttle, held))})),
+            Duration=ExecutionDuration(Value=TermValue(value="2.0", value_type="xs:double")),      # nominal, s
+            Call=Call.of([(start("Session"), held, True)], error_code=start("ErrorID")))
+        name_capability_terms(relations)
+        capability = Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[f"{LAB}{name}"],
+                                display_name={"en": name}, description=f"{name}, realized by {skill}")
+        return model.ModuleCapabilityContainer(id_short=name, Capability=capability, CapabilityRelations=relations)
+
+    occupying = container(
+        "Occupying", "Occupy", "Delivering shuttle", "Unit received",
+        lambda this, shuttle, unit: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle")],
+        lambda this, shuttle, unit: [effect(f"{LAB}OccupiedBy", this, "assign", unit, description="Serves the unit")])
+    releasing = container(
+        "Releasing", "Release", "Collecting shuttle", "Unit released",
+        lambda this, shuttle, unit: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
+                                     condition(f"{LAB}OccupiedBy", this, "eq", unit, description="Serves the unit")],
+        lambda this, shuttle, unit: [effect(f"{LAB}OccupiedBy", this, "clear", description="Free again")])
+    return model.ModuleCapabilitySet(id_short=MODULE_CONTROL, CapabilityContainer={"Occupying": occupying, "Releasing": releasing})

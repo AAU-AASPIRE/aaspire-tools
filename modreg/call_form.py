@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
-    Call, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, OneOfEffects, Outcome, OutcomeCondition, PreTerms,
+    Call, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome, OutcomeCondition,
+    PreTerms,
     RequirementSubject, SubjectElement, Subjects, TermValue, TermValueReference, condition, effect, fluent, individual,
     name_capability_terms, type_element, type_reference,
 )
@@ -279,7 +280,17 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
                 name, iri, CapabilityProperty(minimum=p.minimum, maximum=p.maximum, unit=p.unit), derived=True)
             inputs.append((variable(name), path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, name),
                                                 ("Range", "Value"))))
-    relations.Call = Call.of(inputs)
+    # The module takes the call only from its occupant, the unit the Session names: it serves the unit throughout (Occupying,
+    # D35). The call failed where it answers an error code.
+    this = path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"),
+                ("ReferenceElement", "0"))
+    serves = condition(f"{LAB}OccupiedBy", this, "eq", unit(), description="Serves the unit")
+    sets = relations.ConditionSet or ConditionSet()
+    held = sets.Invariant or InvariantTerms()
+    if not any(t == serves for t in held.term.values()):
+        held.term[f"Term_{len(held.term):02d}"] = serves
+    sets.Invariant, relations.ConditionSet = held, sets
+    relations.Call = Call.of(inputs, error_code=variable("ErrorID"))
     sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()})
     what_it_makes(relations, spec, composite_name, unit, subject, variable)
     stated = spec.capabilities.get(id_short)

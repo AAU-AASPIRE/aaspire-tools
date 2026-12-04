@@ -119,6 +119,8 @@ def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = N
         aas = env["assetAdministrationShells"][0]["id"]
         description = submodel(env, "CapabilityDescription")
         for capability_set in children(description):
+            if capability_set["idShort"] == "ModuleControl":
+                continue                 # Occupying and Releasing: whom the module serves is the line's to plan, not the module's
             component = None if capability_set["idShort"] == OFFERED_SET else capability_set["idShort"]
             for container in children(capability_set):
                 path = f"{description['idShort']}/{capability_set['idShort']}/{container['idShort']}"
@@ -212,8 +214,10 @@ class _Terms:
             for term in self.atoms(getattr(found, phase)):
                 if isinstance(term, model.Condition) and (
                         isinstance(term.operand, model.SubjectRef) and self.carrier(term.operand)
-                        or isinstance(term.fluent.subject, model.SubjectRef) and self.carrier(term.fluent.subject)):
-                    continue                     # what holds the unit (a shuttle, D40) and where it is: the line's, not the module's to plan
+                        or isinstance(term.fluent.subject, model.SubjectRef) and self.carrier(term.fluent.subject)
+                        or local(term.property) == "OccupiedBy"):
+                    continue                     # what holds the unit (a shuttle, D40), where it is and whom the module serves (its
+                                                 # occupation, Occupying): the line's, not the module's to plan
                 self.condition(term, kind)
         for term in self.atoms(found.during):                    # a definition that holds while it runs: an Invariant "="
             self.effect(term, "Invariant", during=True)

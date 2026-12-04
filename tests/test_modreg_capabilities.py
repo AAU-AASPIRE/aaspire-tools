@@ -82,7 +82,7 @@ def capabilities_of(envs: list[dict], item: str) -> dict:
 
 def test_each_component_has_the_capabilities_its_primitives_realize_in_its_own_aas(filling):
     module = filling[0]
-    assert [s["idShort"] for s in children(submodel(module, "CapabilityDescription"))] == ["OfferedCapabilities"]
+    assert [s["idShort"] for s in children(submodel(module, "CapabilityDescription"))] == ["OfferedCapabilities", "ModuleControl"]
     sets = {env["assetAdministrationShells"][0]["idShort"]: {s["idShort"]: [c["idShort"] for c in children(s)]
                                                              for s in children(submodel(env, "CapabilityDescription"))}
             for env in filling[1:]}
@@ -155,7 +155,7 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end", "ContentVolume", "assign", "Volume"), ("end", "FillWeight", "assign", "FillWeight"), ("end", "Weighed", "assign", "true"),
         ("end InTolerance", "FillResult", "assign", "InTolerance"), ("end InTolerance", "FillWeight", "in", "Required FillWeight"),
         ("end OutOfTolerance", "FillResult", "assign", "OutOfTolerance"), ("end OutOfTolerance", "FillWeight", "notin", "Required FillWeight"),
-        ("pre", "ContentVolume", "eq", "0.0"), ("pre", "HeldBy", "eq", "Shuttle holding it"), ("pre", "Location", "eq", "Coordinates")]
+        ("invariant", "OccupiedBy", "eq", "Unit of the product"), ("pre", "ContentVolume", "eq", "0.0"), ("pre", "HeldBy", "eq", "Shuttle holding it"), ("pre", "Location", "eq", "Coordinates")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
 
 

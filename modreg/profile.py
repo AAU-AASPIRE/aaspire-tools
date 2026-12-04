@@ -802,6 +802,9 @@ class Describer:
                     f"/Occupation/{name}")
         occupied = self.property("Occupation_Occupied", "/Occupation/Occupied", "BOOL", "Occupied by a session")
         self.observe("OccupationState", occupied, OCCUPIED, "Occupied by a session: 0 free, 1 occupied")
+        # Who occupies it: no data point (a series field is a number), the Occupation mapping sinks it into the state store.
+        self.property("Occupation_OccupiedBy", "/Occupation/OccupiedBy", "WSTRING",
+                      "The session of the occupant (the unit's uuid), empty when free")
         procedures = {"Reset": "Resetting", "Stop": "Stopping"}
         for m in MODULE_METHODS:
             control(m, f"{MODULE_STATE}/{m}", f"{m} the module (PackML); the answer says whether it was accepted.",
@@ -960,6 +963,22 @@ class Describer:
                             "                 y = (tonumber(base.Y) or 0) + x * math.sin(yaw) + y * math.cos(yaw) }\n"
                             "    end\n" + "".join(lines) + "    return {\n" + values + "    }\nend\n"))
 
+    def occupation(self):
+        """The mapping that keeps who the module serves in the state store (D35, D36): the session its occupant called Occupy
+        with, the uuid of a unit, published as Occupation/OccupiedBy, sunk into Variables/Knowledge/OccupiedBy as the unit's
+        IRI (urn:uuid:<uuid>); none when it is free."""
+        return mapping_configuration(
+            id_short="Occupation",
+            sources=[source("OccupiedBy", path(AID, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"),
+                                               (SMC, "Occupation_OccupiedBy")))],
+            sinks=[sink("OccupiedBy", path(DATA, (SMC, "Knowledge"), (SMC, "OccupiedBy")))],
+            transformation=("-- Who the module serves: its occupant's session is the unit's uuid; none when it is free\n"
+                            "function aimc_main(sources)\n"
+                            "    local session = sources.OccupiedBy\n"
+                            "    if session == nil or session == \"\" then return {} end\n"
+                            "    return { OccupiedBy = \"urn:uuid:\" .. session }\n"
+                            "end\n"))
+
     def observed(self, item: str | None):
         """The mapping of the AAS of `item` (None: the module's) that keeps its observed state in the state store (execution
         model, D36): each variable its Knowledge declares as observed is the value of a data point the module publishes, and the
@@ -1094,6 +1113,10 @@ class Describer:
         asset.variables.Measurements = asset.variables.Measurements or MeasurementsGroup()
         asset.variables.Measurements.value["Coordinates"] = self.coordinates()
         asset.capability_description, described = self.capabilities()
+        if asset.capability_description is not None:
+            # What the line plans before and after what it offers: serving a unit (Occupying) and letting it go (Releasing).
+            from .capabilities import module_control
+            asset.capability_description.CapabilitySet[module_control().id_short] = module_control()
         for item, part in parts.items():
             part.capability_description = described.get(item)
         if self.signal_states and self.written is None:
@@ -1109,7 +1132,13 @@ class Describer:
                 if (knowledge := self.written.declared.knowledge(item)) is not None:
                     part.variables = Variables(id_short="Variables", Knowledge=knowledge)
             asset.variables.Knowledge = self.written.declared.knowledge(None)
+        # Who the module serves, observed from its occupation (Occupying and Releasing are about it).
+        from aas_model.resource_template.resources import occupied_by
+        from aas_model.submodel_templates.knowledge import Knowledge
+        asset.variables.Knowledge = asset.variables.Knowledge or Knowledge(variable={})
+        asset.variables.Knowledge.variable["OccupiedBy"] = occupied_by()
         asset.asset_interfaces_mapping_configuration = self.mappings()
+        asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(self.occupation())
         if (state := self.observed(None)) is not None:
             asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(state)
         if (found := self.places()) is not None:

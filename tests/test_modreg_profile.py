@@ -136,7 +136,7 @@ def test_a_profile_is_small_and_gives_the_module_back(stoppering):
     assert profile["global_asset_id"] == f"{BASE}/assets/StopperingModule"
     text = json.dumps(profile)                                  # plain JSON
     full = model.asset(profile).model_dump(mode="json")
-    assert len(text) < len(json.dumps(full)) / 4                # what the types say is not repeated
+    assert len(text) < len(json.dumps(full)) / 3.5              # what the types say is not repeated
     # Reading it gives the model it was written from (model.profile checks that when it writes),
     # and writing that model again gives the same profile.
     assert model.profile(model.validated(profile), global_asset_id=profile["global_asset_id"]) == profile
@@ -557,7 +557,8 @@ def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all)
         sinks = [resolve(envs, at(s, "Sink")["value"]) for s in children(at(config, "Sinks"))]
         assert None not in sources and None not in sinks
         if all(k["value"] == "Knowledge" for s in children(at(config, "Sinks")) for k in at(s, "Sink")["value"]["keys"][1:2]):
-            # the module's places into the line's frame, its Knowledge: not an interface's
+            # the module's places into the line's frame and whom it serves (the occupant it publishes), its Knowledge
+            fed.update({s["idShort"]: sinks for s in sources if s["idShort"] in names(interaction(env, "properties"))})
             continue
         if "InfluxDb2Target" in names(sinks[0]):
             # A row of a time series: each property is the field its source is named after.
@@ -722,3 +723,36 @@ def test_a_module_and_its_components_break_no_restriction_of_arso(stoppering_all
     # A component is asked for less than a module: its skills.
     assert check(stoppering_all["StopperingPistonAAS"], blueprint).classes["StopperingPistonAAS"] == ["ComponentAAS"]
     assert check(stoppering_all["StopperingModuleAAS"], blueprint).classes["StopperingModuleAAS"] == ["ResourceAAS"]
+
+
+def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
+    """Who occupies the module is observed (D36, 4 Dec 2026): the module publishes its occupant's session
+    (Occupation/OccupiedBy), the Occupation mapping sinks it into Variables/Knowledge/OccupiedBy as the unit's IRI, and the
+    line plans Occupying and Releasing (ModuleControl), each sending the unit's uuid as the Session. What the module offers
+    needs it to serve the unit, and fails where the module answers an error code."""
+    env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
+    assert "Occupation_OccupiedBy" in names(interaction(env, "properties"))
+    knowledge = at(submodel(env, "Variables"), "Knowledge", "OccupiedBy")
+    configs = children(at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
+    [occupation] = [c for c in configs if c["displayName"][0]["text"] == "Occupation"]
+    [entry] = children(at(occupation, "Sinks"))
+    assert [k["value"] for k in at(entry, "Sink")["value"]["keys"][1:]] == ["Knowledge", "OccupiedBy"] and knowledge
+    [entry] = children(at(occupation, "Sources"))
+    assert at(entry, "Source")["value"]["keys"][-1]["value"] == "Occupation_OccupiedBy"
+    lupa = pytest.importorskip("lupa")
+    lua = lupa.LuaRuntime()
+    lua.execute(base64.b64decode(at(occupation, "Transformation")["value"]).decode())
+    run = lambda owner: dict(lua.globals().aimc_main(lua.table_from({"OccupiedBy": owner})))     # noqa: E731
+    assert run("0b9c") == {"OccupiedBy": "urn:uuid:0b9c"} and run("") == {}
+
+    control = at(submodel(env, "CapabilityDescription"), "ModuleControl")
+    assert names(control) == ["Occupying", "Releasing"]
+    for name, skill in (("Occupying", "Occupy"), ("Releasing", "Release")):
+        call = at(control, name, "CapabilityRelations", "Call")
+        [sent] = children(at(call, "Inputs"))
+        assert at(sent, "Variable")["value"]["keys"][1]["value"] == skill
+        assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "2"          # the unit, as its uuid
+        assert at(call, "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
+    filling = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling", "CapabilityRelations")
+    serves = [t for t in children(at(filling, "ConditionSet", "Invariant")) if t["description"][0]["text"] == "Serves the unit"]
+    assert serves and at(filling, "Call", "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"

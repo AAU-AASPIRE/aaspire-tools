@@ -171,8 +171,10 @@ def _fixture(name: str, submodel: str, idshort: str) -> dict:
 
 
 def _dosing_relations(envs) -> dict:
+    # The first whose Duration is a formula (Occupying's and Releasing's are a nominal value).
     return next(e for e, _ in _elements(envs, "CapabilityDescription", lambda e: e.get("idShort") == "CapabilityRelations"
-                                        and any(c.get("idShort") == "Duration" for c in e["value"])))
+                                        and any(c.get("idShort") == "Duration" and any(d.get("idShort") == "Formula" for d in c["value"])
+                                                for c in e["value"])))
 
 
 def test_a_duration_with_a_max_is_read_and_evaluates(filling):
