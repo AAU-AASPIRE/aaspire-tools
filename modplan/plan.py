@@ -28,6 +28,7 @@ from dataclasses import dataclass
 import io
 import itertools
 import math
+import threading
 
 with contextlib.redirect_stdout(io.StringIO()):     # GTPyhop greets on import
     import gtpyhop
@@ -233,7 +234,10 @@ def _search(domain: Domain, state: dict, goal_lists: list[list[tuple[Var, object
     # A session sets GTPyhop's verbosity and says so on standard output, then sets it back.
     with contextlib.redirect_stdout(io.StringIO()), \
             gtpyhop.PlannerSession(domain=planning, verbose=0, strategy="iterative_dfs_backtracking") as session:
-        result = session.find_plan(_to_state(state, meanings), todo, timeout_ms=timeout_ms)
+        # GTPyhop times a search out by SIGALRM where there is one (Unix), which only the main thread may set: in another
+        # (a request of the registration service) the search runs without its timeout rather than not at all.
+        in_main = threading.current_thread() is threading.main_thread()
+        result = session.find_plan(_to_state(state, meanings), todo, timeout_ms=timeout_ms if in_main else None)
     if not result.success:
         return None
     by_name = {cap.name: cap for cap in actions}
