@@ -224,8 +224,23 @@ def stated_facts(description: dict | None) -> tuple[dict, dict, list[dict]]:
         old = stated.get(iri, (name, CapabilitySpec()))[1]
         stated[iri] = (name, CapabilitySpec(
             description=old.description or ("" if ", realized by " in about else about),
-            properties={**old.properties, **facts}))
+            properties={**old.properties, **facts}, at=old.at or point_of(box)))
     return stated, named, by_hand
+
+
+def point_of(box: dict) -> str | None:
+    """The point of the module a capability needs its unit's carrier at (the spec's `at`): the coordinate a Pre on Location
+    compares with."""
+    pre = at(box, "CapabilityRelations", "ConditionSet", "Pre")
+    for term in children(pre):
+        fluent, operand = at(term, "Term_00"), at(term, "Term_01")
+        if fluent is None or operand is None or operand.get("modelType") != "ReferenceElement":
+            continue
+        if any(k["value"] == f"{BASE_URL}/semantics/Location" for r in fluent.get("supplementalSemanticIds", []) for k in r["keys"]):
+            keys = [k["value"] for k in (operand.get("value") or {}).get("keys", [])]
+            if len(keys) >= 2 and keys[-2] == "Coordinates":
+                return keys[-1]
+    return None
 
 
 def has_capabilities(module: dict, components: list[dict]) -> bool:
@@ -325,8 +340,10 @@ def capabilities(module: dict, components: list[dict]) -> dict:
     stated, named, by_hand = stated_facts(old)
     found = reached_offers(module, components, derived_offers(project([module, *components], structure=False)))
     found += planned_offers(module, components, {o.capability for o in found})
+    spec = described(module, components)
+    spec = spec.model_copy(update={"capabilities": {**(spec.capabilities or {}), **{n: s for n, s in stated.values() if s.at}}})  # where each needs its unit
     description = capability_description(found, stated, named, composed(module, components), execution=written(module, components, found),
-                                         spec=described(module, components), held=held_by_aas(components),
+                                         spec=spec, held=held_by_aas(components),
                                          axes=axes_by_aas(module))
     derived = {o.capability for o in found}
     kept = [box for box in by_hand if at(box, "Capability")["supplementalSemanticIds"][0]["keys"][0]["value"] not in derived]

@@ -49,7 +49,9 @@ def test_the_domain_read_is_the_one_the_design_states(domain):
         # The same state and the same expressions (a property may be named otherwise: LinearAxisPosition).
         for kind in ("pre", "post", "invariant"):
             said = lambda c_: {(fixed(c.var), str(c.expression)) for c in getattr(c_, kind)}       # noqa: E731
-            assert said(got) == said(cap), (name, kind)
+            # Filling also ends with what its last step measured, the unit weighed (the design asks for it as a result).
+            more = {(Var("product", "FillWeight"), "measured"), (Var("product", "Weighed"), "= true")} if (name, kind) == ("Filling", "post") else set()
+            assert said(got) == said(cap) | more, (name, kind)
     assert domain.capabilities["Dosing"].values == {"FillPosition": 40.0, "NestPosition": 70.0, "InsertDepth": 5.0}
     # Time (0.10): the axis at its speed, the dose at its flow rate, the scale as long as its Completion says.
     for name, cap in expected.capabilities.items():

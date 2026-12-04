@@ -117,6 +117,11 @@ class Vocabulary:
         found = self.graph.value(LAB[prop], LAB.rateOf)
         return local(found) if found is not None else None
 
+    def classifying(self, prop: str) -> list[str]:
+        """The properties that classify the measured property ``prop`` against the product's requirement (lab:classifies, 0.18:
+        FillResult of FillWeight)."""
+        return sorted(local(p) for p in self.graph.subjects(LAB.classifies, LAB[prop]))
+
     def unit(self, prop: str) -> str | None:
         found = self.graph.value(LAB[prop], LAB.unit)
         return str(found) if found is not None else None

@@ -42,6 +42,8 @@ def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, s
     def operand(o):
         if o is None:
             return ""
+        if isinstance(o, execution.Literal) and o.type == "iri":                         # a vocabulary individual: by its name
+            return str(o.value).rsplit("/", 1)[-1]
         if isinstance(o, execution.Literal):
             return str(o.value).lower() if isinstance(o.value, bool) else str(o.value)
         if isinstance(o, execution.Element):
@@ -52,8 +54,14 @@ def terms(envs: list[dict], item: str, name: str) -> list[tuple[str, str, str, s
             return capability.subjects[o.index].name
         return o.variable
     # a bare Fluent (a boolean that holds) is the `eq` true it abbreviates
-    found = [(phase, t.property.rsplit("/", 1)[-1], getattr(t, "op", "eq"), operand(getattr(t, "operand", execution.Literal("boolean", True))))
-             for phase in ("pre", "invariant", "during", "end") for t in getattr(capability, phase)]
+    def flat(phase, t):
+        if isinstance(t, execution.OneOf):                                              # each outcome: what selects it, what it does
+            for o in t.outcomes:
+                for u in (*o.condition, *o.effects):
+                    yield from flat(f"{phase} {(o.meaning or o.id).rsplit('/', 1)[-1]}", u)
+            return
+        yield phase, t.property.rsplit("/", 1)[-1], getattr(t, "op", "eq"), operand(getattr(t, "operand", execution.Literal("boolean", True)))
+    found = [f for phase in ("pre", "invariant", "during", "end") for t in getattr(capability, phase) for f in flat(phase, t)]
     return sorted(found)
 
 
@@ -140,11 +148,14 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end", "Weighed", "assign", "true"), ("end", "Weight", "measured", ""), ("invariant", "Position", "unchanged", ""),
         ("pre", "Position", "eq", "0.0"), ("pre", "Tared", "eq", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
-    # The container on the shuttle whose mount the needle's depth follows from (D40). It ends with what the Call sends Dispensing's
-    # Volume (the required FillVolume).
-    assert terms(filling, "OfferedCapabilities", "Filling") == [("end", "ContentVolume", "assign", "Volume"),
-                                                                ("pre", "ContentVolume", "eq", "0.0"),
-                                                                ("pre", "HeldBy", "eq", "Shuttle holding it")]
+    # The container on the shuttle whose mount the needle's depth follows from (D40), the shuttle at the Fill point. It ends with what
+    # the Call sends Dispensing's Volume (the required FillVolume), what Weigh measured (FillWeight, Weighed) and whether that is in
+    # the required tolerance (FillResult, which classifies FillWeight).
+    assert terms(filling, "OfferedCapabilities", "Filling") == [
+        ("end", "ContentVolume", "assign", "Volume"), ("end", "FillWeight", "assign", "FillWeight"), ("end", "Weighed", "assign", "true"),
+        ("end InTolerance", "FillResult", "assign", "InTolerance"), ("end InTolerance", "FillWeight", "in", "Required FillWeight"),
+        ("end OutOfTolerance", "FillResult", "assign", "OutOfTolerance"), ("end OutOfTolerance", "FillWeight", "notin", "Required FillWeight"),
+        ("pre", "ContentVolume", "eq", "0.0"), ("pre", "HeldBy", "eq", "Shuttle holding it"), ("pre", "Location", "eq", "Coordinates")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
 
 

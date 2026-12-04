@@ -66,8 +66,8 @@ def goals(domain: Domain, capability: str, values: dict, results: tuple[str, ...
     for result in results:
         if result not in cap.results:
             raise NoPlan(f"{capability} has no result {result}")
-        found += [(c.var, cap.operand(c.expression, values)) for c in cap.results[result]]
-    return found
+        found += [g for g in ((c.var, cap.operand(c.expression, values)) for c in cap.results[result]) if g not in found]
+    return found                                 # a result's need its Post already reaches (Weighed) is no second goal
 
 
 def start_state(domain: Domain, capability: str, values: dict, start: dict | None = None) -> dict:

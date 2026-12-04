@@ -922,6 +922,44 @@ class Describer:
         return Aimc(id_short="AssetInterfacesMappingConfiguration",
                     MappingConfigurations=AimcMappingConfigurations(value=mappings))
 
+    def places(self):
+        """Where the module's places are in the line's frame (D36), so that a query can tell whether a shuttle is at one: for each
+        point of a kind of place (one with a lab:placeTolerance: a ProcessingPoint), the variables <point>X and <point>Y of the
+        Knowledge, about the point's coordinate (its AbsoluteX, AbsoluteY), and the mapping that composes them from the point
+        and the base it is relative to (the base's pose, yaw in degrees; the base is placed on the line). None without such a
+        point."""
+        from aas_model.submodel_templates.knowledge import StateVariable, StateVariableCardinality, StateVariableValueType
+        from .capabilities import vocabulary
+        from modplan.vocabulary import LAB as VOCABULARY_LAB
+
+        graph = vocabulary().graph
+        named = [name for name, point in self.spec.points.items()
+                 if graph.value(VOCABULARY_LAB[local(meaning(point.meaning))], VOCABULARY_LAB.placeTolerance) is not None]
+        if not named:
+            return None
+        variables, sources, sinks, lines = {}, [source("ModuleBase", coordinate_ref("ModuleBase"))], [], []
+        for name in named:
+            sources.append(source(name, coordinate_ref(name)))
+            for axis in ("X", "Y"):
+                variables[f"{name}{axis}"] = StateVariable.about(
+                    f"{LAB}Absolute{axis}", coordinate_ref(name), ValueType=StateVariableValueType(value="number"),
+                    Cardinality=StateVariableCardinality(value="single"))
+                sinks.append(sink(f"{name}{axis}", path(DATA, (SMC, "Knowledge"), (SMC, f"{name}{axis}"))))
+            lines.append(f"    local {name} = at(sources.{name})\n")
+        values = "".join(f"        {name}X = {name}.x,\n        {name}Y = {name}.y,\n" for name in named)
+        return variables, mapping_configuration(
+            id_short="Places", sources=sources, sinks=sinks,
+            transformation=("-- Where the module's places are in the line's frame: each point relative to the module's base\n"
+                            "function aimc_main(sources)\n"
+                            "    local base = sources.ModuleBase or {}\n"
+                            "    local yaw = math.rad(tonumber(base.Yaw) or 0)\n"
+                            "    local function at(point)\n"
+                            "        point = point or {}\n"
+                            "        local x, y = tonumber(point.X) or 0, tonumber(point.Y) or 0\n"
+                            "        return { x = (tonumber(base.X) or 0) + x * math.cos(yaw) - y * math.sin(yaw),\n"
+                            "                 y = (tonumber(base.Y) or 0) + x * math.sin(yaw) + y * math.cos(yaw) }\n"
+                            "    end\n" + "".join(lines) + "    return {\n" + values + "    }\nend\n"))
+
     def observed(self, item: str | None):
         """The mapping of the AAS of `item` (None: the module's) that keeps its observed state in the state store (execution
         model, D36): each variable its Knowledge declares as observed is the value of a data point the module publishes, and the
@@ -1074,6 +1112,13 @@ class Describer:
         asset.asset_interfaces_mapping_configuration = self.mappings()
         if (state := self.observed(None)) is not None:
             asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(state)
+        if (found := self.places()) is not None:
+            from aas_model.submodel_templates.knowledge import Knowledge
+            variables, mapping = found
+            if asset.variables.Knowledge is None:
+                asset.variables.Knowledge = Knowledge(variable={})
+            asset.variables.Knowledge.variable.update(variables)
+            asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(mapping)
         for item, part in parts.items():
             if (state := self.observed(item)) is not None:
                 part.asset_interfaces_mapping_configuration = Aimc(

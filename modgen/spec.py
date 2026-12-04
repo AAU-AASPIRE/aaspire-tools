@@ -583,6 +583,8 @@ class Capability(Model):
     description: str = ""
     semantic_id: str | None = None       # default <base>/semantics/<capability name>
     properties: dict[str, CapabilityProperty] = Field(default_factory=dict)
+    # The point of the module (``points``) the unit has to be at for it: a Pre on where the shuttle holding it is.
+    at: str | None = None
 
 
 class CapabilityUse(Model):
@@ -657,6 +659,8 @@ class ModuleSpec(Model):
             self.check_steps(proc, seq, {})
         for name, cap in self.capabilities.items():
             self.check_capability(name, cap)
+            if cap.at is not None and cap.at not in self.points:
+                raise ValueError(f"capabilities.{name}.at: {cap.at} is not a point of the module")
         for name in self.points:
             if not re.match(IDENT, name) or name in self.equipment:
                 raise ValueError(f"Point {name}: an identifier, and not the name of an item of equipment")

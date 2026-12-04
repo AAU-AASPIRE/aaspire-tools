@@ -117,7 +117,7 @@ def fields(env: dict) -> dict[str, dict]:
     Variables (no value is kept in the AAS itself), with the series each is in as ``series``. Not the
     Log: it holds the calls of the commands."""
     found = {}
-    for group in [g for g in children(submodel(env, "Variables")) if g["idShort"] != "Log"]:
+    for group in [g for g in children(submodel(env, "Variables")) if g["idShort"] not in ("Log", "Knowledge")]:
         for series in [c for c in children(group) if c["idShort"] != "Coordinates"]:
             for field in children(at(series, "Metadata", "Record")):
                 if field["idShort"] != "Time":
@@ -556,6 +556,9 @@ def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all)
         sources = [resolve(envs, at(s, "Source")["value"]) for s in children(at(config, "Sources"))]
         sinks = [resolve(envs, at(s, "Sink")["value"]) for s in children(at(config, "Sinks"))]
         assert None not in sources and None not in sinks
+        if all(k["value"] == "Knowledge" for s in children(at(config, "Sinks")) for k in at(s, "Sink")["value"]["keys"][1:2]):
+            # the module's places into the line's frame, its Knowledge: not an interface's
+            continue
         if "InfluxDb2Target" in names(sinks[0]):
             # A row of a time series: each property is the field its source is named after.
             keys = at(children(at(config, "Sinks"))[0], "Sink")["value"]["keys"]
@@ -606,7 +609,7 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     data = submodel(stoppering_aas, "Variables")
     assert data["semanticId"]["keys"][0]["value"] == f"{BASE}/submodels/Variables/1/0"
     # No value is kept in the AAS: each is a field of a time series, its rows in the database.
-    assert names(data) == ["State", "Measurements", "Log"]
+    assert names(data) == ["State", "Measurements", "Log", "Knowledge"]       # Knowledge: where its places are
     points = fields(stoppering_aas)
     inputs = [f"{item}_{s}" for item, eq in spec.equipment.items() for s in eq.inputs]
     assert {"PackMLState", "OccupationState", *inputs} <= set(points)

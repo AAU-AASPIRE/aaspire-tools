@@ -210,13 +210,15 @@ class _Terms:
         found, cap = self.found, self.cap
         for phase, kind in (("pre", "Pre"), ("invariant", "Invariant")):
             for term in self.atoms(getattr(found, phase)):
-                if isinstance(term, model.Condition) and isinstance(term.operand, model.SubjectRef) and self.carrier(term.operand):
-                    continue                     # what holds the unit (a shuttle, D40): the line's, not the module's to plan
+                if isinstance(term, model.Condition) and (
+                        isinstance(term.operand, model.SubjectRef) and self.carrier(term.operand)
+                        or isinstance(term.fluent.subject, model.SubjectRef) and self.carrier(term.fluent.subject)):
+                    continue                     # what holds the unit (a shuttle, D40) and where it is: the line's, not the module's to plan
                 self.condition(term, kind)
         for term in self.atoms(found.during):                    # a definition that holds while it runs: an Invariant "="
             self.effect(term, "Invariant", during=True)
-        for term in self.atoms(found.end):
-            self.effect(term, "Post")
+        for term in self.atoms([t for t in found.end if not isinstance(t, model.OneOf)]):
+            self.effect(term, "Post")            # an outcome (in or out of tolerance) classifies a result: the line's to plan on, not modplan's
         for term in self.atoms(found.post):
             self.post_condition(term)
         if found.start:

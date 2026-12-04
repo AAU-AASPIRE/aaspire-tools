@@ -12,14 +12,15 @@ from __future__ import annotations
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
-    Call, ConditionSet, ExecutionSubject, FormulaOperand, PreTerms, RequirementSubject, SubjectElement, Subjects, TermValueReference,
-    condition, fluent, name_capability_terms, type_element, type_reference,
+    Call, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, OneOfEffects, Outcome, OutcomeCondition, PreTerms,
+    RequirementSubject, SubjectElement, Subjects, TermValue, TermValueReference, condition, effect, fluent, individual,
+    name_capability_terms, type_element, type_reference,
 )
 from aas_model.product_template.asset import LiquidProduct
 from aas_pydantic import Key, ModelReference
 
 from modgen import binding
-from modgen.spec import CapabilityProperty, ModuleSpec, walk
+from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
 from modplan.bind import bind
 
 from .execution_form import UNIT_TYPE, local, skill_start
@@ -43,6 +44,61 @@ def sent_as(relations, sent: dict[str, ModelReference]) -> None:
         at = next((i for i, k in enumerate(keys) if k.type_ == SMC and k.value == "PropertySet"), None)
         if at is not None and at + 2 < len(keys) and keys[at + 2].value == "Value" and keys[at + 1].value in sent:
             term.Term_01 = TermValueReference(value=sent[keys[at + 1].value])
+
+
+def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subject, variable) -> None:
+    """The End effects on the unit that follow from what the composite runs, beside the capability's own (the vocabulary's,
+    written before the Call):
+    - a result named after what the unit knows of itself (FillWeight) assigns the Operation's output to it, unless the End
+      already says what becomes of that property (ContentVolume, predicted as what the Call sends: the planner needs it before
+      the run);
+    - what its steps' capabilities say of the product as a literal, in the order the steps run (Dosing: Weighed false, then
+      Weighing: Weighed true), unless the End says it already;
+    - a property that classifies a measured one (vocabulary 0.18: FillResult of FillWeight): InTolerance where the output lies
+      within what the product requires of it, else OutOfTolerance (D40: a OneOf whose outcomes have Conditions)."""
+    from .capabilities import vocabulary
+    voc, composite = vocabulary(), spec.composites[composite_name]
+    effects = relations.EffectSet or EffectSet()
+    end = effects.End or EndTerms()
+
+    def said(meant: str) -> bool:
+        return any(meant in (getattr(getattr(t, "Term_00", None), "supplemental_semantic_ids", None) or []) for t in end.term.values())
+
+    def put(term) -> None:
+        end.term[f"Term_{len(end.term):02d}"] = term
+
+    measured = []
+    for result in composite.results:
+        if result in unit_knowledge() and not said(f"{LAB}{result}"):
+            put(effect(f"{LAB}{result}", unit(), "assign", variable(result), description=f"Unit's {result} measured"))
+            measured.append(result)
+    literal = {}
+    for step in always(composite.execute):
+        realized = voc.realized(step.skill)
+        for s in voc.constraints(realized) if realized else ():
+            if s.kind == "Post" and voc.product(s.prop) and s.expression.op == "=" and isinstance(s.expression.operand, (bool, float, int)):
+                literal[s.prop] = s.expression.operand
+    for prop, value in literal.items():
+        if not said(f"{LAB}{prop}"):
+            text = str(value).lower() if isinstance(value, bool) else str(float(value))
+            put(effect(f"{LAB}{prop}", unit(), "assign", TermValue(value=text, value_type="xs:boolean" if isinstance(value, bool) else "xs:double"),
+                       description=f"Unit {prop} {text}"))
+    for result in measured:
+        for classifier in voc.classifying(result):
+            if said(f"{LAB}{classifier}"):
+                continue
+            iri = f"{LAB}{result}"
+            required = subject(RequirementSubject.of(iri, display_name={"en": f"Required {result}"}),
+                               lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)
+            put(OneOfEffects(description=f"{classifier} of the {result}", outcome={
+                outcome: Outcome(supplemental_semantic_ids=[f"{LAB}{outcome}"],
+                                 Condition=OutcomeCondition(term={"Term_00": condition(iri, unit(), op, required, description=text)}),
+                                 term={"Term_00": effect(f"{LAB}{classifier}", unit(), "assign", individual(f"{LAB}{outcome}"),
+                                                         description=text)})
+                for outcome, op, text in (("InTolerance", "in", f"{result} in tolerance"),
+                                          ("OutOfTolerance", "notin", f"{result} out of tolerance"))}))
+    if end.term:
+        effects.End, relations.EffectSet = end, effects
 
 
 def axes_by_spec(spec: ModuleSpec) -> set[str]:
@@ -225,4 +281,17 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
                                                 ("Range", "Value"))))
     relations.Call = Call.of(inputs)
     sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()})
+    what_it_makes(relations, spec, composite_name, unit, subject, variable)
+    stated = spec.capabilities.get(id_short)
+    if stated is not None and stated.at is not None:
+        # The unit at the module's point (vocabulary 0.17: a unit is where the resource holding it is): the shuttle holding it there.
+        held_by = carrier()
+        place = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, stated.at))
+        sets = relations.ConditionSet or ConditionSet()
+        pre = sets.Pre or PreTerms()
+        for term in (condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle"),
+                     condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}")):
+            if not any(t == term for t in pre.term.values()):
+                pre.term[f"Term_{len(pre.term):02d}"] = term
+        sets.Pre, relations.ConditionSet = pre, sets
     name_capability_terms(relations)                # what was added after the build: named as the validator names terms

@@ -1,6 +1,7 @@
 """The planning domain read from the execution model (`modplan.read`): what it reads of a capability, and what it refuses.
 (The plans it gives are test_modplan_plans.)"""
 import copy
+import json
 from pathlib import Path
 import sys
 
@@ -98,7 +99,7 @@ def as_post_condition(envs, capability: str, keep_effect: bool, operator: str = 
                     relations = next(e for e in box["value"] if e["idShort"] == "CapabilityRelations")
                     effects = next(e for e in relations["value"] if e["idShort"] == "EffectSet")
                     end = next(e for e in effects["value"] if e["idShort"] == "End")
-                    term = next(t for t in end["value"] if _symbol(t) == EXEC_ASSIGN)
+                    term = next(t for t in end["value"] if _symbol(t) == EXEC_ASSIGN and "ContentVolume" in json.dumps(t))
                     check = copy.deepcopy(term)
                     check["semanticId"]["keys"][0]["value"] = EXECUTION_RELATION
                     check["supplementalSemanticIds"] = [_reference(operator_name)]
@@ -122,16 +123,17 @@ def test_a_post_condition_is_a_goal_as_the_post_of_the_old_form_was(filling):
     from modplan.plan import goals
     domain = read(filling[0], filling[1:])
     moved = read(*(lambda e: (e[0], e[1:]))(as_post_condition(filling, "Filling", keep_effect=False)))
-    assert [(c.var, str(c.expression)) for c in moved.capabilities["Filling"].post] == [(Var(PRODUCT, "ContentVolume"), "= FillVolume")]
-    assert moved.capabilities["Filling"].post == domain.capabilities["Filling"].post
-    assert goals(moved, "Filling", {"FillVolume": 2.0}) == goals(domain, "Filling", {"FillVolume": 2.0}) == [(Var(PRODUCT, "ContentVolume"), 2.0)]
+    assert (Var(PRODUCT, "ContentVolume"), "= FillVolume") in [(c.var, str(c.expression)) for c in moved.capabilities["Filling"].post]
+    assert sorted(moved.capabilities["Filling"].post, key=str) == sorted(domain.capabilities["Filling"].post, key=str)
+    assert sorted(goals(moved, "Filling", {"FillVolume": 2.0}), key=str) == sorted(goals(domain, "Filling", {"FillVolume": 2.0}), key=str) \
+        == [(Var(PRODUCT, "ContentVolume"), 2.0), (Var(PRODUCT, "Weighed"), True)]
 
 
 def test_a_post_condition_that_an_end_effect_establishes_adds_nothing(filling):
     """The check of an effect (same state, same value) is the effect: one constraint, so one goal."""
     domain = read(filling[0], filling[1:])
     both = read(*(lambda e: (e[0], e[1:]))(as_post_condition(filling, "Filling", keep_effect=True)))
-    assert both.capabilities["Filling"].post == domain.capabilities["Filling"].post
+    assert sorted(both.capabilities["Filling"].post, key=str) == sorted(domain.capabilities["Filling"].post, key=str)
 
 
 def test_a_post_condition_that_is_no_equality_is_refused(filling):

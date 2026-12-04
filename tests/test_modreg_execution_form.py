@@ -81,7 +81,10 @@ def test_every_state_a_term_reads_or_changes_is_declared_in_the_aas_of_its_subje
                                                                  for e in k["value"] if e["idShort"] != "Target"] for env in new}
     # Its capabilities' states, then what its skills' Conditions read besides (ARSO 0.16): the home switch, whether it moves.
     assert declared[next(a for a in declared if a.endswith("LinearAxisAAS"))] == ["Position", "Referenced", "AtHome", "Moving"]
-    assert not declared[next(a for a in declared if a.endswith("ModuleAAS"))]
+    # The module's own: where its places are in the line's frame (observed: the Places mapping composes them).
+    spec = built(name)[0]
+    assert declared[next(a for a in declared if a.endswith("ModuleAAS"))] == [
+        f"{p}{axis}" for p, point in spec.points.items() if point.meaning in ("TransferPoint", "ProcessingPoint") for axis in "XY"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -145,7 +148,8 @@ def test_what_the_module_publishes_of_a_state_is_observed_and_the_rest_asserted(
     sunk = {point for lua in (l for variables in sinks_of(new).values() for l in variables.values()) for point in re.findall(r"= sources\.(\w+)", lua)}
     assert sunk >= {"LinearAxis_ActualPosition", "LinearAxis_Homed"}
     kinds = knowledge_kinds(new)
-    assert {key for key, kind in kinds.items() if kind == "observed"} == {(a, v) for a, vs in sinks_of(new).items() for v in vs}
+    places = {f"{p}{axis}": f"Absolute{axis}" for p in spec.points for axis in "XY"}            # a place's variable means its position
+    assert {key for key, kind in kinds.items() if kind == "observed"} == {(a, places.get(v, v)) for a, vs in sinks_of(new).items() for v in vs}
     assert {kind for kind in kinds.values()} <= {"observed", "asserted"}
     assert kinds[next(k for k in kinds if k[0].endswith("LinearAxisAAS") and k[1] == "Position")] == "observed"
     assert validate(merged(new)) == []                                    # no declaration.kind, no warning
