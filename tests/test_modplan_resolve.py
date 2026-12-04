@@ -49,7 +49,7 @@ def test_the_nest_position_is_the_axis_origin_less_the_mount_of_the_shuttle_hold
     z = next(e for e in mount["value"] if e["idShort"] == "Z") if any(e["idShort"] == "Z" for e in mount["value"]) else None
     if z is None:
         mount["value"].append(z := {"idShort": "Z", "modelType": "Property", "valueType": "xs:double", "value": "0.0"})
-    z["value"] = "12.5"
+    z["value"] = "42.5"                                 # 12.5 above the shuttles' 30
     assert planned(filling(raised), raised, {4: holder}) == {"NestPosition": 57.5}
 
 
