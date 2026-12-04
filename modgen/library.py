@@ -351,13 +351,14 @@ def make_occupation(p: Project):
     root = cat("UaRoot", lit("/Occupation/"))
     Simple(p, LIB, "MOD_OccupationIds", "OPC UA and local channel IDs of the occupation",
            {"INIT": (["Module", "UaRoot"], "EInit")},
-           {"INITO": (["IdOccupy", "IdRelease", "IdPub", "IdOwner", "IdQuery"], "EInit")},
+           {"INITO": (["IdOccupy", "IdRelease", "IdPub", "IdPubOwner", "IdOwner", "IdQuery"], "EInit")},
            {"Module": "WSTRING", "UaRoot": "WSTRING"},
-           {"IdOccupy": "WSTRING", "IdRelease": "WSTRING", "IdPub": "WSTRING", "IdOwner": "WSTRING",
-            "IdQuery": "WSTRING"},
+           {"IdOccupy": "WSTRING", "IdRelease": "WSTRING", "IdPub": "WSTRING", "IdPubOwner": "WSTRING",
+            "IdOwner": "WSTRING", "IdQuery": "WSTRING"},
            {"INIT": (f"IdOccupy := {ua('CREATE_METHOD', root, lit('Occupy'))};\n"
                      f"IdRelease := {ua('CREATE_METHOD', root, lit('Release'))};\n"
                      f"IdPub := {ua('WRITE', root, lit('Occupied'))};\n"
+                     f"IdPubOwner := {ua('WRITE', root, lit('OccupiedBy'))};\n"
                      f"IdOwner := {loc('Module', 'owner')};\nIdQuery := {loc('Module', 'owner', 'query')};", "INITO")},
            folder="Module/Base").write()
     e = ERRORS["NotPermitted"]
@@ -383,7 +384,7 @@ def make_occupation(p: Project):
 
     c = Composite(p, LIB, "MOD_Occupation",
                   "Module occupation: OPC UA methods Occupy(Session) and Release(Session) answer [Accepted, ErrorID]; "
-                  "publishes Occupied (never the session ID) and shares the owner on a local channel",
+                  "publishes Occupied and OccupiedBy (the owner's session, empty when free) and shares the owner on a local channel",
                   {"INIT": (["Module", "UaRoot", "UaEnable"], "EInit")}, {"INITO": ([], "EInit")},
                   {"Module": "WSTRING", "UaRoot": "WSTRING", "UaEnable": "BOOL"}, {}, folder="Module")
     c.fb("Ids", q("MOD_OccupationIds"))
@@ -393,13 +394,15 @@ def make_occupation(p: Project):
     c.fb("PubOwner", p.publish(1), QI="TRUE")
     c.fb("SubQuery", p.subscribe(0), QI="TRUE")
     c.fb("PubUa", p.publish(1))
-    c.chain("INIT", ["Ids", "Occupy", "Release", "PubOwner", "SubQuery", "PubUa"], ["PubUa.REQ", "INITO"])
+    c.fb("PubOwnerUa", p.publish(1))
+    c.chain("INIT", ["Ids", "Occupy", "Release", "PubOwner", "SubQuery", "PubUa", "PubOwnerUa"], ["PubOwnerUa.REQ", "INITO"])
     c.da("Module", "Ids.Module")
     c.da("UaRoot", "Ids.UaRoot")
-    c.da("UaEnable", "Occupy.QI", "Release.QI", "PubUa.QI")
+    c.da("UaEnable", "Occupy.QI", "Release.QI", "PubUa.QI", "PubOwnerUa.QI")
     c.da("Ids.IdOccupy", "Occupy.ID")
     c.da("Ids.IdRelease", "Release.ID")
     c.da("Ids.IdPub", "PubUa.ID")
+    c.da("Ids.IdPubOwner", "PubOwnerUa.ID")
     c.da("Ids.IdOwner", "PubOwner.ID")
     c.da("Ids.IdQuery", "SubQuery.ID")
     for m in ["Occupy", "Release"]:
@@ -409,9 +412,10 @@ def make_occupation(p: Project):
         c.da("Logic.Accepted", f"{m}.SD_1")
         c.da("Logic.ErrorID", f"{m}.SD_2")
     c.ev("SubQuery.IND", "Logic.QUERY_REQ")
-    c.ev("Logic.CHG", "PubOwner.REQ", "PubUa.REQ")
+    c.ev("Logic.CHG", "PubOwner.REQ", "PubUa.REQ", "PubOwnerUa.REQ")
     c.da("Logic.Owner", "PubOwner.SD_1")
     c.da("Logic.Occupied", "PubUa.SD_1")
+    c.da("Logic.Owner", "PubOwnerUa.SD_1")
     c.write()
 
 

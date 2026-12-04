@@ -55,7 +55,7 @@ class Body(Protocol):
 
 
 class Occupation:
-    """Occupy when free or again by the owner; Release only by the owner. Published: Occupied."""
+    """Occupy when free or again by the owner; Release only by the owner. Published: Occupied and OccupiedBy (the owner)."""
 
     def __init__(self, changed: Callable[[], None]):
         self.owner = ""

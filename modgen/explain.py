@@ -19,8 +19,8 @@ import re
 LIBRARY = {
     "MOD_Occupation": "Who may command the module. A client first calls the OPC UA method Occupy with a session "
                       "id it chose; until it calls Release, only commands carrying that session id are accepted. "
-                      "Publishes Occupied (never the id) and tells every block of the module who the owner is.",
-    "MOD_OccupationIds": "Builds the OPC UA addresses (Occupy, Release, Occupied) and the local channel names of the "
+                      "Publishes Occupied and OccupiedBy (the owner's session id, empty when free) and tells every block of the module who the owner is.",
+    "MOD_OccupationIds": "Builds the OPC UA addresses (Occupy, Release, Occupied, OccupiedBy) and the local channel names of the "
                          "occupation from the module's name and OPC UA root.",
     "MOD_OccupationLogic": "Decides Occupy and Release: occupy when free (or again by the owner), release only by the "
                            "owner, and answer Accepted or an error code.",
@@ -171,6 +171,7 @@ INSIDE = {
         "PubOwner": "Tells every block of the module the owner, on the owner channel.",
         "SubQuery": "Answers a block that asks who the owner is (at its start).",
         "PubUa": "Writes Occupation/Occupied to OPC UA.",
+        "PubOwnerUa": "Writes Occupation/OccupiedBy (the owner's session) to OPC UA.",
     },
     "MOD_StateManager": {
         "Ids": "Builds the OPC UA addresses and channel names from the module's name.",

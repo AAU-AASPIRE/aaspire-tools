@@ -2,7 +2,8 @@
 FORTE, so that whatever drives a FORTE module (the agents, the DMP, modlink, the HMI) drives these the
 same way and the module's AAS, made by modreg's Describer, describes them:
 
-  /Objects/<Module>/Occupation       Occupy(RD_1 Session), Release(RD_1); Occupied (Boolean)
+  /Objects/<Module>/Occupation       Occupy(RD_1 Session), Release(RD_1); Occupied (Boolean),
+                                     OccupiedBy (String: the owner's session, empty when free)
   /Objects/<Module>/Module           Reset, Start, Stop, Abort, Clear (RD_1 Session); State (Byte)
   /Objects/<Module>/Skills/<Skill>   Start(RD_1 Session, RD_2.. the parameters), Stop, Abort, Reset
                                      (RD_1); State (Byte), ErrorID (UInt16), Parameters/<p>, Results/<r>;
@@ -111,6 +112,7 @@ class ModuleServer:
         await self._method(rt, occupation, "Occupy", [SESSION], lambda s: module.occupation.occupy(s))
         await self._method(rt, occupation, "Release", [SESSION], lambda s: module.occupation.release(s))
         await self._variable(rt, occupation, "Occupied", lambda: module.occupation.occupied, ua.VariantType.Boolean)
+        await self._variable(rt, occupation, "OccupiedBy", lambda: module.occupation.owner, ua.VariantType.String)
         control = await root.add_object(self.idx, "Module")
         for command in ("Reset", "Start", "Stop", "Abort", "Clear"):
             await self._method(rt, control, command, [SESSION], lambda s, c=command: module.command(c, s))

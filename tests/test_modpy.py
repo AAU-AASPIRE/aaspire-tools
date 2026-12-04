@@ -186,6 +186,7 @@ def test_two_robot_modules_on_one_server_run_as_generated_modules():
             try:
                 assert ua.call("Occupation/Occupy", a) == [True, 0]
                 assert ua.value("Occupation/Occupied") is True
+                assert ua.value("Occupation/OccupiedBy") == a                   # whom it serves: the occupant's session
                 assert ua.call("Module/Start", a) == [False, E["NotReady"]]
                 assert ua.call("Module/Reset", a) == [True, 0]
                 ua.expect("Module/State", M["Idle"], timeout=5)
