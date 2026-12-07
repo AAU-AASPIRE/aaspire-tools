@@ -12,8 +12,12 @@ same way and the module's AAS, made by modreg's Describer, describes them:
   /Objects/<Module>/Equipment/<Item>/<input>
 
 Every node is in namespace 1, as FORTE's are. Every method answers [SD_1 Accepted (Boolean), SD_2
-ErrorID (UInt16)] at once; what it started shows in State. Several modules may share one server,
-each below /Objects/<Module>, as several modules share one FORTE.
+ErrorID (UInt16)]; a skill's Start then its results (SD_3, ...). A skill's Start is answered when it
+is refused, or when the run it started has ended (an action, D9: ErrorID 0 when it succeeded, else why
+it failed, Interrupted when it was aborted), as FORTE does (forte-patches/0010); a second Start while
+one is open is refused with BadInvalidState. Every other method answers at once. Calls are served
+beside the client's other requests, so a long Start holds up neither its Stop nor its subscriptions.
+Several modules may share one server, each below /Objects/<Module>, as several modules share one FORTE.
 
 Methods run the module's code in a worker thread with its lock held, and the variables are refreshed
 every 20 ms and once more before a method answers: a client that reads State after Start sees
@@ -26,13 +30,17 @@ import logging
 import math
 
 from asyncua import Server, ua
+from asyncua.common.utils import Buffer
+from asyncua.server.uaprocessor import UaProcessor
+from asyncua.ua.ua_binary import nodeid_from_binary
 
 from modgen.spec import ModuleSpec
 
-from .machines import E, Skill
+from .machines import E, S, Skill
 from .run import Runtime
 
 log = logging.getLogger(__name__)
+ENDED = (S["Succeeded"], S["Failed"], S["Aborted"])
 
 NAMESPACE = "urn:aau:smartproductionlab:modpy"
 TYPES = {"BOOL": (ua.VariantType.Boolean, ua.ObjectIds.Boolean, bool),
@@ -53,6 +61,26 @@ def argument(name: str, type_id: int, description: str = "") -> ua.Argument:
 SESSION = argument("RD_1", ua.ObjectIds.String, "Session: the occupation's session ID (a UUID the client chose)")
 ANSWER = [argument("SD_1", ua.ObjectIds.Boolean, "Accepted"),
           argument("SD_2", ua.ObjectIds.UInt16, "ErrorID: 4 NotReady, 5 NotPermitted, 6 Busy, 8 OutOfRange, ...")]
+
+
+_CALL = ua.NodeId(ua.ObjectIds.CallRequest_Encoding_DefaultBinary)
+_serve_one_by_one = UaProcessor.process_message
+_calls: set[asyncio.Task] = set()
+
+
+async def _serve_calls_beside(self, seqhdr, body: Buffer):
+    """asyncua serves a connection's requests one after the other: a Call that waits for a run would
+    hold up the client's other requests (its Stop, its Publish). A Call is served in a task of its own;
+    its answer goes out when it is ready (OPC UA matches answers to requests by their handle)."""
+    if nodeid_from_binary(body.copy()) != _CALL:
+        return await _serve_one_by_one(self, seqhdr, body)
+    task = asyncio.create_task(_serve_one_by_one(self, seqhdr, body))
+    _calls.add(task)
+    task.add_done_callback(_calls.discard)
+    return True
+
+
+UaProcessor.process_message = _serve_calls_beside
 
 
 def result_types(spec: ModuleSpec) -> dict[str, str]:
@@ -146,7 +174,9 @@ class ModuleServer:
                 given = {p: TYPES[skill.parameters[p].type][2](v) for p, v in zip(names, values) if v not in (None, "")}
                 return skill.start(session or "", given)
 
-            await self._method(rt, node, "Start", inputs, start)
+            decl = composite_or_skill(rt.spec, skill.path)
+            kinds = {r: types.get(f"{decl}.{r}") or result_of_composite(rt.spec, decl, r, types) for r in skill.result_names}
+            await self._method(rt, node, "Start", inputs, start, until=skill, results=kinds)
             await self._method(rt, node, "Stop", [SESSION], skill.stop)
             await self._method(rt, node, "Abort", [SESSION], skill.abort)
             await self._method(rt, node, "Reset", [SESSION], skill.reset)
@@ -165,22 +195,49 @@ class ModuleServer:
                 await self._variable(rt, folder, r, lambda r=r, k=TYPES[kind][2]: k(skill.results.get(r, 0)),
                                      TYPES[kind][0])
 
-    async def _method(self, rt: Runtime, parent, name: str, inputs: list[ua.Argument], fn) -> None:
+    async def _method(self, rt: Runtime, parent, name: str, inputs: list[ua.Argument], fn,
+                      until: Skill | None = None, results: dict[str, str] | None = None) -> None:
+        """A method calling ``fn`` with the module's lock held. With ``until`` (a skill's Start) an accepted
+        call is answered when the run it started has ended, with the skill's ``results`` (name -> type)."""
+        results = results or {}
+        open_call = []
+
         def call(*values):
             with rt.lock:
                 return fn(*values)
 
-        async def handler(_parent, *args):
-            values = [a.Value for a in args]
-            try:
-                accepted, error = await asyncio.to_thread(call, *values)
-            except Exception:                    # noqa: BLE001 (answered as refused)
-                log.exception("%s/%s", rt.spec.module, name)
-                accepted, error = False, E["NotReady"]
-            await self._refresh()
-            return [ua.Variant(bool(accepted), ua.VariantType.Boolean), ua.Variant(int(error), ua.VariantType.UInt16)]
+        def ended(run: int):
+            with rt.lock:
+                if until._run != run or until.state in ENDED:
+                    return (0 if until.state == S["Succeeded"] else until.error or E["Interrupted"],
+                            dict(until.results))
+                return None
 
-        await parent.add_method(self.idx, name, handler, inputs, ANSWER)
+        async def handler(_parent, *args):
+            if open_call:
+                raise ua.UaStatusCodeError(ua.StatusCodes.BadInvalidState)
+            open_call.append(True)
+            try:
+                values = [a.Value for a in args]
+                try:
+                    accepted, error = await asyncio.to_thread(call, *values)
+                except Exception:                    # noqa: BLE001 (answered as refused)
+                    log.exception("%s/%s", rt.spec.module, name)
+                    accepted, error = False, E["NotReady"]
+                values = dict(until.results) if until else {}
+                if accepted and until is not None:
+                    run = until._run
+                    while (done := ended(run)) is None:
+                        await asyncio.sleep(0.02)
+                    error, values = done
+                await self._refresh()
+                return [ua.Variant(bool(accepted), ua.VariantType.Boolean), ua.Variant(int(error), ua.VariantType.UInt16),
+                        *(ua.Variant(TYPES[t][2](values.get(r, 0)), TYPES[t][0]) for r, t in results.items())]
+            finally:
+                open_call.clear()
+
+        outputs = [*ANSWER, *(argument(f"SD_{i}", TYPES[t][1], r) for i, (r, t) in enumerate(results.items(), 3))]
+        await parent.add_method(self.idx, name, handler, inputs, outputs)
 
     async def _variable(self, rt: Runtime, parent, name: str, read, vtype: ua.VariantType) -> None:
         with rt.lock:
