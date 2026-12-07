@@ -122,6 +122,8 @@ def table_spec() -> ModuleSpec:
 class PlanarDescriber(Describer):
     """The Describer, for a module of the planar controller."""
 
+    start_answers_run = False                  # the controller answers a Start at once; the move shows in State
+
     def __init__(self, spec: ModuleSpec, table: Table, designation: str):
         super().__init__(spec, "controller", None, None, None, table.endpoint)
         self.table = table

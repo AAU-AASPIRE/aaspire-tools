@@ -756,3 +756,32 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
     filling = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling", "CapabilityRelations")
     serves = [t for t in children(at(filling, "ConditionSet", "Invariant")) if t["description"][0]["text"] == "Serves the unit"]
     assert serves and at(filling, "Call", "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
+
+
+def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():
+    """Start is an action (D9, 7 Dec 2026): FORTE answers it when the run it started has ended, with Accepted, ErrorID and
+    the run's results after them (SD_3, ...). The response mapping hands the results of a run that succeeded to the
+    Operation's outputs; a refused or failed run gives none (its values are stale)."""
+    env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
+    start = at(interaction(env, "actions"), "Dispensing_Start")
+    answer = children(at(start, "output", "properties"))
+    assert [(a["idShort"], at(a, "title")["value"]) for a in answer] == [
+        ("SD_1", "Accepted"), ("SD_2", "ErrorID"), ("SD_3", "FillWeight"), ("SD_4", "ContentVolume")]
+    configs = children(at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
+    [mapping] = [c for c in configs if c["displayName"][0]["text"] == "Dispensing_Start"]
+    lupa = pytest.importorskip("lupa")
+    lua = lupa.LuaRuntime()
+    lua.execute(base64.b64decode(at(mapping, "ResponseTransformation")["value"]).decode())
+    lua.globals().meta = lua.table_from({"invocation": lua.table_from({"outcome": "Succeeded", "durationMs": 9000})})
+
+    def run(*reply):
+        given = lua.table_from({f"SD_{i}": v for i, v in enumerate(reply, 1)})
+        found = lua.globals().aimc_main(lua.table_from({"Reply": given}), lua.table_from({}))
+        return dict(found["Dispensing_Start"])
+    assert run(True, 0, 2.0, 2.0) == {"Accepted": True, "ErrorID": 0, "FillWeight": 2.0, "ContentVolume": 2.0}
+    assert run(True, 7, 0.4, 0.4) == {"Accepted": True, "ErrorID": 7}                  # the run was interrupted
+    assert run(False, 6, 2.0, 2.0) == {"Accepted": False, "ErrorID": 6}                # refused: busy
+    # The DMP waits for the run as long as the AAS server waits for the DMP; other commands answer at once.
+    assert at(mapping, "InvocationTimeout")["value"] == "PT15M"
+    [stop] = [c for c in configs if c["displayName"][0]["text"] == "Dispensing_Stop"]
+    assert "InvocationTimeout" not in names(stop)

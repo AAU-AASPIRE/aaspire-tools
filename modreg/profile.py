@@ -93,6 +93,7 @@ VALUE_TYPES = {"BOOL": "boolean", "LREAL": "number"}
 XSD = {"BOOL": "xs:boolean", "LREAL": "xs:double", "INT": "xs:short", "DINT": "xs:int", "UINT": "xs:unsignedShort",
        "UDINT": "xs:unsignedInt", "USINT": "xs:unsignedByte", "WSTRING": "xs:string"}
 JSON = {"BOOL": "boolean", "LREAL": "number", "WSTRING": "string"}       # everything else is an integer
+RUN_TIMEOUT = "PT15M"     # the longest a skill's Start is waited for: BaSyx's limit for a delegated Operation, FORTE's own
 SKILL_STATES = "0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted"
 MODULE_STATES = "1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting"
 ERROR_CODES = {"PreconditionViolated": 1, "InvariantViolated": 2, "Timeout": 3, "NotReady": 4, "NotPermitted": 5,
@@ -238,12 +239,15 @@ def schema(parameters: dict[str, Parameter], argument=None) -> dict:
     return {"type": "object", "properties": fields}
 
 
-def answer(argument=None) -> dict:
-    """What every method answers: whether the command was accepted, and why not."""
+def answer(argument=None, results: dict[str, str] | None = None) -> dict:
+    """What every method answers: whether the command was accepted, and why not (or why its run
+    failed); a skill's Start also its results (name -> IEC type), in that order."""
     argument = argument or forte_argument
     return {"type": "object", "properties": {
         argument(1, "Accepted", True): {"type": "boolean", "title": "Accepted"},
-        argument(2, "ErrorID", True): {"type": "integer", "title": "ErrorID", "minimum": 0, "maximum": 65535}}}
+        argument(2, "ErrorID", True): {"type": "integer", "title": "ErrorID", "minimum": 0, "maximum": 65535},
+        **{argument(i, r, True): {"type": JSON.get(t, "integer"), "title": r}
+           for i, (r, t) in enumerate((results or {}).items(), 3)}}}
 
 
 def forte_argument(n: int, name: str, out: bool = False) -> str:
@@ -366,6 +370,10 @@ CONTROL_TYPE = q("SKILL_Core")
 class Describer:
     """Collects the interface while the skills and data points are described, then builds the model."""
 
+    # A skill's Start answers when its run has ended, with the run's results (an action, D9), as ModLib's
+    # skills and modpy's do; a server whose Start answers at once leaves the results to the skill's Results.
+    start_answers_run = True
+
     def __init__(self, spec: ModuleSpec, target: str, snap: Snapshot | None, drift: Drift | None,
                  spec_path: str | None, opcua: str | None):
         self.spec, self.target, self.snap, self.drift, self.spec_path = spec, target, snap, drift, spec_path
@@ -380,7 +388,8 @@ class Describer:
         self.properties: dict[str, DmpProperty] = {}
         self.datapoints: dict[str, tuple[str, str, str]] = {}    # data point -> (interface property, concept, title)
         # Action of the interface -> (the Operation that invokes it, its arguments in call order)
-        self.operations: dict[str, tuple[ModelReference, list[str]]] = {}
+        self.operations: dict[str, tuple[ModelReference, list[str], list[str]]] = {}
+        self.runs: set[str] = set()                 # the actions answered when a run has ended (a skill's Start)
         # Block of the program -> (its type as the module's rules name it, the skill or step it is)
         self.instances: dict[str, tuple[str, ModelReference]] = {}
         self.module_id = identity(spec)[1]
@@ -408,16 +417,20 @@ class Describer:
         """The name the module's OPC UA server gives a method's ``n``th argument, ``name``: FORTE's."""
         return forte_argument(n, name, out)
 
-    def action(self, key: str, node: str, title: str, parameters: dict[str, Parameter] | None = None) -> str:
+    def action(self, key: str, node: str, title: str, parameters: dict[str, Parameter] | None = None,
+               results: dict[str, str] | None = None) -> str:
         href = browse_path(self.spec, node, self.namespace)
         # FORTE gives its nodes new numeric ids at every start, so the owning object is named by
         # its browse path, where OPC 10101 has its NodeId.
         action = OpcuaAction(uav_componentOf=UavComponentOf(value=href.rpartition("/")[0]))
         action.title = wot.Title(value=title)
-        # The call answers at once with Accepted and ErrorID; the skill's progress is its State.
+        # A synchronous call (an action, D9): a skill's Start answers when its run has ended, with
+        # Accepted, ErrorID and the run's results (refused: at once); every other command at once.
         action.synchronous = Synchronous(value="true")
         action.input = datapoint_from_schema(schema(parameters or {}, self.argument), cls=DmpActionInput)
-        action.output = datapoint_from_schema(answer(self.argument), cls=DmpActionOutput)
+        action.output = datapoint_from_schema(answer(self.argument, results), cls=DmpActionOutput)
+        if results is not None:
+            self.runs.add(key)
         action.forms.href.value = href
         action.forms.uav_browsePath = wot.UavBrowsePath(value=href)
         self.actions[key] = action
@@ -486,27 +499,27 @@ class Describer:
         op.description = about
         op.in_output_variable = []
         op.input_variable = [self.variable("Session", "xs:string", "Occupation session of the caller", PROTOCOL_VARIABLE), *inputs]
-        # The method answers at once; the results come when the skill is done, so the answer leaves
-        # them out (the DMP requires every output not marked optional).
+        # Only a run that succeeded gives results: a refused or failed one leaves them out (the DMP
+        # requires every output not marked optional).
         for result in outputs:
             result.qualifiers = [*result.qualifiers, OptionalVariable()]
         op.output_variable = [self.variable("Accepted", "xs:boolean", "The command was accepted", PROTOCOL_VARIABLE),
                               self.variable("ErrorID", "xs:unsignedShort", f"Why it was refused or failed: {ERRORS}", PROTOCOL_VARIABLE),
                               *outputs]
         if key:
-            self.operations[key] = (at, [v.id_short for v in op.input_variable])
+            self.operations[key] = (at, [v.id_short for v in op.input_variable], [v.id_short for v in outputs])
         return op
 
     def command(self, made, name: str, where: str, at: tuple, meaning_id: str, about: str, key: str | None = None,
                 node: str = "", parameters: dict[str, Parameter] | None = None, inputs=(), outputs=(),
-                says: list[str] | None = None, interface: str = AID):
+                says: list[str] | None = None, interface: str = AID, results: dict[str, str] | None = None):
         """One command of a skill or of the module: ``made``, named ``name``, at ``at`` in the
         submodel ``where``. With ``key`` it is callable: an action of the interface (the method
         ``node``), the Operation that invokes it, and the reference to that action."""
         made.semantic_id = meaning_id
         made.description = about
         if key:
-            self.action(key, node, about.partition(";")[0], parameters)
+            self.action(key, node, about.partition(";")[0], parameters, results)
             # The action says which command it carries out, beside the id every action has.
             self.actions[key].supplemental_semantic_ids = [AID_WOT_NAME, *(says or [meaning_id])]
             made.InterfaceReference = arso.InterfaceReference(value=path(
@@ -742,8 +755,11 @@ class Describer:
             if offered:
                 key = self.property(f"{name}_Result_{r}", f"{node}/Results/{r}", source.type, f"{name} result {r}", source.unit)
                 self.observe(f"{name}_Result_{r}", key, f"{skill_id(name)}/Results/{r}", f"Result {r} of {name}")
-        start = told("Start", f"Start {name}; the answer says whether it was accepted, its state how it went.",
-                     parameters=decl.parameters, inputs=inputs, outputs=outputs)
+        start = told("Start", f"Start {name}; answered when refused, or when the run has ended: whether it was accepted, "
+                     "how the run ended (ErrorID) and its results." if self.start_answers_run else
+                     f"Start {name}; the answer says whether it was accepted, its state how it went.",
+                     parameters=decl.parameters, inputs=inputs, outputs=outputs,
+                     results={r: result_input(spec, name, r).type for r in decl.results} if self.start_answers_run else None)
         skill.Start = start
         if composite:
             start.Steps = self.steps(f"{name}.Execute", decl.execute, f"{node}/Execute", f"{name}_Execute",
@@ -869,7 +885,7 @@ class Describer:
         if self.operations:
             asset.variables.Log = LogGroup(value={
                 action: operation_log(at, name=f"{action} calls", measurement=f"log_{action}".lower())
-                for action, (at, _) in self.operations.items()})
+                for action, (at, _, _) in self.operations.items()})
 
     def series(self) -> dict[str, dict[str, dict[str, tuple[str, str, str]]]]:
         """The values described so far by group and series (``series_of``): name -> (interface
@@ -900,15 +916,16 @@ class Describer:
                     transformation=(f"-- A row of {group}/{series}: each property of the interface is the field of its name\n"
                                     f"{number if flags else ''}"
                                     f"function aimc_main(sources)\n    return {{\n        Live = {{\n{lines}\n        }},\n    }}\nend\n")))
-        for action, (at, arguments) in self.operations.items():
+        for action, (at, arguments, results) in self.operations.items():
             fields = "\n".join(f"            {self.argument(i, a)} = op.{a}," for i, a in enumerate(arguments, 1))
             mappings.append(mapping_configuration(
                 id_short=action, sources=[source(action, at)], sinks=[sink(action, affordance("actions", action, "input"))],
                 transformation=(f"-- {action}: the invocation's inputs are the arguments of the OPC UA method, in this order\n"
                                 f"function aimc_main(sources)\n    local op = sources.{action}\n    return {{\n"
                                 f"        {action} = {{\n{fields}\n        }},\n    }}\nend\n"),
-                # The method's answer is the Operation's: whether the command was accepted, and why not.
-                # The call is logged as well, also one that failed (then only its log row is written).
+                # The method's answer is the Operation's: whether the command was accepted, and why not (or
+                # why its run failed), and the results of a run that succeeded. The call is logged as well,
+                # also one that failed (then only its log row is written).
                 response_sources=[response_source("Reply", affordance("actions", action, "output"))],
                 response_transformation=(
                     f"-- {action}: the method's answer is the Operation's; the call is logged\n"
@@ -916,12 +933,17 @@ class Describer:
                     f"    local reply, call = sources.Reply or {{}}, requestSources.{action} or {{}}\n"
                     f"    local answer = {{ Accepted = reply.{self.argument(1, 'Accepted', True)}, "
                     f"ErrorID = reply.{self.argument(2, 'ErrorID', True)} }}\n"
-                    f"    local log = {{ Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {{\n"
+                    + (f"    if answer.Accepted and answer.ErrorID == 0 then\n"
+                       + "".join(f"        answer.{r} = reply.{self.argument(i, r, True)}\n" for i, r in enumerate(results, 3))
+                       + "    end\n" if results else "")
+                    + f"    local log = {{ Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {{\n"
                     + "".join(f"        {a} = call.{a},\n" for a in arguments)
                     + "        Accepted = answer.Accepted, ErrorID = answer.ErrorID } }\n"
                     "    if meta.invocation.outcome ~= \"Succeeded\" then return { Log = log } end\n"
                     f"    return {{ {action} = answer, Log = log }}\nend\n"),
-                response_sinks=[response_sink(action, at), response_sink("Log", series_segment_ref("Log", action))]))
+                response_sinks=[response_sink(action, at), response_sink("Log", series_segment_ref("Log", action))],
+                # A Start is answered when its run has ended: the DMP waits as long as the AAS server lets it.
+                invocation_timeout=RUN_TIMEOUT if action in self.runs else None))
         return Aimc(id_short="AssetInterfacesMappingConfiguration",
                     MappingConfigurations=AimcMappingConfigurations(value=mappings))
 

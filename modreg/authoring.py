@@ -61,10 +61,14 @@ def response_sink(sink_id: str, ref: ModelReference) -> DmpResponseSink:
 def mapping_configuration(*, id_short: str, sources: list[DmpSource], sinks: list[DmpSink], transformation: str,
                           response_sources: list[DmpResponseSource] | None = None,
                           response_sinks: list[DmpResponseSink] | None = None,
-                          response_transformation: str | None = None) -> AimcMappingConfiguration:
+                          response_transformation: str | None = None,
+                          invocation_timeout: str | None = None) -> AimcMappingConfiguration:
     """One mapping: the sources of the interface, the sinks in the AAS and the Lua between them. The response
-    arguments apply to the mapping of an Operation."""
+    arguments apply to the mapping of an Operation, as does how long the DMP waits for the action's answer
+    (invocation_timeout, an xs:duration; the DMP's default is 30 s)."""
     extra = {}
+    if invocation_timeout is not None:
+        extra["InvocationTimeout"] = invocation_timeout
     if response_sources is not None:
         extra["ResponseSources"] = response_sources
     if response_sinks is not None:
