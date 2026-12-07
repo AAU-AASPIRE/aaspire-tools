@@ -14,8 +14,9 @@ same way and the module's AAS, made by modreg's Describer, describes them:
 Every node is in namespace 1, as FORTE's are. Every method answers [SD_1 Accepted (Boolean), SD_2
 ErrorID (UInt16)]; a skill's Start then its results (SD_3, ...). A skill's Start is answered when it
 is refused, or when the run it started has ended (an action, D9: ErrorID 0 when it succeeded, else why
-it failed, Interrupted when it was aborted), as FORTE does (forte-patches/0010); a second Start while
-one is open is refused with BadInvalidState. Every other method answers at once. Calls are served
+it failed, Interrupted when it was aborted), as FORTE does (forte-patches/0010); a second call of a
+method while one is open waits until that one has been answered, then is answered as it would have
+been (a second unit's Occupy: refused, NotPermitted). Every other method answers at once. Calls are served
 beside the client's other requests, so a long Start holds up neither its Stop nor its subscriptions.
 Several modules may share one server, each below /Objects/<Module>, as several modules share one FORTE.
 
@@ -200,7 +201,7 @@ class ModuleServer:
         """A method calling ``fn`` with the module's lock held. With ``until`` (a skill's Start) an accepted
         call is answered when the run it started has ended, with the skill's ``results`` (name -> type)."""
         results = results or {}
-        open_call = []
+        serial = asyncio.Lock()                  # one call at a time, the others wait in order (as FORTE's)
 
         def call(*values):
             with rt.lock:
@@ -214,10 +215,7 @@ class ModuleServer:
                 return None
 
         async def handler(_parent, *args):
-            if open_call:
-                raise ua.UaStatusCodeError(ua.StatusCodes.BadInvalidState)
-            open_call.append(True)
-            try:
+            async with serial:
                 values = [a.Value for a in args]
                 try:
                     accepted, error = await asyncio.to_thread(call, *values)
@@ -233,8 +231,6 @@ class ModuleServer:
                 await self._refresh()
                 return [ua.Variant(bool(accepted), ua.VariantType.Boolean), ua.Variant(int(error), ua.VariantType.UInt16),
                         *(ua.Variant(TYPES[t][2](values.get(r, 0)), TYPES[t][0]) for r, t in results.items())]
-            finally:
-                open_call.clear()
 
         outputs = [*ANSWER, *(argument(f"SD_{i}", TYPES[t][1], r) for i, (r, t) in enumerate(results.items(), 3))]
         await parent.add_method(self.idx, name, handler, inputs, outputs)
