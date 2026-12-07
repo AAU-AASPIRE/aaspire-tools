@@ -1,0 +1,65 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="SKILL_StartAnswer" Comment="Holds a client's accepted Start until the run it started ends, then answers it with the outcome, so that Start is a synchronous call (an action, D9); a refused Start is answered at once. Technical: Answers a client's Start: a refusal at once, an accepted start when the skill's run ends (Succeeded, Failed or Aborted) with why it failed">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="DECIDED" Type="Event" Comment="SKILL_Gate decided on a client's Start (Accepted, StartError)">
+        <With Var="Accepted" />
+        <With Var="StartError" />
+      </Event>
+      <Event Name="SKILL_CHG" Type="Event" Comment="The skill's state changed (State, ErrorID, as SKILL_Control publishes them)">
+        <With Var="State" />
+        <With Var="ErrorID" />
+      </Event>
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="ANSWER" Type="Event" Comment="Answer the client's Start: at once when it was refused, when the run ends when it was accepted">
+        <With Var="Answered" />
+        <With Var="AnswerError" />
+      </Event>
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="Accepted" Type="BOOL" Comment="SKILL_Gate accepted the Start" />
+      <VarDeclaration Name="StartError" Type="UINT" Comment="Why SKILL_Gate refused the Start (0 when it accepted it)" />
+      <VarDeclaration Name="State" Type="USINT" Comment="Skill state: 0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="Answered" Type="BOOL" Comment="The Start was accepted and the run succeeded, failed or was aborted (FALSE: refused)" />
+      <VarDeclaration Name="AnswerError" Type="UINT" Comment="0 when the run succeeded; else why it failed, Interrupted when aborted, or why it was refused" />
+    </OutputVars>
+  </InterfaceList>
+  <BasicFB>
+    <ECC>
+      <ECState Name="Wait" x="1108" y="0" />
+      <ECState Name="Refused" x="0" y="1260">
+        <ECAction Algorithm="Alg_Refused" Output="ANSWER" />
+      </ECState>
+      <ECState Name="Running" x="2080" y="1260" />
+      <ECState Name="Ended" x="648" y="2520">
+        <ECAction Algorithm="Alg_Ended" Output="ANSWER" />
+      </ECState>
+      <ECTransition Source="Wait" Destination="Refused" Condition="DECIDED[NOT Accepted]" x="969" y="710" />
+      <ECTransition Source="Wait" Destination="Running" Condition="DECIDED[Accepted]" x="1768" y="710" />
+      <ECTransition Source="Refused" Destination="Wait" Condition="1" x="1449" y="870" />
+      <ECTransition Source="Running" Destination="Ended" Condition="SKILL_CHG[(State = 3) OR (State = 4) OR (State = 5)]" x="1768" y="1970" />
+      <ECTransition Source="Ended" Destination="Wait" Condition="1" x="2648" y="1340" />
+    </ECC>
+    <Algorithm Name="Alg_Refused">
+      <ST>Answered := FALSE;
+AnswerError := StartError;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Ended">
+      <ST>Answered := TRUE;
+IF State = 3 THEN
+  AnswerError := 0;
+ELSIF ErrorID &lt;&gt; 0 THEN
+  AnswerError := ErrorID;
+ELSE
+  AnswerError := 7;
+END_IF;</ST>
+    </Algorithm>
+  </BasicFB>
+</FBType>

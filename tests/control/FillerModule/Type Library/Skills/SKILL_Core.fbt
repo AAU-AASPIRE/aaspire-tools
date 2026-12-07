@@ -72,11 +72,14 @@
     </OutputVars>
   </InterfaceList>
   <FBNetwork>
-    <Group Name="StateMachine" Comment="The skill's states; in front of them the gate, which decides a client's command; and when a Succeeded returns to Idle" x="1000" y="1000" width="6410" height="5880" locked="false" />
+    <Group Name="StateMachine" Comment="The skill's states; in front of them the gate, which decides a client's command; when a client's Start is answered; and when a Succeeded returns to Idle" x="1000" y="1000" width="6410" height="6980" locked="false" />
     <Group Name="ModuleViews" Comment="The module's owner and state in, the activity count out" x="7710" y="5280" width="8330" height="1480" locked="false" />
-    <Group Name="OpcUa" Comment="The methods Stop, Abort and Reset, and the published State and ErrorID" x="1000" y="7060" width="5980" height="2680" locked="false" />
-    <Group Name="Release" Comment="At the end of a run of a module level skill: everything it holds given up" x="7280" y="7060" width="2250" height="1590" locked="false" />
-    <FB Name="Gate" Type="modlib::SKILL_Gate" x="1230" y="3050" Comment="Decides a client's Start, Stop, Abort and Reset and answers it; passes accepted ones, and the parent's commands, on to Control.">
+    <Group Name="OpcUa" Comment="The methods Stop, Abort and Reset, and the published State and ErrorID" x="7710" y="7060" width="5980" height="2680" locked="false" />
+    <Group Name="Release" Comment="At the end of a run of a module level skill: everything it holds given up" x="13990" y="7060" width="2250" height="1590" locked="false" />
+    <FB Name="Gate" Type="modlib::SKILL_Gate" x="1230" y="3050" Comment="Decides a client's Start, Stop, Abort and Reset and answers it (an accepted Start through Answer); passes accepted ones, and the parent's commands, on to Control.">
+      <Attribute Name="GroupName" Type="STRING" Value="StateMachine" />
+    </FB>
+    <FB Name="Answer" Type="modlib::SKILL_StartAnswer" x="1070" y="5550" Comment="Holds a client's accepted Start until the run ends, then answers it with the outcome.">
       <Attribute Name="GroupName" Type="STRING" Value="StateMachine" />
     </FB>
     <FB Name="Control" Type="modlib::SKILL_Control" x="1270" y="150" Comment="The skill's state machine (SKILL_Control).">
@@ -148,7 +151,10 @@
       <Connection Source="START_REQ" Destination="Gate.START_REQ">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="Gate.START_RSP" Destination="START_RSP">
+      <Connection Source="Gate.START_RSP" Destination="Answer.DECIDED">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Answer.ANSWER" Destination="START_RSP">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="UaStop.IND" Destination="Gate.STOP_REQ">
@@ -191,6 +197,9 @@
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Control.PUB" Destination="Gate.SKILL_CHG">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Control.PUB" Destination="Answer.SKILL_CHG">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Control.ACT" Destination="Act.REQ">
@@ -291,7 +300,7 @@
       <Connection Source="EquipmentFree" Destination="Gate.EquipmentFree">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="Gate.Accepted" Destination="Accepted">
+      <Connection Source="Gate.Accepted" Destination="Answer.Accepted">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Gate.Accepted" Destination="UaStop.SD_1">
@@ -303,7 +312,7 @@
       <Connection Source="Gate.Accepted" Destination="UaReset.SD_1">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="Gate.ResponseError" Destination="StartError">
+      <Connection Source="Gate.ResponseError" Destination="Answer.StartError">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Gate.ResponseError" Destination="UaStop.SD_2">
@@ -313,6 +322,12 @@
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Gate.ResponseError" Destination="UaReset.SD_2">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Answer.Answered" Destination="Accepted">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Answer.AnswerError" Destination="StartError">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Control.StopMethodId" Destination="UaStop.ID">
@@ -354,10 +369,16 @@
       <Connection Source="Control.State" Destination="Gate.State">
         <Attribute Name="Visible" Value="false" />
       </Connection>
+      <Connection Source="Control.State" Destination="Answer.State">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
       <Connection Source="Control.ErrorID" Destination="PubState.SD_2">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Control.ErrorID" Destination="ErrorID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Control.ErrorID" Destination="Answer.ErrorID">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Control.ActivityId" Destination="Act.ID">

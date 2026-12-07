@@ -455,10 +455,12 @@ def used_inputs(skill: Skill, eq: Equipment | None) -> list[str]:
 
 
 def start_method(n: Wiring, params: dict[str, Parameter], latches: dict[str, str], start: dict,
-                 publish_params: dict, defaults: bool) -> tuple[list[str], str]:
+                 publish_params: dict, defaults: bool, results: list[str] = ()) -> tuple[list[str], str]:
     """The Start method of a skill whose core is the instance ``Control`` (SKILL_Core) in ``n``.
 
-    UaStart (Start(Session, parameters...)): each parameter latch checks its argument and passes
+    UaStart (Start(Session, parameters...) -> [Accepted, ErrorID, results...]): answered when it is refused, or when
+    the run it started ends, with the run's results (the outputs ``results`` names, in order). Each parameter latch checks
+    its argument and passes
     the result on, the last one to Control.START_REQ. Control.RUN latches the arguments (or the
     defaults, for a start from a parent) one after the other and PubParams publishes them.
     ``latches``: parameter -> latch instance; ``start``, ``publish_params``: parameter values of
@@ -466,12 +468,14 @@ def start_method(n: Wiring, params: dict[str, Parameter], latches: dict[str, str
     wires it). Returns the INIT chain after Control and the event that fires once the values are
     latched.
     """
-    n.fb("UaStart", server(2, 1 + len(params)), **start)
+    n.fb("UaStart", server(2 + len(results), 1 + len(params)), **start)
     n.da("Control.StartMethodId", "UaStart.ID")
     n.da("UaStart.RD_1", "Control.Session")
     n.ev("Control.START_RSP", "UaStart.RSP")
     n.da("Control.Accepted", "UaStart.SD_1")
     n.da("Control.StartError", "UaStart.SD_2")
+    for k, source in enumerate(results, 3):
+        n.da(source, f"UaStart.SD_{k}")
     if not params:
         n.ev("UaStart.IND", "Control.START_REQ")
         return ["UaStart"], "Control.RUN"
@@ -636,14 +640,15 @@ def make_skill(p: Project, pkg: str, name: str, skill: Skill, eq: Equipment | No
     ins = eq.inputs if eq else {}
     ov = {"State": "USINT", "ErrorID": "UINT", **{f"R_{r}": ins[s].type for r, s in skill.results.items()}}
     c = Composite(p, pkg, f"SK_{name}", f"Skill primitive {name}: {skill.description or name} (parameters: "
-                  f"{described(params)}). OPC UA Start(Session, parameters...)/Stop/Abort/Reset(Session) -> "
-                  "[Accepted, ErrorID]; START/HALT/ABORT/RESET from a parent -> SUCCESS or FAILURE(ErrorID)",
+                  f"{described(params)}). OPC UA Start(Session, parameters...) -> [Accepted, ErrorID, "
+                  "results...] when refused or when the run ends; Stop/Abort/Reset(Session) -> [Accepted, ErrorID]; START/HALT/ABORT/RESET from a parent -> SUCCESS or FAILURE(ErrorID)",
                   {"INIT": (list(iv), "EInit"), "START": list(params), "HALT": [], "ABORT": [], "RESET": []},
                   {"INITO": ([], "EInit"), "SUCCESS": [f"R_{r}" for r in results], "FAILURE": ["ErrorID"]},
                   iv, ov, folder="Skills")
     c.fb("Control", q("SKILL_Core"))
     c.fb("Contract", f"{pkg}::SC_{name}")
-    start, go = start_method(c, params, {x: f"Par_{x}" for x in params}, {}, {}, defaults=False)
+    start, go = start_method(c, params, {x: f"Par_{x}" for x in params}, {}, {}, defaults=False,
+                             results=[f"Contract.R_{r}" for r in results])
     if results:
         c.fb("PubResults", publish(len(results)))
     c.fb("Run", q("SKILL_Run"))
@@ -970,7 +975,7 @@ def module_skill(net, spec: ModuleSpec, name: str, x, y):
          UaEnable="TRUE", Methods=methods, Holder=wstr(name), ReleaseAll="TRUE" if spec.uses(name) else "FALSE")
     params_id = ua_literal("WRITE", [f"{root}{path}/Parameters/{p}" for p in comp.parameters])
     start, go = start_method(n, comp.parameters, {p: p for p in comp.parameters}, {"QI": methods},
-                             {"QI": "TRUE", "ID": params_id}, defaults=True)
+                             {"QI": "TRUE", "ID": params_id}, defaults=True, results=[f"Execute.{r}" for r in comp.results])
     chain = ["Control", *start]
     if comp.results:
         n.fb("PubResults", publish(len(comp.results)), QI="TRUE",
