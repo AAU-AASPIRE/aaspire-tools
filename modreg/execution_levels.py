@@ -16,7 +16,7 @@ from modplan.execution import (
     And, Capability, Condition, Effect, Finding, FixedSubject, Fluent, Literal, Reading, RuntimeSubject,
 )
 
-from modplan.execution import split_identity
+from modplan.execution import is_implied, split_identity
 
 from .environment import Environment
 
@@ -103,8 +103,10 @@ def _renumbered(canonical, corresponding: dict[int, int]):
 # ── Terms ────────────────────────────────────────────────────────────────────
 
 def _conjuncts(terms) -> list:
-    """The terms of a phase with every And opened: they all hold."""
-    return [part for term in terms for part in (_conjuncts(term.terms) if isinstance(term, And) else [term])]
+    """The terms of a phase with every And opened: they all hold. The implied occupancy is left out: each level occupies its
+    own resource (section 17.4)."""
+    return [part for term in terms if not is_implied(term)
+            for part in (_conjuncts(term.terms) if isinstance(term, And) else [term])]
 
 
 def _counterpart(term, offered: list, corresponding: dict[int, int]):

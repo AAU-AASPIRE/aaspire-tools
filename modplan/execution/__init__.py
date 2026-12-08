@@ -15,7 +15,7 @@ from modplan.execution.model import (
     Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Call, CallInput, Variable,
     VariableRef, Violations, When, compact, element_identity, id_short_path, path_parts, split_identity,
 )
-from modplan.execution.read import read
+from modplan.execution.read import is_implied, read
 from modplan.execution.graph import Graph, GraphReading, read_graph
 from modplan.execution.kinds import kind, kinds
 from modplan.execution.resolve import Unresolved, needs_plan, planned
@@ -26,5 +26,5 @@ __all__ = [
     "Exists", "Finding", "FixedSubject", "Fluent", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
     "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading", "Unresolved", "needs_plan", "planned",
     "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Call", "CallInput", "Variable", "VariableRef", "Violations",
-    "Vocabulary", "VocabularyProperty", "When", "Graph", "GraphReading", "read_graph", "aliases", "arguments", "compact", "degree", "element_identity", "id_short_path", "path_parts", "split_identity", "kind", "kinds", "parse", "piecewise", "read",
+    "Vocabulary", "VocabularyProperty", "When", "Graph", "GraphReading", "read_graph", "aliases", "arguments", "compact", "is_implied", "degree", "element_identity", "id_short_path", "path_parts", "split_identity", "kind", "kinds", "parse", "piecewise", "read",
 ]

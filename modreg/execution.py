@@ -15,7 +15,7 @@ from typing import Iterator, Optional
 
 from modplan.execution import (
     And, Condition, Effect, Exists, Finding, FixedSubject, Fluent, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
-    Reading, RequirementSubject, State, SubjectRef, When, Vocabulary, degree, piecewise, read,
+    Reading, RequirementSubject, State, SubjectRef, When, Vocabulary, degree, is_implied, piecewise, read,
 )
 
 from . import execution_call, execution_levels
@@ -363,9 +363,12 @@ def _conflict(earlier: Effect, later: Effect) -> bool:
 def declarations_missing(model: _Model) -> list[Finding]:
     """[`effect.target`] An effect, and [`declaration.missing`] a condition, a Fluent operand or an Argument, on a fixed subject reads or
     changes a state variable its AAS declares; reported at the Fluent. (A unit's variables are those of its product type, a run-time
-    subject's those of whatever it is bound to: checked when the batch is known and when the planner grounds them.)"""
+    subject's those of whatever it is bound to: checked when the batch is known and when the planner grounds them.) The implied
+    occupancy is not checked: the resource's Occupying already checks the declaration of OccupiedBy."""
     found = []
     for fluent, atom, role in model.fluents:
+        if is_implied(fluent):
+            continue
         identity = model.fixed(atom.subjects, fluent.subject)
         if identity is not None and (identity, fluent.property) not in model.declared:
             found.append(_finding("effect.target" if role == "target" else "declaration.missing", fluent.path))

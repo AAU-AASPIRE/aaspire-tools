@@ -208,6 +208,17 @@ class _Reader:
     def owner(self, submodel: str) -> str:
         return (self.owners.get(submodel) or [""])[0]
 
+    def occupiable(self) -> frozenset:
+        """The AASs that offer Occupying: the resources one occupies (section 17.4). A component the module drives offers none, so
+        its capabilities have no implied occupancy: occupying the module covers it."""
+        if getattr(self, "_occupiable", None) is None:
+            def offers(node) -> bool:
+                return any((child.get("modelType") == "Capability" and OCCUPYING in _supplemental(child)) or offers(child)
+                           for child in _children(node))
+            self._occupiable = frozenset(self.owner(i) for i, s in self.submodels.items()
+                                         if offers({"modelType": "SubmodelElementCollection", "value": s.get("submodelElements") or []}))
+        return self._occupiable
+
     # ── references ───────────────────────────────────────────────────────────
 
     def resolve(self, reference: Optional[dict]) -> Optional[_Target]:
@@ -386,6 +397,10 @@ class _Reader:
             cost_operand = self._operand(cost, f"{relations_path}/{cost.get('idShort')}", context, True)
         meaning = next((_supplemental(child)[:1] or [None])[0] for child in _children(container)
                        if child.get("modelType") == "Capability")
+        implied = (_implied_occupancy(self.owner(submodel["id"]), meaning, subjects, relations_path)
+                   if self.owner(submodel["id"]) in self.occupiable() else None)
+        if implied is not None and implied.to_canonical() not in [t.to_canonical() for t in phases["invariant"]]:
+            phases["invariant"] = (*phases["invariant"], implied)
         return Capability(
             aas=self.owner(submodel["id"]), path=path, meaning=meaning, subjects=subjects, **phases,
             duration=duration_operand, cost=cost_operand,
@@ -1010,6 +1025,51 @@ def _collect(found: set, terms, mode: str) -> None:
 
     for term in terms:
         walk(term, mode)
+
+
+OCCUPYING = f"{c.LAB}Occupying"
+OCCUPIED_BY = f"{c.LAB}OccupiedBy"
+IMPLIED = "(implied)"
+_PRODUCT_TYPES: Optional[frozenset] = None
+
+
+def _product_types() -> frozenset:
+    """The ids of the Type AASs of products: Product and every kind below it (aas-model's types, D39)."""
+    global _PRODUCT_TYPES
+    if _PRODUCT_TYPES is None:
+        from aas_model.types import TYPES, type_id
+
+        def is_product(name: Optional[str]) -> bool:
+            while name is not None:
+                if name == "Product":
+                    return True
+                name = TYPES[name].parent if name in TYPES else None
+            return False
+        _PRODUCT_TYPES = frozenset(type_id(name) for name in TYPES if is_product(name))
+    return _PRODUCT_TYPES
+
+
+def _implied_occupancy(aas: str, meaning: Optional[str], subjects: tuple, path: str) -> Optional[Condition]:
+    """The occupancy rule (D45, section 17.4): whoever runs a skill on a resource has occupied it, so every capability but
+    Occupying has the Invariant ``OccupiedBy(this resource) = occupant``, the resource its subject that is its own AAS and
+    the occupant its unit subject (a run-time subject that stands for a product type). It is read as the last term of the
+    Invariant, where the model has not written it; a capability without a unit subject has none."""
+    if meaning == OCCUPYING:
+        return None
+    resource = next((i for i, s in enumerate(subjects) if isinstance(s, FixedSubject) and s.target == aas), None)
+    occupant = next((i for i, s in enumerate(subjects)
+                     if isinstance(s, RuntimeSubject) and s.stands_for in _product_types()), None)
+    if resource is None or occupant is None:
+        return None
+    at = f"{path}/Invariant/{IMPLIED}"
+    return Condition(at, Fluent(f"{at}/Term_00", OCCUPIED_BY, SubjectRef(resource)), "eq", SubjectRef(occupant), f"{at}/Term_01")
+
+
+def is_implied(term) -> bool:
+    """Whether `term` (a term or Fluent) is the implied occupancy, which the reader adds rather than the model writes. The
+    resource's Occupying already checks the declaration of OccupiedBy, and each level of a capability occupies its own resource, so
+    neither the declaration check nor the comparison of levels applies to it."""
+    return f"/{IMPLIED}" in (term.path or "")
 
 
 def _bound(text) -> Optional[float]:
