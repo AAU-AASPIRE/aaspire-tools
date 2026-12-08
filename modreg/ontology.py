@@ -33,7 +33,7 @@ CONTAINS = {f"{AAS}Submodel/submodelElements": "submodelElements",
             f"{AAS}SubmodelElementList/value": "value",
             f"{AAS}Entity/statements": "statements"}
 CHILDREN = {"Submodel": "submodelElements", "SubmodelElementCollection": "value", "SubmodelElementList": "value",
-            "Entity": "statements"}
+            "Entity": "statements", "AnnotatedRelationshipElement": "annotations"}
 # Links only the world outside the AAS can settle (which resource a shell stands for).
 OUTSIDE = {ARSO.hasAAS, ARSO.representsResource}
 
