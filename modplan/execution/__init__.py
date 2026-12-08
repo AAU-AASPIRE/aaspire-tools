@@ -5,6 +5,7 @@ depends on aas-model only for its constants; the lab vocabulary is read from the
     reading = read(environment)            # environment: the dict of an AAS JSON file
     reading.capabilities, reading.goal, reading.knowledge, reading.findings
     reading.to_canonical()                 # section 15, as JSON
+    graphs = read_graph(environment)       # the process graphs (section 17), their canonical reading section 17.9's
 """
 
 from modplan.grammar import FormulaSyntaxError, aliases, arguments, degree, parse, piecewise
@@ -15,6 +16,7 @@ from modplan.execution.model import (
     VariableRef, Violations, When, compact, element_identity, id_short_path, path_parts, split_identity,
 )
 from modplan.execution.read import read
+from modplan.execution.graph import Graph, GraphReading, read_graph
 from modplan.execution.kinds import kind, kinds
 from modplan.execution.resolve import Unresolved, needs_plan, planned
 from modplan.execution.vocabulary import Vocabulary, VocabularyProperty
@@ -24,5 +26,5 @@ __all__ = [
     "Exists", "Finding", "FixedSubject", "Fluent", "ForAll", "FormulaOperand", "FormulaSyntaxError", "Goal", "Knowledge", "Literal",
     "Metric", "MetricValue", "ModelReference", "Not", "OneOf", "Or", "Outcome", "Parameter", "Preference", "Reading", "Unresolved", "needs_plan", "planned",
     "RequirementSubject", "RuntimeSubject", "State", "SubjectRef", "Call", "CallInput", "Variable", "VariableRef", "Violations",
-    "Vocabulary", "VocabularyProperty", "When", "aliases", "arguments", "compact", "degree", "element_identity", "id_short_path", "path_parts", "split_identity", "kind", "kinds", "parse", "piecewise", "read",
+    "Vocabulary", "VocabularyProperty", "When", "Graph", "GraphReading", "read_graph", "aliases", "arguments", "compact", "degree", "element_identity", "id_short_path", "path_parts", "split_identity", "kind", "kinds", "parse", "piecewise", "read",
 ]
