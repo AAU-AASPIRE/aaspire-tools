@@ -7,6 +7,9 @@ depends on aas-model only for its constants; the lab vocabulary is read from the
     reading.to_canonical()                 # section 15, as JSON
     graphs = read_graph(environment)       # the process graphs (section 17), their canonical reading section 17.9's
     place_claims(graph, reading, holder)   # the claim scopes (17.4) placed and checked
+
+The writer of the graph, ``modplan.execution.write.write_graph``, makes AAS elements from aas-model's classes, so it is not
+imported here: reading needs no more of aas-model than its constants.
 """
 
 from modplan.grammar import FormulaSyntaxError, aliases, arguments, degree, parse, piecewise

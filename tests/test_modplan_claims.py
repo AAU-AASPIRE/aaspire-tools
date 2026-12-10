@@ -38,7 +38,7 @@ def line():
     envs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(EXAMPLES.glob("*.json"))]
     envs += [built(planar_table()), built(planar_shuttle_1()), built(unloading_station())]
     environment = {k: [x for e in envs for x in e.get(k, [])] for k in ("assetAdministrationShells", "submodels", "conceptDescriptions")}
-    return read_graph(environment).graph, read(environment), tuple(SHUTTLES)
+    return read_graph(environment).graph, read(environment), tuple(SHUTTLES), environment
 
 
 def unwrap(graph: Graph, path: str) -> Graph:
@@ -83,7 +83,7 @@ def scopes(graph: Graph) -> dict[str, list]:
 
 
 def test_the_slice_as_written_claims_what_its_leaves_and_custody_need(line):
-    graph, reading, shuttles = line
+    graph, reading, shuttles, _ = line
     result = place_claims(graph, reading, holder=shuttles)
     assert result.findings == () and result.placed == ()
     assert result.graph.to_canonical() == graph.to_canonical()
@@ -92,7 +92,7 @@ def test_the_slice_as_written_claims_what_its_leaves_and_custody_need(line):
 def test_the_pass_places_the_slices_scopes_where_its_author_did(line):
     """The module only around Filling, each station around its own leaf, the shuttle from the start to the end: it holds
     the vial until the unloading station's Occupying takes it, so the station's scope nests in the shuttle's."""
-    graph, reading, shuttles = line
+    graph, reading, shuttles, _ = line
     bare = stripped(graph)
     assert all(n.claim is None for n in bare.nodes.values())
     result = place_claims(bare, reading, holder=shuttles)
@@ -112,7 +112,7 @@ def test_the_pass_places_the_slices_scopes_where_its_author_did(line):
 
 
 def test_a_written_claim_narrower_than_its_range_is_refused(line):
-    graph, reading, shuttles = line
+    graph, reading, shuttles, _ = line
     move = next(p for p in graph.nodes if p.endswith("/MoveToUnloading"))
     module = next(p for p, n in graph.nodes.items() if n.claim and n.claim.resource == AAS + "FillingModuleAAS")
     nodes = {**graph.nodes, move: replace(graph.nodes[move], binding=Binding(resource=AAS + "FillingModuleAAS"))}

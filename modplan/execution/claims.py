@@ -19,7 +19,7 @@ the unit, 17.5). Repeat is not unrolled: custody is followed through one pass of
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Callable, Optional, Union
 
 from aas_model import constants as c
@@ -40,6 +40,7 @@ class ClaimPass:
     graph: Graph                                      # with the scopes the pass placed
     placed: tuple[str, ...] = ()                      # the paths of the Claim nodes it added
     findings: tuple[Finding, ...] = ()
+    origin: dict = field(default_factory=dict)        # each node's path to its path in the graph read (None: placed)
 
 
 def place_claims(graph: Graph, reading: Reading, holder: Optional[Union[str, tuple]] = None) -> ClaimPass:
@@ -84,7 +85,7 @@ def place_claims(graph: Graph, reading: Reading, holder: Optional[Union[str, tup
         claims = [where[p] for p in paths]
         if any(not any(_inside(n, claim) for claim in claims) for _, n in needs.get(key, ())):
             findings.append(Finding("graph.claim-narrow", paths[0], GRAPH_SEVERITIES["graph.claim-narrow"]))
-    return ClaimPass(built, tuple(placed), tuple(sorted(set(findings), key=lambda f: (f.path, f.code))))
+    return ClaimPass(built, tuple(placed), tuple(sorted(set(findings), key=lambda f: (f.path, f.code))), origin)
 
 
 def _merged(sets: list) -> list:
