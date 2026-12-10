@@ -1,0 +1,84 @@
+"""The rules of the process graph that need the leaves' bound capabilities (`modplan.execution.graph.check_bound`,
+section 17.8 of aas-model's `docs/execution-model.md`): an Outcome guard's Outcome, and an Until a body's effect changes."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from modplan.execution import check_bound, read_graph
+from modplan.execution.graph import Binding, Edge, Node
+from modplan.execution.model import Capability, Effect, FixedSubject, Fluent, OneOf, Outcome, Reading, SubjectRef
+
+from tests.test_modplan_claims import LAB, line  # noqa: F401  (the slice on its line)
+
+FIXTURES = Path(__file__).resolve().parents[2] / "aas-model" / "tests" / "fixtures" / "execution"
+E = "ProcessStructure/EntryNode"
+
+
+def edited(graph, path, **changes):
+    return replace(graph, nodes={**graph.nodes, path: replace(graph.nodes[path], **changes)})
+
+
+def test_the_slices_guards_name_outcomes_of_filling(line):
+    graph, reading, _, _ = line
+    assert check_bound(graph, reading) == ()
+
+
+def test_an_outcome_the_bound_capability_lacks_is_reported(line):
+    graph, reading, _, _ = line
+    scope = f"{E}/ClaimShuttle"
+    edges = tuple(replace(e, outcome=LAB + "Overfilled") if e.path.endswith("ClaimModule_MoveToUnloading") else e
+                  for e in graph.nodes[scope].edges)
+    found = check_bound(edited(graph, scope, edges=edges), reading)
+    assert [(f.code, f.path.rsplit("/", 1)[-1], f.severity) for f in found] == [
+        ("graph.guard-outcome", "ClaimModule_MoveToUnloading", "error")]
+
+
+def test_a_resource_not_read_is_not_judged(line):
+    graph, reading, _, _ = line
+    filling = f"{E}/ClaimShuttle/ClaimModule/Filling"
+    assert check_bound(edited(graph, filling, binding=Binding(resource="urn:elsewhere")), reading) == ()
+
+
+def dosing(aas: str, changes: str, outcomes: tuple = ()) -> Capability:
+    at = "CapabilityDescription/Dosing"
+    effect = Effect(f"{at}/End/Term_00", Fluent(f"{at}/End/Term_00/Term_00", changes, SubjectRef(0)), "increase")
+    one_of = (OneOf(LAB + "DoseResult", tuple(Outcome(o, LAB + o, ()) for o in outcomes)),) if outcomes else ()
+    return Capability(aas, at, LAB + "Dosing", (FixedSubject("This", aas),), end=(effect, *one_of))
+
+
+def g03():
+    graph = read_graph(json.loads((FIXTURES / "g03-repeat-until" / "aas.json").read_text(encoding="utf-8"))).graph
+    until = graph.nodes[f"{E}/Dose"].repeat.until
+    wanted = next(t.fluent.property for t in until.terms)
+    return graph, graph.nodes[f"{E}/Dose/Dispense"].binding.resource, wanted, until.path
+
+
+def test_an_until_the_body_changes_is_fine():
+    graph, pump, wanted, _ = g03()
+    assert check_bound(graph, Reading((dosing(pump, wanted),), (), (), ())) == ()
+
+
+def test_an_until_nothing_in_the_body_changes_is_a_warning():
+    graph, pump, _, until = g03()
+    found = check_bound(graph, Reading((dosing(pump, LAB + "Temperature"),), (), (), ()))
+    assert [(f.code, f.path, f.severity) for f in found] == [("graph.until", until, "warning")]
+
+
+def test_every_candidate_must_have_the_outcome():
+    """An open binding may run on any candidate, so each of their capabilities needs the guard's Outcome."""
+    graph, pump, wanted, _ = g03()
+    other = pump + "-2"
+    dispense = f"{E}/Dose/Dispense"
+    graph = edited(graph, dispense, binding=Binding(candidates=(pump, other)))
+    root = graph.nodes[E]
+    after = f"{E}/After"
+    graph = replace(graph, nodes={**graph.nodes, after: Node(after, capability=LAB + "Dosing", binding=Binding(resource=pump)),
+                                  E: replace(root, children=(*root.children, after),
+                                             edges=(Edge(f"{E}/Dose_After", f"{E}/Dose", after, outcome=LAB + "Full",
+                                                         leaf=dispense),))})
+    both = Reading((dosing(pump, wanted, ("Full",)), dosing(other, wanted, ("Full",))), (), (), ())
+    assert check_bound(graph, both) == ()
+    one = Reading((dosing(pump, wanted, ("Full",)), dosing(other, wanted)), (), (), ())
+    assert [f.code for f in check_bound(graph, one)] == ["graph.guard-outcome"]

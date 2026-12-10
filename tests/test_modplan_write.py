@@ -17,7 +17,7 @@ from tests.test_modplan_claims import line, scopes, stripped  # noqa: F401  (the
 
 FIXTURES = Path(__file__).resolve().parents[2] / "aas-model" / "tests" / "fixtures" / "execution"
 GRAPHS = ["g01-claims-and-outcome-guards", "g02-condition-guard", "g03-repeat-until", "g04-alternatives-and-only-if",
-          "g11-graph-leaf", "g12-graph-precedes-siblings", "g13-graph-cycle", "g14-graph-guard-outcome",
+          "g05-open-binding", "g11-graph-leaf", "g12-graph-precedes-siblings", "g13-graph-cycle", "g14-graph-guard-outcome",
           "g15-graph-guard-condition", "g16-graph-alternatives", "g17-graph-binding", "g18-graph-claim-twice"]
 E = "ProcessStructure/EntryNode"
 

@@ -87,12 +87,8 @@ def _shell(aas: str) -> ModelReference:
 
 
 def _candidates(aases: tuple) -> dict:
-    """A binding's Candidates: references to AASs (not yet a class of aas-model's)."""
-    items = [ReferenceElement(value=_shell(a)) for a in aases]
-    return {"idShort": "Candidates", "modelType": "SubmodelElementList",
-            "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": BINDING_CANDIDATES}]},
-            "typeValueListElement": "ReferenceElement",
-            "value": [{"modelType": "ReferenceElement", "value": _json("x", item)["value"]} for item in items]}
+    """A binding's Candidates: references to the AASs that may run the leaf, in order of preference."""
+    return _json("Candidates", pb.Candidates(value=[pb.CandidatesItem(value=_shell(a)) for a in aases]))
 
 
 class _Writer:

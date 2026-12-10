@@ -4,11 +4,12 @@ with the bindings of its leaves, and the findings where it breaks a rule of sect
     graphs = read_graph(environment)       # one per ProcessStructure of the environment
     graph.nodes["ProcessStructure/EntryNode/..."], graph.findings
     graph.to_canonical()                   # section 17.9, as JSON
+    check_bound(graph, reading)            # the rules that need the leaves' bound capabilities
 
 Nodes are named by their idShort path from the submodel, as capabilities are (section 15). A Guard's and an Until's
 terms are read by the reader of the execution model, so they are what a capability's would be. What needs the
-resources' capabilities (an outcome the bound capability has, an Until an effect can change) is checked beside, not
-here; the claim pass (scopes that cross, a scope narrower than its range) is ``modplan.execution.claims``.
+resources' capabilities (an outcome the bound capability has, an Until an effect can change) is ``check_bound``'s; the
+claim pass (scopes that cross, a scope narrower than its range) is ``modplan.execution.claims``.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Optional
 
 from aas_model import constants as c
 
-from modplan.execution.model import Finding, compact
+from modplan.execution.model import And, Effect, Exists, Finding, ForAll, Not, OneOf, Or, When, compact
 from modplan.execution.read import _Reader, _children as _collection_children, _named, _sid, _supplemental
 from modplan.execution.vocabulary import Vocabulary
 
@@ -446,3 +447,81 @@ def _cyclic(order: dict[str, set]) -> bool:
         return False
 
     return any(state.get(n) is None and visit(n) for n in order)
+
+
+# ── The rules that need the bound capabilities (section 17.8) ─────────────────
+
+def check_bound(graph: Graph, reading) -> tuple[Finding, ...]:
+    """The rules of section 17.8 that need the leaves' bound capabilities (``reading``: read() of the resources' AASs):
+    an Outcome guard names an Outcome of the leaf's capability on every resource that may run it [`graph.guard-outcome`],
+    and a Repeat's Until can be changed by an effect of a leaf in its body [`graph.until`]. A leaf whose resource or
+    capability is not in the reading is not judged."""
+    capabilities = {}
+    for capability in reading.capabilities:
+        capabilities.setdefault((capability.aas, capability.meaning), capability)
+    found: list[Finding] = []
+
+    def offered(path: str) -> Optional[list]:
+        """The capabilities that may run the leaf at ``path``, or None where one is not in the reading."""
+        node = graph.nodes.get(path)
+        if node is None or node.binding is None:
+            return None
+        binding = node.binding
+        if binding.claim is not None:
+            claim = graph.nodes[binding.claim].claim if binding.claim in graph.nodes else None
+            binding = claim
+        if binding is None:
+            return None
+        aases = [binding.resource] if binding.resource is not None else list(binding.candidates)
+        offers = [capabilities.get((aas, node.capability)) for aas in aases]
+        return None if not offers or None in offers else offers
+
+    for node in graph.nodes.values():
+        for edge in node.edges:
+            if edge.outcome is None or edge.leaf is None:
+                continue
+            those = offered(edge.leaf)
+            if those is not None and any(edge.outcome not in _outcomes(c) for c in those):
+                found.append(Finding("graph.guard-outcome", edge.path, GRAPH_SEVERITIES["graph.guard-outcome"]))
+        if node.repeat is not None and node.repeat.until is not None:
+            changed: set = set()
+            for path in graph.nodes:
+                if graph.nodes[path].leaf and graph.inside(path, node.path):
+                    those = offered(path)
+                    if those is None:
+                        changed = None
+                        break
+                    for c in those:
+                        changed |= _changed(c)
+            wanted = {t.fluent.property for t in _flat(node.repeat.until.terms)
+                      if getattr(t, "fluent", None) is not None}
+            if changed is not None and not wanted & changed:
+                found.append(Finding("graph.until", node.repeat.until.path, GRAPH_SEVERITIES["graph.until"]))
+    return tuple(sorted(set(found), key=lambda f: (f.path, f.code)))
+
+
+def _flat(terms):
+    """Every term below ``terms``: through And, Or, Not, the quantifiers, When and the Outcomes of a OneOf."""
+    for term in terms:
+        yield term
+        if isinstance(term, (And, Or)):
+            yield from _flat(term.terms)
+        elif isinstance(term, Not):
+            yield from _flat((term.term,))
+        elif isinstance(term, (Exists, ForAll)):
+            yield from _flat(term.body)
+        elif isinstance(term, When):
+            yield from _flat(term.condition + term.then)
+        elif isinstance(term, OneOf):
+            for outcome in term.outcomes:
+                yield from _flat(outcome.effects)
+
+
+def _outcomes(capability) -> set:
+    return {o.meaning for t in _flat(capability.end) if isinstance(t, OneOf) for o in t.outcomes}
+
+
+def _changed(capability) -> set:
+    """The properties the capability's effects change (its Start, During and End, an Outcome's included)."""
+    return {t.fluent.property for t in _flat(capability.start + capability.during + capability.end)
+            if isinstance(t, Effect) and t.fluent is not None}
