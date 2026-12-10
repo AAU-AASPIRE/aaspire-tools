@@ -39,6 +39,11 @@ BINDINGS = "https://smartproductionlab.aau.dk/ProcessBindings/1/0/Submodel"
 BINDING_STEP = "https://smartproductionlab.aau.dk/ProcessBindings/Step/1/0"
 BINDING_RESOURCE = "https://smartproductionlab.aau.dk/ProductionSequence/Resource/1/0"
 BINDING_CANDIDATES = "https://smartproductionlab.aau.dk/ProcessBindings/Candidates/1/0"
+BINDING_SUBJECTS = "https://smartproductionlab.aau.dk/ProcessBindings/Subjects/1/0"
+BINDING_INPUTS = "https://smartproductionlab.aau.dk/ProductionSequence/Bindings/1/0"
+INPUT_BINDING = "https://smartproductionlab.aau.dk/ProductionSequence/Binding/1/0"
+INPUT_NAME, INPUT_VALUE, INPUT_SOURCE, INPUT_REFERENCE = (f"https://smartproductionlab.aau.dk/ProductionSequence/{n}/1/0"
+                                                          for n in ("Name", "Value", "SourceElement", "InputReference"))
 
 GRAPH_SEVERITIES = {
     "graph.leaf": "error", "graph.precedes-siblings": "error", "graph.cycle": "error", "graph.guard-outcome": "error",
@@ -110,19 +115,60 @@ class Repeat:
         return found
 
 
+Keys = tuple[tuple[str, str], ...]          # a model reference's keys, (type, value) each
+
+
+@dataclass(frozen=True)
+class Input:
+    """A value handed to an input of the leaf's skill: a constant (``value``, what the planner resolved) or a product's
+    element (``source``), for the input ``target`` names (the Operation's variable)."""
+    name: str
+    target: Keys = ()
+    value: Optional[str] = None
+    source: Keys = ()
+
+    def to_canonical(self) -> dict:
+        found = {"name": self.name, "input": _render(self.target)}
+        if self.value is not None:
+            found["value"] = self.value
+        if self.source:
+            found["source"] = _render(self.source)
+        return found
+
+
 @dataclass(frozen=True)
 class Binding:
-    """Who runs a leaf: a resource (an AAS id), the enclosing claim scope (its path), or candidates (AAS ids)."""
+    """Who runs a leaf: a resource (an AAS id), the enclosing claim scope (its path), or candidates (AAS ids); and with
+    what: ``subjects``, the capability's subject index -> what it is bound to (keys of a reference to an AAS, an element
+    or a Claim node), and the ``inputs`` handed to its skill."""
     resource: Optional[str] = None
     claim: Optional[str] = None
     candidates: tuple[str, ...] = ()
+    subjects: tuple[tuple[int, Keys], ...] = ()
+    inputs: tuple[Input, ...] = ()
 
     def to_canonical(self) -> dict:
         if self.resource is not None:
-            return {"resource": self.resource}
-        if self.claim is not None:
-            return {"claim": self.claim}
-        return {"candidates": list(self.candidates)}
+            found = {"resource": self.resource}
+        elif self.claim is not None:
+            found = {"claim": self.claim}
+        else:
+            found = {"candidates": list(self.candidates)}
+        if self.subjects:
+            found["subjects"] = {str(i): _render(keys) for i, keys in self.subjects}
+        if self.inputs:
+            found["inputs"] = [i.to_canonical() for i in self.inputs]
+        return found
+
+
+def _render(keys: Keys) -> str:
+    """A reference as the canonical reading writes it: an AAS's id, else the element's identity (``<submodel>#<path>``)."""
+    if not keys:
+        return ""
+    if keys[0][0] == "AssetAdministrationShell":
+        return keys[0][1]
+    from modplan.execution.model import element_identity
+    return element_identity(keys[0][1], [v for _, v in keys[1:]])
 
 
 @dataclass(frozen=True)
@@ -373,13 +419,38 @@ class _GraphReader(_Reader):
                     continue
                 resource = _one(binding, BINDING_RESOURCE)
                 candidates = _one(binding, BINDING_CANDIDATES)
+                with_what = {"subjects": self.subjects(binding), "inputs": self.inputs(binding)}
                 if resource is not None and self.shell(resource.get("value")):
-                    found[path] = Binding(resource=self.shell(resource.get("value")))
+                    found[path] = Binding(resource=self.shell(resource.get("value")), **with_what)
                 elif resource is not None and self.node_path(resource.get("value"), structure):
-                    found[path] = Binding(claim=self.node_path(resource.get("value"), structure))
+                    found[path] = Binding(claim=self.node_path(resource.get("value"), structure), **with_what)
                 elif candidates is not None:
-                    found[path] = Binding(candidates=tuple(s for s in (self.shell(i.get("value")) for i in _statements(candidates)) if s))
+                    found[path] = Binding(candidates=tuple(s for s in (self.shell(i.get("value")) for i in _statements(candidates)) if s),
+                                          **with_what)
         return found
+
+    @staticmethod
+    def subjects(binding: dict) -> tuple:
+        """The step binding's Subjects: ``Subject_<nn>`` -> (nn, the reference's keys), in the order of nn."""
+        found = []
+        for item in _statements(_one(binding, BINDING_SUBJECTS) or {}):
+            name = item.get("idShort", "")
+            if name.startswith("Subject_") and name[8:].isdigit() and _keys(item.get("value")):
+                found.append((int(name[8:]), tuple((k["type"], k["value"]) for k in _keys(item.get("value")))))
+        return tuple(sorted(found))
+
+    @staticmethod
+    def inputs(binding: dict) -> tuple:
+        def keys(element):
+            return tuple((k["type"], k["value"]) for k in _keys((element or {}).get("value")))
+        found = []
+        for item in _statements(_one(binding, BINDING_INPUTS) or {}):
+            if _sid(item) != INPUT_BINDING:
+                continue
+            name, value = _one(item, INPUT_NAME), _one(item, INPUT_VALUE)
+            found.append(Input(str((name or {}).get("value", "")), keys(_one(item, INPUT_REFERENCE)),
+                               value.get("value") if value is not None else None, keys(_one(item, INPUT_SOURCE))))
+        return tuple(found)
 
 
 def _replace(node: Node, **changes) -> Node:
@@ -518,7 +589,7 @@ def _flat(terms):
 
 
 def _outcomes(capability) -> set:
-    return {o.meaning for t in _flat(capability.end) if isinstance(t, OneOf) for o in t.outcomes}
+    return {o.meaning for t in _flat(capability.start + capability.end) if isinstance(t, OneOf) for o in t.outcomes}
 
 
 def _changed(capability) -> set:

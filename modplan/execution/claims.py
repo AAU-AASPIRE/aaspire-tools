@@ -414,6 +414,22 @@ def _renamed(value, rename: Callable[[str], str]):
     return value
 
 
+def _moved_keys(keys: tuple, submodel: str, name: str, rename: Callable[[str], str]) -> tuple:
+    """A reference's keys into the ProcessStructure (``submodel``, idShort ``name``) moved with the node it names."""
+    if not keys or keys[0][1] != submodel:
+        return keys
+    entities = []
+    for kind, value in keys[1:]:
+        if kind != "Entity":
+            break
+        entities.append(value)
+    path = "/".join([name, *entities])
+    new = rename(path)
+    if new == path:
+        return keys
+    return (keys[0], *(("Entity", x) for x in new.split("/")[1:]), *keys[1 + len(entities):])
+
+
 def _wrap(graph: Graph, parent: str, members: frozenset, claim: Claim, name: str, key: Key):
     scope = f"{parent}/{name}"
 
@@ -447,9 +463,12 @@ def _wrap(graph: Graph, parent: str, members: frozenset, claim: Claim, name: str
         if path == parent:
             continue
         n = _renamed(n, rename)
+        if n.binding is not None and n.binding.subjects:
+            n = replace(n, binding=replace(n.binding, subjects=tuple(
+                (i, _moved_keys(keys, graph.submodel, graph.root.split("/")[0], rename)) for i, keys in n.binding.subjects)))
         if (n.leaf and n.binding is not None and n.binding.resource is None and n.binding.claim is None
                 and _key(n.binding) == key and _inside(n.path, scope)):
-            n = replace(n, binding=Binding(claim=scope))
+            n = replace(n, binding=replace(n.binding, claim=scope, candidates=()))
         nodes[n.path] = n
     nodes[scope] = Node(
         scope, tuple(sorted(rename(m) for m in members)),

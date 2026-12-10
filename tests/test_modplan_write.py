@@ -79,6 +79,39 @@ def test_what_the_graph_changes_is_written_not_the_source(name, path, change):
     assert read_graph(write_graph(graph, environment)).graph.to_canonical() == graph.to_canonical()
 
 
+def test_a_bindings_subjects_and_inputs_survive_a_claim_placed_around_it():
+    """g05's move is bound to two shuttle candidates, with its place and a resolved X: a scope placed over it becomes its
+    binding, and its subjects and inputs stay."""
+    environment = fixture("g05-open-binding")
+    graph = read_graph(environment).graph
+    move = f"{E}/Move"
+    key = (None, graph.nodes[move].binding.candidates)
+    built, origin, _ = _build(graph, {key: [frozenset({move})]})
+    scope = next(p for p, n in built.nodes.items() if n.claim is not None)
+    binding = built.nodes[f"{scope}/Move"].binding
+    assert binding.claim == scope and binding.subjects == graph.nodes[move].binding.subjects
+    assert binding.inputs == graph.nodes[move].binding.inputs and binding.inputs[0].value == "0.36"
+    again = read_graph(write_graph(built, environment, origin))
+    assert again.graph.to_canonical() == built.to_canonical()
+
+
+def test_a_subject_bound_to_a_claim_node_moves_with_it():
+    """A subject may be bound to the Claim node whose resource it is (17.5): wrapped in a new scope, the reference follows."""
+    environment = fixture("g01-claims-and-outcome-guards")
+    graph = read_graph(environment).graph
+    fill = f"{E}/Scope/Module/Fill"
+    to_scope = (("Submodel", graph.submodel), ("Entity", "EntryNode"), ("Entity", "Scope"), ("Entity", "Module"))
+    graph = replace(graph, nodes={**graph.nodes, fill: replace(graph.nodes[fill], binding=replace(
+        graph.nodes[fill].binding, subjects=((1, to_scope),)))})
+    module = graph.nodes[fill].binding.resource
+    outer = "https://smartproductionlab.aau.dk/aas/OuterAAS"
+    built, origin, _ = _build(graph, {(outer, ()): [frozenset({fill, f"{E}/Scope/ToGood"})]})
+    moved = next(n for p, n in built.nodes.items() if p.endswith("/Fill")).binding.subjects[0][1]
+    assert [v for _, v in moved[1:]] == [*(built.nodes[next(p for p in built.nodes if p.endswith("/Module"))].path.split("/")[1:])]
+    again = read_graph(write_graph(built, environment, origin))
+    assert again.graph.to_canonical() == built.to_canonical() and module
+
+
 def test_a_node_copied_twice_keeps_both_bindings():
     environment = fixture("g02-condition-guard")
     graph = read_graph(environment).graph

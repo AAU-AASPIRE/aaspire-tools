@@ -26,7 +26,7 @@ from aas_model.submodel_templates import process_structure as ps
 from aas_model.submodel_templates.process import bindings as pb
 
 from modplan.execution.graph import (
-    BINDING_CANDIDATES, BINDING_RESOURCE, BINDING_STEP, BINDINGS, CLAIM, COMPOSITION, GUARD, NODE, ONLY_IF, PRECEDES,
+    BINDING_CANDIDATES, BINDING_INPUTS, BINDING_RESOURCE, BINDING_STEP, BINDING_SUBJECTS, BINDINGS, CLAIM, COMPOSITION, GUARD, NODE, ONLY_IF, PRECEDES,
     PROCESS_STRUCTURE, PROCESS_TYPE, REFINES, REPEAT, UNTIL, Binding, Edge, Graph, Node, _is_node, _keys, _one, _statements,
     read_graph,
 )
@@ -34,6 +34,7 @@ from modplan.execution.read import _sid
 
 IDTA_CAPABILITY_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/CapabilityContainer/1/0"
 _STRUCTURAL = {NODE, PRECEDES, GUARD, CLAIM, COMPOSITION}     # what the graph decides whole
+_WRITTEN = {BINDING_RESOURCE, BINDING_CANDIDATES, BINDING_SUBJECTS, BINDING_INPUTS}   # of a step binding
 _KEPT = {REPEAT: "repeat", ONLY_IF: "only_if", REFINES: "refines", PROCESS_TYPE: "process_type"}
 
 
@@ -315,8 +316,8 @@ class _Writer:
             if old is not None and old in steps:
                 k, element = steps[old]
                 element = self.moved(copy.deepcopy(element), (old, path))
-                element["value"] = [e for e in _statements(element) if _sid(e) not in (BINDING_RESOURCE, BINDING_CANDIDATES)]
-                element["value"].append(self.binding(node.binding))
+                element["value"] = [e for e in _statements(element) if _sid(e) not in _WRITTEN]
+                element["value"] += [self.binding(node.binding), *self.with_what(node.binding)]
                 self._add(made[k], taken[k], element)
             else:
                 fresh.append((path, node))
@@ -325,7 +326,7 @@ class _Writer:
             element = _json(leaf, pb.ProcessStepBinding(
                 id_short=leaf, NodeId=pb.NodeId(value=leaf), Step=pb.BoundStep(value=self.ref(path)),
                 ExecutionMode=pb.ExecutionMode(value="station")))
-            element["value"].append(self.binding(node.binding))
+            element["value"] += [self.binding(node.binding), *self.with_what(node.binding)]
             self._add(made[0], taken[0], element)
         return made
 
@@ -337,12 +338,33 @@ class _Writer:
         taken.add(element["idShort"])
         submodel["submodelElements"].append(element)
 
+    def with_what(self, binding: Binding) -> list[dict]:
+        """The binding's Subjects and input Bindings, from the graph (a reference into the ProcessStructure moved)."""
+        made = []
+        if binding.subjects:
+            made.append(_json("Subjects", pb.BoundSubjects(Subject={
+                f"Subject_{i:02d}": pb.BoundSubject(id_short=f"Subject_{i:02d}", value=_reference(keys))
+                for i, keys in binding.subjects})))
+        if binding.inputs:
+            made.append(_json("Bindings", pb.InputBindings(Binding={
+                f"Binding_{n:02d}": pb.InputBinding(
+                    id_short=f"Binding_{n:02d}", Name=pb.Name(value=i.name),
+                    Value=pb.Value(value=i.value) if i.value is not None else None,
+                    SourceElement=pb.SourceElement(value=_reference(i.source)) if i.source else None,
+                    InputReference=pb.InputReference(value=_reference(i.target)))
+                for n, i in enumerate(binding.inputs)})))
+        return [self.moved(m) for m in made]
+
     def binding(self, binding: Binding) -> dict:
         if binding.resource is not None:
             return _json("Resource", pb.Resource(value=_shell(binding.resource)))
         if binding.claim is not None:
             return _json("Resource", pb.Resource(value=self.ref(binding.claim)))
         return _candidates(binding.candidates)
+
+
+def _reference(keys) -> ModelReference:
+    return ModelReference(key=tuple(Key(type_=t, value=v) for t, v in keys))
 
 
 def _identity_ref(identity: str) -> ModelReference:
