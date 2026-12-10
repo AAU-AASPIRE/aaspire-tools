@@ -7,8 +7,8 @@ with the bindings of its leaves, and the findings where it breaks a rule of sect
 
 Nodes are named by their idShort path from the submodel, as capabilities are (section 15). A Guard's and an Until's
 terms are read by the reader of the execution model, so they are what a capability's would be. What needs the
-resources' capabilities (an outcome the bound capability has, an Until an effect can change) or the claim pass (scopes
-that cross, a scope narrower than its range) is checked beside, not here.
+resources' capabilities (an outcome the bound capability has, an Until an effect can change) is checked beside, not
+here; the claim pass (scopes that cross, a scope narrower than its range) is ``modplan.execution.claims``.
 """
 
 from __future__ import annotations
