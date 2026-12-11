@@ -39,10 +39,26 @@ def test_the_example_slice_reads_without_a_finding_and_binds_every_leaf():
     graph = reading.graph
     assert reading.findings == () and graph is not None
     leaves = [n for n in graph.nodes.values() if n.leaf]
-    assert len(leaves) == 6 and all(n.binding is not None and n.capability for n in leaves)
-    scope = "ProcessStructure/EntryNode/ClaimShuttle"
-    assert graph.nodes[f"{scope}/MoveToModule"].binding.claim == scope
-    assert graph.ancestors(f"{scope}/ClaimModule/Filling") == [f"{scope}/ClaimModule", scope, "ProcessStructure/EntryNode"]
+    assert len(leaves) == 14 and all(n.binding is not None and n.capability for n in leaves)
+    e = "ProcessStructure/EntryNode"
+    assert graph.nodes[f"{e}/MoveToModule"].binding.resource_of == f"{e}/OccupyShuttle"
+    assert len(graph.bound(f"{e}/ReleaseShuttle").candidates) == 3
+    assert graph.ancestors(f"{e}/Filling") == [e]
+
+
+@pytest.mark.parametrize("leaf, of, ok", [
+    ("ToModule", "OccupyShuttle", True),       # as g01 has it: the Occupying comes first
+    ("ToGood", "ToBad", False),                # the other outcome's branch: skipped whenever ToGood runs
+    ("ToModule", "ToGood", False),             # a leaf that runs after it
+])
+def test_a_leaf_runs_on_the_resource_of_a_leaf_before_it(leaf, of, ok):
+    from dataclasses import replace
+    reading = read_graph(_json(FIXTURES / "g01-occupancy-and-outcome-guards" / "aas.json"))
+    graph = reading.graph
+    e = "ProcessStructure/EntryNode"
+    node = graph.nodes[f"{e}/{leaf}"]
+    graph = replace(graph, nodes={**graph.nodes, node.path: replace(node, binding=replace(node.binding, resource_of=f"{e}/{of}"))})
+    assert (graph.bound(node.path) is not None) == ok
 
 
 def test_an_environment_without_a_process_structure_has_no_graph():

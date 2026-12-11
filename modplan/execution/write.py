@@ -1,9 +1,9 @@
 """The writer of the process graph: a ``Graph`` back into its Process AAS (aas-model's ``docs/execution-model.md``, section 17),
-so that what the claim pass placed, or what a planner made, reaches the executors that read the AAS (D41).
+so that what a planner made reaches the executors that read the AAS (D41).
 
     env = write_graph(graph, environment, origin)      # the environment with its ProcessStructure and Bindings rewritten
 
-The graph decides the structure: the nodes, their Precedes, Claims, Compositions and each leaf's binding. What it reads
+The graph decides the structure: the nodes, their Precedes, Compositions and each leaf's binding. What it reads
 but does not hold whole is taken from the element it was read from, found through ``origin`` (a node's path in the graph
 to its path in the AAS, None for a node the AAS lacks; by default the same path): a leaf's RequiredCapability, a Guard's
 and an Until's terms, Repeat, OnlyIf, Refines, ProcessType, a node's display name and description, a binding's skill and
@@ -26,14 +26,14 @@ from aas_model.submodel_templates import process_structure as ps
 from aas_model.submodel_templates.process import bindings as pb
 
 from modplan.execution.graph import (
-    BINDING_CANDIDATES, BINDING_INPUTS, BINDING_RESOURCE, BINDING_STEP, BINDING_SUBJECTS, BINDINGS, CLAIM, COMPOSITION, GUARD, NODE, ONLY_IF, PRECEDES,
+    BINDING_CANDIDATES, BINDING_INPUTS, BINDING_RESOURCE, BINDING_STEP, BINDING_SUBJECTS, BINDINGS, COMPOSITION, GUARD, NODE, ONLY_IF, PRECEDES,
     PROCESS_STRUCTURE, PROCESS_TYPE, REFINES, REPEAT, UNTIL, Binding, Edge, Graph, Node, _is_node, _keys, _one, _statements,
     read_graph,
 )
 from modplan.execution.read import _sid
 
 IDTA_CAPABILITY_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/CapabilityContainer/1/0"
-_STRUCTURAL = {NODE, PRECEDES, GUARD, CLAIM, COMPOSITION}     # what the graph decides whole
+_STRUCTURAL = {NODE, PRECEDES, GUARD, COMPOSITION}     # what the graph decides whole
 _WRITTEN = {BINDING_RESOURCE, BINDING_CANDIDATES, BINDING_SUBJECTS, BINDING_INPUTS}   # of a step binding
 _KEPT = {REPEAT: "repeat", ONLY_IF: "only_if", REFINES: "refines", PROCESS_TYPE: "process_type"}
 
@@ -199,11 +199,6 @@ class _Writer:
         statements += [self.edge(edge) for edge in node.edges]
         for g, terms in node.guards:
             statements.append(self.guard(path, g))
-        if node.claim is not None:
-            claim = node.claim
-            statements.append(_json("Claim", ps.Claim(Resource=ps.ClaimResource(value=_shell(claim.resource)))
-                                    if claim.resource is not None else ps.Claim(Candidates=ps.ClaimCandidates(
-                                        value=[ReferenceElement(value=_shell(a)) for a in claim.candidates]))))
         if node.alternatives:
             statements.append(_json("Composition", ps.Composition(value=ps.ALTERNATIVES)))
         elif source is not None and _one(source, COMPOSITION) is not None:
@@ -358,8 +353,8 @@ class _Writer:
     def binding(self, binding: Binding) -> dict:
         if binding.resource is not None:
             return _json("Resource", pb.Resource(value=_shell(binding.resource)))
-        if binding.claim is not None:
-            return _json("Resource", pb.Resource(value=self.ref(binding.claim)))
+        if binding.resource_of is not None:
+            return _json("Resource", pb.Resource(value=self.ref(binding.resource_of)))
         return _candidates(binding.candidates)
 
 

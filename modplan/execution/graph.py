@@ -8,8 +8,8 @@ with the bindings of its leaves, and the findings where it breaks a rule of sect
 
 Nodes are named by their idShort path from the submodel, as capabilities are (section 15). A Guard's and an Until's
 terms are read by the reader of the execution model, so they are what a capability's would be. What needs the
-resources' capabilities (an outcome the bound capability has, an Until an effect can change) is ``check_bound``'s; the
-claim pass (scopes that cross, a scope narrower than its range) is ``modplan.execution.claims``.
+resources' capabilities (an outcome the bound capability has, an Until an effect can change) is ``check_bound``'s.
+Occupying and Releasing are leaves like any other (section 17.4).
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ PRECEDES = f"{STRUCTURE}/Precedes/1/0"
 OUTCOME, LEAF, CONDITION = (f"{STRUCTURE}/Precedes/{n}/1/0" for n in ("Outcome", "Leaf", "Condition"))
 GUARD = f"{STRUCTURE}/Guard/1/0"
 COMPOSITION = f"{STRUCTURE}/Composition/1/0"
-CLAIM, CLAIM_RESOURCE, CLAIM_CANDIDATES = (f"{STRUCTURE}/Claim{n}/1/0" for n in ("", "/Resource", "/Candidates"))
 REPEAT, COUNT, COUNT_FROM, UNTIL = (f"{STRUCTURE}/Repeat{n}/1/0" for n in ("", "/Count", "/CountFrom", "/Until"))
 ONLY_IF, ONLY_IF_PARAMETER, ONLY_IF_EQUALS = (f"{STRUCTURE}/OnlyIf{n}/1/0" for n in ("", "/Parameter", "/Equals"))
 PROCESS_TYPE, REFINES = f"{STRUCTURE}/ProcessType/1/0", f"{STRUCTURE}/Refines/1/0"
@@ -48,7 +47,6 @@ INPUT_NAME, INPUT_VALUE, INPUT_SOURCE, INPUT_REFERENCE = (f"https://smartproduct
 GRAPH_SEVERITIES = {
     "graph.leaf": "error", "graph.precedes-siblings": "error", "graph.cycle": "error", "graph.guard-outcome": "error",
     "graph.guard-condition": "error", "graph.until": "warning", "graph.alternatives": "error", "graph.binding": "error",
-    "graph.claim-cross": "error", "graph.claim-twice": "error", "graph.claim-narrow": "error",
 }
 
 
@@ -86,16 +84,6 @@ class Terms:
 
     def to_canonical(self) -> dict:
         return {"subjects": [s.to_canonical() for s in self.subjects], "terms": [t.to_canonical() for t in self.terms]}
-
-
-@dataclass(frozen=True)
-class Claim:
-    """The node is a claim scope: the resource it claims (an AAS id), or the candidates it may claim."""
-    resource: Optional[str] = None
-    candidates: tuple[str, ...] = ()
-
-    def to_canonical(self) -> dict:
-        return {"resource": self.resource} if self.resource is not None else {"candidates": list(self.candidates)}
 
 
 @dataclass(frozen=True)
@@ -138,11 +126,11 @@ class Input:
 
 @dataclass(frozen=True)
 class Binding:
-    """Who runs a leaf: a resource (an AAS id), the enclosing claim scope (its path), or candidates (AAS ids); and with
-    what: ``subjects``, the capability's subject index -> what it is bound to (keys of a reference to an AAS, an element
-    or a Claim node), and the ``inputs`` handed to its skill."""
+    """Who runs a leaf: a resource (an AAS id), the resource another leaf runs on (``resource_of``, its path), or
+    candidates (AAS ids); and with what: ``subjects``, the capability's subject index -> what it is bound to (keys of a
+    reference to an AAS, an element or a leaf), and the ``inputs`` handed to its skill."""
     resource: Optional[str] = None
-    claim: Optional[str] = None
+    resource_of: Optional[str] = None
     candidates: tuple[str, ...] = ()
     subjects: tuple[tuple[int, Keys], ...] = ()
     inputs: tuple[Input, ...] = ()
@@ -150,8 +138,8 @@ class Binding:
     def to_canonical(self) -> dict:
         if self.resource is not None:
             found = {"resource": self.resource}
-        elif self.claim is not None:
-            found = {"claim": self.claim}
+        elif self.resource_of is not None:
+            found = {"resourceOf": self.resource_of}
         else:
             found = {"candidates": list(self.candidates)}
         if self.subjects:
@@ -178,7 +166,6 @@ class Node:
     edges: tuple[Edge, ...] = ()
     guards: tuple[tuple[str, Terms], ...] = ()
     alternatives: bool = False
-    claim: Optional[Claim] = None
     repeat: Optional[Repeat] = None
     only_if: Optional[tuple[str, str]] = None
     capability: Optional[str] = None
@@ -200,8 +187,6 @@ class Node:
             found["guards"] = {name: g.to_canonical() for name, g in self.guards}
         if self.alternatives:
             found["composition"] = "alternatives"
-        if self.claim is not None:
-            found["claim"] = self.claim.to_canonical()
         if self.repeat is not None:
             found["repeat"] = self.repeat.to_canonical()
         if self.only_if is not None:
@@ -238,6 +223,46 @@ class Graph:
     def inside(self, path: str, node: str) -> bool:
         """Whether ``path`` is ``node`` or lies below it."""
         return path == node or path.startswith(node + "/") and path in self.nodes
+
+    def before(self, first: str, second: str) -> bool:
+        """Whether ``first`` ends before ``second`` starts by the order: a Precedes path between them, or between the
+        children of one node that contain them."""
+        a = [first, *self.ancestors(first)]
+        b = [second, *self.ancestors(second)]
+        for x in a:
+            parent = self.parent(x)
+            y = next((n for n in b if parent is not None and self.parent(n) == parent), None)
+            if y is None or y == x:
+                continue
+            after = {}
+            for e in self.nodes[parent].edges:
+                after.setdefault(e.first, set()).add(e.second)
+            stack, seen = [x], set()
+            while stack:
+                n = stack.pop()
+                for m in after.get(n, ()):
+                    if m == y:
+                        return True
+                    if m not in seen:
+                        seen.add(m)
+                        stack.append(m)
+            return False
+        return False
+
+    def bound(self, path: str) -> Optional[Binding]:
+        """The binding that says who runs the leaf at ``path``: its own, or, where it runs on another leaf's resource,
+        that leaf's (followed on); None where the leaf is unbound, or the reference is not to another leaf before it or
+        goes round."""
+        seen = set()
+        while path in self.nodes and path not in seen and self.nodes[path].leaf:
+            seen.add(path)
+            binding = self.nodes[path].binding
+            if binding is None or binding.resource_of is None:
+                return binding
+            if binding.resource_of not in self.nodes or not self.before(binding.resource_of, path):
+                return None
+            path = binding.resource_of
+        return None
 
     def to_canonical(self) -> dict:
         return {"aas": self.aas, "root": self.root,
@@ -349,7 +374,6 @@ class _GraphReader(_Reader):
         guards = tuple((g.get("idShort", ""), self.terms(submodel, g, f"{path}/{g.get('idShort')}"))
                        for g in sorted(_all(element, GUARD), key=lambda g: g.get("idShort", "")))
         composition = _one(element, COMPOSITION)
-        claim = _one(element, CLAIM)
         repeat = _one(element, REPEAT)
         only_if = _one(element, ONLY_IF)
         capability = None                         # the meaning of the Capability in the leaf's RequiredCapability
@@ -363,7 +387,6 @@ class _GraphReader(_Reader):
         nodes[path] = Node(
             path, child_paths, edges, guards,
             alternatives=composition is not None and composition.get("value") == "Alternatives",
-            claim=self.claim(claim) if claim is not None else None,
             repeat=self.repeat(submodel, repeat, f"{path}/{repeat.get('idShort')}") if repeat is not None else None,
             only_if=self.only_if(only_if) if only_if is not None else None,
             capability=capability,
@@ -388,12 +411,6 @@ class _GraphReader(_Reader):
             self.local.append(finding)
         del self.findings[before:]
         return Terms(path, self._subjects(element, path), terms)
-
-    def claim(self, element: dict) -> Claim:
-        resource = _one(element, CLAIM_RESOURCE)
-        candidates = _one(element, CLAIM_CANDIDATES)
-        return Claim(self.shell(resource.get("value")) if resource else None,
-                     tuple(s for s in (self.shell(i.get("value")) for i in _statements(candidates)) if s) if candidates else ())
 
     def repeat(self, submodel: dict, element: dict, path: str) -> Repeat:
         count, count_from, until = (_one(element, sid) for sid in (COUNT, COUNT_FROM, UNTIL))
@@ -423,7 +440,7 @@ class _GraphReader(_Reader):
                 if resource is not None and self.shell(resource.get("value")):
                     found[path] = Binding(resource=self.shell(resource.get("value")), **with_what)
                 elif resource is not None and self.node_path(resource.get("value"), structure):
-                    found[path] = Binding(claim=self.node_path(resource.get("value"), structure), **with_what)
+                    found[path] = Binding(resource_of=self.node_path(resource.get("value"), structure), **with_what)
                 elif candidates is not None:
                     found[path] = Binding(candidates=tuple(s for s in (self.shell(i.get("value")) for i in _statements(candidates)) if s),
                                           **with_what)
@@ -471,19 +488,8 @@ def _check(graph: Graph, elements: dict, report) -> None:
             report("graph.leaf", path)
         if not node.leaf and node.capability is not None:
             report("graph.leaf", path)
-        if node.claim is not None and node.leaf:
-            report("graph.leaf", path)
-        if node.leaf and node.capability is not None:
-            binding = node.binding
-            if binding is None or (binding.claim is not None and (
-                    binding.claim not in nodes or nodes[binding.claim].claim is None
-                    or binding.claim not in graph.ancestors(path))):
-                report("graph.binding", path)
-        if node.claim is not None and node.claim.resource is not None:
-            for above in graph.ancestors(path):
-                claim = nodes[above].claim
-                if claim is not None and claim.resource == node.claim.resource:
-                    report("graph.claim-twice", path)
+        if node.leaf and node.capability is not None and graph.bound(path) is None:
+            report("graph.binding", path)
     for path, node in nodes.items():
         children = set(node.children)
         guards = {f"{path}/{name}" for name, _ in node.guards}
@@ -537,10 +543,7 @@ def check_bound(graph: Graph, reading) -> tuple[Finding, ...]:
         node = graph.nodes.get(path)
         if node is None or node.binding is None:
             return None
-        binding = node.binding
-        if binding.claim is not None:
-            claim = graph.nodes[binding.claim].claim if binding.claim in graph.nodes else None
-            binding = claim
+        binding = graph.bound(path)
         if binding is None:
             return None
         aases = [binding.resource] if binding.resource is not None else list(binding.candidates)

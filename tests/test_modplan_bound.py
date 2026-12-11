@@ -6,14 +6,39 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from modplan.execution import check_bound, read_graph
+import pytest
+
+from modplan.execution import check_bound, read, read_graph
 from modplan.execution.graph import Binding, Edge, Node
 from modplan.execution.model import Capability, Effect, FixedSubject, Fluent, OneOf, Outcome, Reading, SubjectRef
 
-from tests.test_modplan_claims import LAB, line  # noqa: F401  (the slice on its line)
-
-FIXTURES = Path(__file__).resolve().parents[2] / "aas-model" / "tests" / "fixtures" / "execution"
+AAS_MODEL = Path(__file__).resolve().parents[2] / "aas-model"
+FIXTURES = AAS_MODEL / "tests" / "fixtures" / "execution"
+EXAMPLES = AAS_MODEL / "examples" / "aas"
+LAB = "https://smartproductionlab.aau.dk/semantics/"
 E = "ProcessStructure/EntryNode"
+
+
+@pytest.fixture(scope="module")
+def line():
+    """The slice's Process AAS with the resources it runs on (aas-model's examples, a shuttle, the unloading station):
+    its graph, the resources' reading, the shuttles it may take, and the merged environment."""
+    if not EXAMPLES.is_dir():
+        pytest.skip(f"no aas-model examples at {EXAMPLES} (clone aas-model beside aaspire-tools)")
+    from aas_model.id_injector import inject_ids
+    from aas_model.process_instances.filling_slice import SHUTTLES
+    from aas_model.resource_instances.stations.unloading_station import unloading_station
+    from aas_model.resource_instances.systems.planar_table import planar_table
+    from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
+    from modreg import model
+
+    def built(asset):
+        inject_ids(asset)
+        return model.environment(asset)
+    envs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(EXAMPLES.glob("*.json"))]
+    envs += [built(planar_table()), built(planar_shuttle_1()), built(unloading_station())]
+    environment = {k: [x for e in envs for x in e.get(k, [])] for k in ("assetAdministrationShells", "submodels", "conceptDescriptions")}
+    return read_graph(environment).graph, read(environment), tuple(SHUTTLES), environment
 
 
 def edited(graph, path, **changes):
@@ -27,17 +52,16 @@ def test_the_slices_guards_name_outcomes_of_filling(line):
 
 def test_an_outcome_the_bound_capability_lacks_is_reported(line):
     graph, reading, _, _ = line
-    scope = f"{E}/ClaimShuttle"
-    edges = tuple(replace(e, outcome=LAB + "Overfilled") if e.path.endswith("ClaimModule_MoveToUnloading") else e
-                  for e in graph.nodes[scope].edges)
-    found = check_bound(edited(graph, scope, edges=edges), reading)
+    edges = tuple(replace(e, outcome=LAB + "Overfilled") if e.path.endswith("Filling_MoveToUnloading") else e
+                  for e in graph.nodes[E].edges)
+    found = check_bound(edited(graph, E, edges=edges), reading)
     assert [(f.code, f.path.rsplit("/", 1)[-1], f.severity) for f in found] == [
-        ("graph.guard-outcome", "ClaimModule_MoveToUnloading", "error")]
+        ("graph.guard-outcome", "Filling_MoveToUnloading", "error")]
 
 
 def test_a_resource_not_read_is_not_judged(line):
     graph, reading, _, _ = line
-    filling = f"{E}/ClaimShuttle/ClaimModule/Filling"
+    filling = f"{E}/Filling"
     assert check_bound(edited(graph, filling, binding=Binding(resource="urn:elsewhere")), reading) == ()
 
 
