@@ -70,7 +70,9 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
+from aas_model.attachments import packaged
 from modsync import desired
 
 from . import match as matching, model
@@ -146,6 +148,21 @@ def given(values) -> dict:
     return found
 
 
+def files(elements: list[dict], prefix: str = "", listed: bool = False):
+    """Every File element among ``elements`` and those they hold, with its idShortPath (``Markings[0].MarkingFile``);
+    ``listed``: the elements are the items of a SubmodelElementList, addressed by index."""
+    for index, element in enumerate(elements):
+        path = f"{prefix}[{index}]" if listed else f"{prefix}.{element.get('idShort', '')}" if prefix else element.get("idShort", "")
+        kind = element.get("modelType")
+        if kind == "File":
+            yield path, element
+        children = (element.get("value") if kind in ("SubmodelElementCollection", "SubmodelElementList") else
+                    element.get("statements") if kind == "Entity" else
+                    element.get("annotations") if kind == "AnnotatedRelationshipElement" else None)
+        if isinstance(children, list):
+            yield from files(children, path, kind == "SubmodelElementList")
+
+
 class AasServer:
     """An AAS repository with the HTTP API of the AAS specification part 2 (BaSyx AAS environment)."""
 
@@ -197,11 +214,40 @@ class AasServer:
         self.call("POST", kind, item)
         return f"POST {kind} {item['id']}"
 
+    def attach(self, submodel: dict, path: str, name: str, content_type: str, content: bytes) -> str:
+        """Upload ``content`` as the attachment of the File element at ``path`` (its idShortPath) in
+        ``submodel``; the server keeps it in its file store and sets the element's value to where."""
+        boundary = uuid.uuid4().hex
+        body = b"".join([
+            f'--{boundary}\r\nContent-Disposition: form-data; name="fileName"\r\n\r\n{name}\r\n'.encode(),
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            f"Content-Type: {content_type or 'application/octet-stream'}\r\n\r\n".encode(),
+            content, f"\r\n--{boundary}--\r\n".encode()])
+        url = (f"{self.url}/submodels/{b64(submodel['id'])}/submodel-elements/"
+               f"{urllib.parse.quote(path, safe='.')}/attachment?{urllib.parse.urlencode({'fileName': name})}")
+        request = urllib.request.Request(url, body, method="PUT",
+                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout):
+                return f"ATTACH {submodel['id']} {path}"
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"PUT {url}: HTTP {e.code} {e.read()[:300]!r}") from e
+        except OSError as e:
+            raise RuntimeError(f"PUT {url}: {e}") from e
+
+    def attachments(self, submodel: dict) -> list[str]:
+        """Upload the content of every File in ``submodel`` whose value names a file aas-model ships (the
+        AP2030 logo of a nameplate's CompanyLogo): published as JSON, a File is only a name, and the server
+        has nothing to serve for it."""
+        return [self.attach(submodel, path, element["value"], element.get("contentType", ""), content)
+                for path, element in files(submodel.get("submodelElements") or [])
+                if (content := packaged(element.get("value"))) is not None]
+
     def publish(self, env: dict) -> list[str]:
-        # Submodels first: a shell that is visible has its submodels. The mapping configuration last:
-        # the DMP resolves its references when it reads it (see ``mapped_last``).
+        # Submodels first, with the files their File elements name: a shell that is visible has its submodels.
+        # The mapping configuration last: the DMP resolves its references when it reads it (see ``mapped_last``).
         submodels = sorted(env.get("submodels", []), key=lambda sm: sm.get("idShort") == "AssetInterfacesMappingConfiguration")
-        return [*[self.put("submodels", sm) for sm in submodels],
+        return [*[done for sm in submodels for done in (self.put("submodels", sm), *self.attachments(sm))],
                 *[self.put("shells", shell) for shell in env.get("assetAdministrationShells", [])]]
 
     def remove(self, env: dict) -> list[str]:

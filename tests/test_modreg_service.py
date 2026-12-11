@@ -55,10 +55,14 @@ class FakeAasServer:
     def __init__(self):
         fake = self
         self.items: dict[tuple[str, str], dict] = {}
+        self.attachments: dict[tuple[str, str], bytes] = {}     # (submodel id, idShortPath): what was uploaded
         self.calls: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
             def handle_one(self):
+                url = urllib.parse.urlsplit(self.path)
+                if url.path.endswith("/attachment"):
+                    return self.attach(url.path)
                 kind, _, encoded = self.path.strip("/").partition("/")
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
                 key = (kind, encoded or b64(body["id"]))
@@ -70,6 +74,17 @@ class FakeAasServer:
                 if status in (201, 204):
                     fake.items.pop(key, None) if self.command == "DELETE" else fake.items.__setitem__(key, body)
                 self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def attach(self, path: str):
+                _, encoded, _, element, _ = path.strip("/").split("/")
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                fake.calls.append(f"{self.command} attachment")
+                known = ("submodels", encoded) in fake.items and self.command == "PUT"
+                if known:
+                    fake.attachments[(fake.items[("submodels", encoded)]["id"], urllib.parse.unquote(element))] = body
+                self.send_response(204 if known else 404)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -168,6 +183,24 @@ def test_registering_a_module_publishes_its_aas(service, aas_server, stoppering)
     assert aas_server.items == {} and get(f"{url}/profiles") == []
     with pytest.raises(urllib.error.HTTPError):                    # the record goes with it
         get(f"{url}/build/StopperingModuleAAS")
+
+
+def test_publishing_uploads_the_files_aas_model_ships(aas_server):
+    """A File naming a file aas-model ships (the AP2030 logo) has it uploaded as its attachment, so the server
+    serves it; a File naming anything else (a URL, a file uploaded on the server) is left as it is."""
+    from aas_model.attachments import packaged
+    from aas_model.resource_template.modules.submodels import AP2030_LOGO
+    logo = {"idShort": "CompanyLogo", "modelType": "File", "contentType": "image/png", "value": AP2030_LOGO}
+    nameplate = {"id": "urn:x:submodels/Nameplate", "idShort": "Nameplate", "modelType": "Submodel", "submodelElements": [
+        logo,
+        {"idShort": "Markings", "modelType": "SubmodelElementList", "value": [
+            {"modelType": "SubmodelElementCollection", "value": [{**logo, "idShort": "MarkingFile"}]}]},
+        {"idShort": "Manual", "modelType": "File", "contentType": "application/pdf", "value": "https://example.org/m.pdf"}]}
+    done = AasServer(aas_server.url).publish({"submodels": [nameplate], "assetAdministrationShells": []})
+    assert done == ["POST submodels urn:x:submodels/Nameplate", "ATTACH urn:x:submodels/Nameplate CompanyLogo",
+                    "ATTACH urn:x:submodels/Nameplate Markings[0].MarkingFile"]
+    uploaded = aas_server.attachments[("urn:x:submodels/Nameplate", "CompanyLogo")]
+    assert packaged(AP2030_LOGO) in uploaded and b'name="fileName"' in uploaded
 
 
 def test_the_skill_editor_has_the_capabilities_derived_anew(service, aas_server):
