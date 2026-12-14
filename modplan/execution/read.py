@@ -397,10 +397,12 @@ class _Reader:
             cost_operand = self._operand(cost, f"{relations_path}/{cost.get('idShort')}", context, True)
         meaning = next((_supplemental(child)[:1] or [None])[0] for child in _children(container)
                        if child.get("modelType") == "Capability")
-        implied = (_implied_occupancy(self.owner(submodel["id"]), meaning, subjects, relations_path)
-                   if self.owner(submodel["id"]) in self.occupiable() else None)
+        implied, occupant = (_implied_occupancy(self.owner(submodel["id"]), meaning, subjects, relations_path)
+                             if self.owner(submodel["id"]) in self.occupiable() else (None, None))
         if implied is not None and implied.to_canonical() not in [t.to_canonical() for t in phases["invariant"]]:
             phases["invariant"] = (*phases["invariant"], implied)
+            if occupant is not None:                   # the occupant the model left out, added with the term (D50)
+                subjects = (*subjects, occupant)
         return Capability(
             aas=self.owner(submodel["id"]), path=path, meaning=meaning, subjects=subjects, **phases,
             duration=duration_operand, cost=cost_operand,
@@ -1029,6 +1031,7 @@ def _collect(found: set, terms, mode: str) -> None:
 
 OCCUPYING = f"{c.LAB}Occupying"
 OCCUPIED_BY = f"{c.LAB}OccupiedBy"
+TASK = f"{c.LAB}Task"                             # what the occupant stands for (draft 16, D50)
 IMPLIED = "(implied)"
 _PRODUCT_TYPES: Optional[frozenset] = None
 
@@ -1049,20 +1052,27 @@ def _product_types() -> frozenset:
     return _PRODUCT_TYPES
 
 
-def _implied_occupancy(aas: str, meaning: Optional[str], subjects: tuple, path: str) -> Optional[Condition]:
+def _implied_occupancy(aas: str, meaning: Optional[str], subjects: tuple, path: str
+                       ) -> tuple[Optional[Condition], Optional[RuntimeSubject]]:
     """The occupancy rule (D45, section 17.4): whoever runs a skill on a resource has occupied it, so every capability but
     Occupying has the Invariant ``OccupiedBy(this resource) = occupant``, the resource its subject that is its own AAS and
-    the occupant its unit subject (a run-time subject that stands for a product type). It is read as the last term of the
-    Invariant, where the model has not written it; a capability without a unit subject has none."""
+    the occupant its run-time subject standing for ``lab:Task`` (draft 16, D50: the task, not the unit). It is read as the
+    last term of the Invariant, where the model has not written it. A capability with a unit subject but no occupant gets
+    one, last, returned beside the term; a capability with neither has none."""
     if meaning == OCCUPYING:
-        return None
+        return None, None
     resource = next((i for i, s in enumerate(subjects) if isinstance(s, FixedSubject) and s.target == aas), None)
-    occupant = next((i for i, s in enumerate(subjects)
-                     if isinstance(s, RuntimeSubject) and s.stands_for in _product_types()), None)
-    if resource is None or occupant is None:
-        return None
+    if resource is None:
+        return None, None
+    occupant = next((i for i, s in enumerate(subjects) if isinstance(s, RuntimeSubject) and s.stands_for == TASK), None)
+    added = None
+    if occupant is None:
+        if not any(isinstance(s, RuntimeSubject) and s.stands_for in _product_types() for s in subjects):
+            return None, None
+        occupant, added = len(subjects), RuntimeSubject(f"Task served {IMPLIED}", TASK)
     at = f"{path}/Invariant/{IMPLIED}"
-    return Condition(at, Fluent(f"{at}/Term_00", OCCUPIED_BY, SubjectRef(resource)), "eq", SubjectRef(occupant), f"{at}/Term_01")
+    return Condition(at, Fluent(f"{at}/Term_00", OCCUPIED_BY, SubjectRef(resource)), "eq", SubjectRef(occupant),
+                     f"{at}/Term_01"), added
 
 
 def is_implied(term) -> bool:

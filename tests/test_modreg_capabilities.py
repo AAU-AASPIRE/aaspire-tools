@@ -155,7 +155,7 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end", "ContentVolume", "assign", "Volume"), ("end", "FillWeight", "assign", "FillWeight"), ("end", "Weighed", "assign", "true"),
         ("end InTolerance", "FillResult", "assign", "InTolerance"), ("end InTolerance", "FillWeight", "in", "Required FillWeight"),
         ("end OutOfTolerance", "FillResult", "assign", "OutOfTolerance"), ("end OutOfTolerance", "FillWeight", "notin", "Required FillWeight"),
-        ("invariant", "OccupiedBy", "eq", "Unit of the product"), ("pre", "ContentVolume", "eq", "0.0"), ("pre", "HeldBy", "eq", "Shuttle holding it"), ("pre", "Location", "eq", "Coordinates")]
+        ("invariant", "OccupiedBy", "eq", "Task served"), ("pre", "ContentVolume", "eq", "0.0"), ("pre", "HeldBy", "eq", "Shuttle holding it"), ("pre", "Location", "eq", "Coordinates")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
 
 

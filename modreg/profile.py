@@ -820,7 +820,7 @@ class Describer:
         self.observe("OccupationState", occupied, OCCUPIED, "Occupied by a session: 0 free, 1 occupied")
         # Who occupies it: no data point (a series field is a number), the Occupation mapping sinks it into the state store.
         self.property("Occupation_OccupiedBy", "/Occupation/OccupiedBy", "WSTRING",
-                      "The session of the occupant (the unit's uuid), empty when free")
+                      "The session of the occupant (its task's IRI, D50), empty when free")
         procedures = {"Reset": "Resetting", "Stop": "Stopping"}
         for m in MODULE_METHODS:
             control(m, f"{MODULE_STATE}/{m}", f"{m} the module (PackML); the answer says whether it was accepted.",
@@ -987,18 +987,18 @@ class Describer:
 
     def occupation(self):
         """The mapping that keeps who the module serves in the state store (D35, D36): the session its occupant called Occupy
-        with, the uuid of a unit, published as Occupation/OccupiedBy, sunk into Variables/Knowledge/OccupiedBy as the unit's
-        IRI (urn:uuid:<uuid>); none when it is free."""
+        with, the IRI of a task (D50), published as Occupation/OccupiedBy, sunk into Variables/Knowledge/OccupiedBy as it is;
+        none when it is free."""
         return mapping_configuration(
             id_short="Occupation",
             sources=[source("OccupiedBy", path(AID, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"),
                                                (SMC, "Occupation_OccupiedBy")))],
             sinks=[sink("OccupiedBy", path(DATA, (SMC, "Knowledge"), (SMC, "OccupiedBy")))],
-            transformation=("-- Who the module serves: its occupant's session is the unit's uuid; none when it is free\n"
+            transformation=("-- Who the module serves: its occupant's session, the task's IRI (D50); none when it is free\n"
                             "function aimc_main(sources)\n"
                             "    local session = sources.OccupiedBy\n"
                             "    if session == nil or session == \"\" then return {} end\n"
-                            "    return { OccupiedBy = \"urn:uuid:\" .. session }\n"
+                            "    return { OccupiedBy = session }\n"
                             "end\n"))
 
     def observed(self, item: str | None):

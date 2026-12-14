@@ -5,15 +5,15 @@ input is handed to: the axis's origin less the mount of the shuttle holding the 
 shuttle as a subject and the container's being on it as a Pre), else the property of that meaning of a capability the
 composite is made of (a station constant), else a new Range of the offered capability (a free input, within the input's own
 limits). The caller's
-``Session`` (the occupation session the module accepts commands under) is the uuid of the unit it serves, as a station's
-queue holds it (D35).
+``Session`` (the occupation session the module accepts commands under) is the IRI of the task it serves, the occupant
+(``OccupantSubject``, D50), as the module keeps it as its owner.
 """
 from __future__ import annotations
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
-    Call, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome, OutcomeCondition,
-    PreTerms,
+    Call, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome,
+    OutcomeCondition, PreTerms,
     RequirementSubject, SubjectElement, Subjects, TermValue, TermValueReference, condition, effect, fluent, individual,
     name_capability_terms, type_element, type_reference,
 )
@@ -24,7 +24,7 @@ from modgen import binding
 from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
 from modplan.bind import bind
 
-from .execution_form import UNIT_TYPE, local, skill_start
+from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
 from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, meaning, path
 
 SESSION = "Session"
@@ -213,6 +213,8 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     unit_type = type_reference(UNIT_TYPE)
     unit = lambda: subject(ExecutionSubject(display_name={"en": "Unit of the product"}, description="A unit of a product.",  # noqa: E731
                                             value=unit_type), lambda s: s.value == unit_type)
+    occupant = lambda: subject(ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.",  # noqa: E731
+                                                value=TASK_REF), lambda s: s.value == TASK_REF)
 
     # The properties with a value of the capabilities the composite's steps realize, and which of them each input is handed to.
     properties, preferred, seen = {}, {}, set()
@@ -246,7 +248,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
                                                value=carrier_type),
                               lambda s: s.value == carrier_type)
     variable = lambda name: ModelReference(key=(*skill_start(composite_name), Key(type_="Property", value=name)))  # noqa: E731
-    inputs = [(variable(SESSION), unit(), True)]
+    inputs = [(variable(SESSION), occupant())]           # the task's IRI, as it is (D50)
     for name, source in found.items():
         iri = meaning(source.meaning)
         if source.kind == "unit":
@@ -280,11 +282,11 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
                 name, iri, CapabilityProperty(minimum=p.minimum, maximum=p.maximum, unit=p.unit), derived=True)
             inputs.append((variable(name), path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, name),
                                                 ("Range", "Value"))))
-    # The module takes the call only from its occupant, the unit the Session names: it serves the unit throughout (Occupying,
-    # D35). The call failed where it answers an error code.
+    # The module takes the call only from its occupant, the task the Session names: it serves the task throughout (Occupying,
+    # D35, D50). The call failed where it answers an error code.
     this = path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"),
                 ("ReferenceElement", "0"))
-    serves = condition(f"{LAB}OccupiedBy", this, "eq", unit(), description="Serves the unit")
+    serves = condition(f"{LAB}OccupiedBy", this, "eq", occupant(), description="Serves the task")
     sets = relations.ConditionSet or ConditionSet()
     held = sets.Invariant or InvariantTerms()
     if not any(t == serves for t in held.term.values()):

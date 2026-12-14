@@ -743,7 +743,8 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
     lua = lupa.LuaRuntime()
     lua.execute(base64.b64decode(at(occupation, "Transformation")["value"]).decode())
     run = lambda owner: dict(lua.globals().aimc_main(lua.table_from({"OccupiedBy": owner})))     # noqa: E731
-    assert run("0b9c") == {"OccupiedBy": "urn:uuid:0b9c"} and run("") == {}
+    task = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS/tasks/0b9c"            # the task's IRI, as it is (D50)
+    assert run(task) == {"OccupiedBy": task} and run("") == {}
 
     control = at(submodel(env, "CapabilityDescription"), "ModuleControl")
     assert names(control) == ["Occupying", "Releasing"]
@@ -751,10 +752,11 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
         call = at(control, name, "CapabilityRelations", "Call")
         [sent] = children(at(call, "Inputs"))
         assert at(sent, "Variable")["value"]["keys"][1]["value"] == skill
-        assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "2"          # the unit, as its uuid
+        assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "3"          # the task, as its IRI (D50)
+        assert not sent.get("supplementalSemanticIds")                                # no uuid conversion
         assert at(call, "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
     filling = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling", "CapabilityRelations")
-    serves = [t for t in children(at(filling, "ConditionSet", "Invariant")) if t["description"][0]["text"] == "Serves the unit"]
+    serves = [t for t in children(at(filling, "ConditionSet", "Invariant")) if t["description"][0]["text"] == "Serves the task"]
     assert serves and at(filling, "Call", "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
 
 

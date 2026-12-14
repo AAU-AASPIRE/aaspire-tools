@@ -39,7 +39,7 @@ import re
 from aas_model.submodel_templates.execution import (
     ConditionSet, DuringTerms, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, FormulaOperand, InvariantTerms, PreTerms, Rate,
     StateEffect, SubjectElement, Subjects, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
-    type_element, type_reference,
+    OccupantSubject, type_element, type_reference,
 )
 from aas_model.submodel_templates.knowledge import Knowledge, StateVariable, StateVariableCardinality, StateVariableValueType
 from aas_pydantic import ExternalReference, Key, ModelReference
@@ -52,6 +52,9 @@ from .profile import SKILLS, SMC, component_identity, meaning, text
 
 SELF, UNIT = "self", "unit"        # the subjects that are no component: the capability's own resource, the unit of the product
 UNIT_TYPE = "LiquidProduct"        # the Type AAS a unit stands for (draft 10): its Knowledge declares what the modules read of a unit
+# What the occupant stands for (D50): the task, ``lab:Task``. Written out, not as aas-model's OccupantSubject, since a profile
+# reads every subject back as an ExecutionSubject, without that class's default value.
+TASK_REF = OccupantSubject().value
 CONDITIONS = {"=": "eq", "!=": "neq", "<": "lt", "<=": "leq", ">": "gt", ">=": "geq"}   # the names of the symbols (relation1)
 
 
