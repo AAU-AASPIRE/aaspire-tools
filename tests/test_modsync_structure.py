@@ -44,9 +44,8 @@ def test_what_a_module_is_made_of():
     assert move["parameters"] == {"Position": {"type": "LREAL", "default": 0.0, "minimum": 0.0, "maximum": 60.0}}
     assert found["skills"]["Weigh"]["results"] == ["Weight"]
     dispensing = found["composites"]["Dispensing"]
-    assert dispensing["offered"] and dispensing["results"] == {"FillWeight": "Weigh.Weight", "ContentVolume": "Weigh.Weight / Density"}
+    assert dispensing["offered"] and dispensing["results"] == {"FillWeight": "Weigh.Weight"}
     assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
-                                        "Density": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 2.0},
                                         "NestPosition": {"type": "LREAL", "default": 70.0, "minimum": 60.0, "maximum": 70.0},
                                         "RimHeight": {"type": "LREAL", "default": 35.0, "minimum": 20.0, "maximum": 60.0},
                                         "InsertDepth": {"type": "LREAL", "default": 5.0, "minimum": 0.0, "maximum": 10.0}}

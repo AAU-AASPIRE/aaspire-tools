@@ -83,7 +83,7 @@ def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
     steps = {s.name: s.bind for s in found.composites["Dispensing"].execute}
     assert steps["Dispense"] == {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}
     assert steps["Back"] == {"Position": "min(60.0, max(0.0, Weigh.Weight))"}
-    assert found.composites["Dispensing"].results == {"FillWeight": "Weigh.Weight", "ContentVolume": "Weigh.Weight / Density"}
+    assert found.composites["Dispensing"].results == {"FillWeight": "Weigh.Weight"}
     assert stated(found) == stated(spec)
 
 

@@ -296,8 +296,9 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert list(found) == ["FillingModuleAAS", "FillingLinearAxisAAS", "FillingPumpAAS", "FillingScaleAAS"]
     dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
     start = at(dispensing, "Start", "Start")
-    assert variables(start, "inputVariables") == ["Session", "Volume", "Density", "NestPosition", "RimHeight", "InsertDepth"]
-    assert variables(start, "outputVariables") == ["Accepted", "ErrorID", "FillWeight", "ContentVolume"]
+    # Only what its mechanics need (plan 4.14 step 6f): no Density, no product's tolerance.
+    assert variables(start, "inputVariables") == ["Session", "Volume", "NestPosition", "RimHeight", "InsertDepth"]
+    assert variables(start, "outputVariables") == ["Accepted", "ErrorID", "FillWeight"]
     volume, weight = at(start, "Volume"), at(start, "FillWeight")
     assert float(volume["value"]) == 1.0 and {q["type"]: q["value"] for q in volume["qualifiers"]}["Unit"] == "mL"
     assert weight["embeddedDataSpecifications"][0]["dataSpecificationContent"]["unit"] == "g"
@@ -313,9 +314,6 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     # The last step gives the command's results: the output is named, and where it comes from, or how it is computed.
     given = at(steps[4], "Outputs", "Output_0000")
     assert at(given, "OutputId")["value"] == "FillWeight" == weight["idShort"] and at(given, "Unit")["value"] == "g"
-    computed = at(steps[4], "Outputs", "Output_0001")
-    assert at(computed, "OutputId")["value"] == "ContentVolume" and at(computed, "Unit")["value"] == "mL"
-    assert "ResultReference" not in names(computed) and at(computed, "Formula", "Text")["value"] == "$0 / $1"
     assert resolve(envs, at(given, "ResultReference")["value"])["idShort"] == "Weight"
     assert at(given, "ResultReference")["value"]["keys"][0]["value"].endswith("FillingScaleAAS/submodels/Skills")
     # The step's skill takes what it is handed under the same name.
@@ -339,9 +337,22 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     for key in ("Weigh_Result_Weight", "Dispensing_Result_FillWeight"):
         assert at(properties, key, "unit")["value"] == spec.equipment["Scale"].inputs["Weight"].unit == "g"
         assert at(properties, key, "type")["value"] == "number"
-    # A result that is a formula (Weigh.Weight / Density) is in the unit the vocabulary gives what it is named after.
-    assert at(properties, "Dispensing_Result_ContentVolume", "unit")["value"] == "mL"
     assert "Parameters" not in [s["idShort"] for s in module_aas["submodels"]]
+
+
+def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_after():
+    """A composite's result may be computed from its steps' outputs and its parameters (here a volume read from the weight,
+    which the line's filling module no longer answers: plan 4.14 step 6f)."""
+    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data["composites"]["Dispensing"]["results"]["ContentVolume"] = "Weigh.Weight / Volume"
+    found = described(ModuleSpec.model_validate(data))
+    module_aas = found["FillingModuleAAS"]
+    dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
+    computed = at(children(at(dispensing, "Start", "Steps"))[4], "Outputs", "Output_0001")
+    assert at(computed, "OutputId")["value"] == "ContentVolume" and at(computed, "Unit")["value"] == "mL"
+    assert "ResultReference" not in names(computed) and at(computed, "Formula", "Text")["value"] == "$0 / $1"
+    properties = at(submodel(module_aas, "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "properties")
+    assert at(properties, "Dispensing_Result_ContentVolume", "unit")["value"] == "mL"
 
 
 def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
@@ -514,9 +525,8 @@ def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
     data.pop("capabilities")
     [bare] = offered_capabilities(model.build(profiles.describe(ModuleSpec.model_validate(data), "pi")))
     # What its skill sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
-    # The vials whose rim its needle depth admits (D40: the depth follows the rim) characterize Filling too, and the
-    # liquids whose density its weighing reads a volume from.
-    assert list(bare["properties"]) == [f"{BASE}/semantics/Density", f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/RimHeight"]
+    # The vials whose rim its needle depth admits (D40: the depth follows the rim) characterize Filling too.
+    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/RimHeight"]
     env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
     capability = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling")
     marked = lambda element: {q["type"]: q["value"] for q in element.get("qualifiers", [])}  # noqa: E731
@@ -768,7 +778,7 @@ def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():
     start = at(interaction(env, "actions"), "Dispensing_Start")
     answer = children(at(start, "output", "properties"))
     assert [(a["idShort"], at(a, "title")["value"]) for a in answer] == [
-        ("SD_1", "Accepted"), ("SD_2", "ErrorID"), ("SD_3", "FillWeight"), ("SD_4", "ContentVolume")]
+        ("SD_1", "Accepted"), ("SD_2", "ErrorID"), ("SD_3", "FillWeight")]
     configs = children(at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
     [mapping] = [c for c in configs if c["displayName"][0]["text"] == "Dispensing_Start"]
     lupa = pytest.importorskip("lupa")
@@ -780,9 +790,9 @@ def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():
         given = lua.table_from({f"SD_{i}": v for i, v in enumerate(reply, 1)})
         found = lua.globals().aimc_main(lua.table_from({"Reply": given}), lua.table_from({}))
         return dict(found["Dispensing_Start"])
-    assert run(True, 0, 2.0, 2.0) == {"Accepted": True, "ErrorID": 0, "FillWeight": 2.0, "ContentVolume": 2.0}
-    assert run(True, 7, 0.4, 0.4) == {"Accepted": True, "ErrorID": 7}                  # the run was interrupted
-    assert run(False, 6, 2.0, 2.0) == {"Accepted": False, "ErrorID": 6}                # refused: busy
+    assert run(True, 0, 2.0) == {"Accepted": True, "ErrorID": 0, "FillWeight": 2.0}
+    assert run(True, 7, 0.4) == {"Accepted": True, "ErrorID": 7}                       # the run was interrupted
+    assert run(False, 6, 2.0) == {"Accepted": False, "ErrorID": 6}                     # refused: busy
     # The DMP waits for the run as long as the AAS server waits for the DMP; other commands answer at once.
     assert at(mapping, "InvocationTimeout")["value"] == "PT15M"
     [stop] = [c for c in configs if c["displayName"][0]["text"] == "Dispensing_Stop"]
