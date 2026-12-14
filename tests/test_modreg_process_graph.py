@@ -21,10 +21,9 @@ from rdflib import Graph, Namespace, RDF, URIRef                             # n
 from aas_model import build_from_model                                       # noqa: E402
 from aas_model.process_instances import filling_slice                        # noqa: E402
 from aas_model.process_instances.filling_slice import (                      # noqa: E402
-    AAS_ID, FILLING_MODULE, LAB, SHUTTLES,
+    AAS_ID, LAB,
 )
-from aas_model.submodel_templates.process import bindings as b                # noqa: E402
-from aas_model.submodel_templates.process_structure import Composition, node_ref, precedes   # noqa: E402
+from aas_model.submodel_templates.process_structure import Composition, precedes, role   # noqa: E402
 from modreg.projection import CSS, ONTOLOGY, PPRL, project, vocabulary       # noqa: E402
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -39,9 +38,12 @@ def environment(process) -> dict:
     return json.loads(json_serialization.object_store_to_json(build_from_model(process)))
 
 
-def violations(process) -> list[str]:
+def violations(process, edit=None) -> list[str]:
     shapes = Graph().parse(ONTOLOGY / "PPRL" / "PPRL-rules.shacl.ttl")
-    _, report, _ = pyshacl.validate(project([environment(process)], structure=False), shacl_graph=shapes,
+    env = environment(process)
+    if edit:
+        edit(env)
+    _, report, _ = pyshacl.validate(project([env], structure=False), shacl_graph=shapes,
                                     inference="rdfs", advanced=True)
     return sorted(str(m) for m in report.objects(None, SH.resultMessage))
 
@@ -69,12 +71,20 @@ def test_the_order_and_its_guards_are_the_ontologys(slice_graph):
     assert slice_graph.value(to_unloading, PPRL.outcomeOf) == it("Filling")
 
 
-def test_bindings_name_resources_or_the_leaf_whose_resource(slice_graph):
-    assert slice_graph.value(it("MoveToModule"), PPRL.executedOnResourceOf) == it("OccupyShuttle")
-    assert slice_graph.value(it("ReleaseShuttle"), PPRL.executedOnResourceOf) == it("OccupyShuttle")
-    assert slice_graph.value(it("Filling"), PPRL.executedBy) == URIRef(f"{FILLING_MODULE}#it")
-    assert slice_graph.value(it("OccupyShuttle"), PPRL.executedBy) is None          # open: its Candidates
-    assert set(slice_graph.objects(it("OccupyShuttle"), PPRL.candidateResource)) == {URIRef(f"{s}#it") for s in SHUTTLES}
+def role_it(name: str) -> URIRef:
+    return it("Roles", name)
+
+
+def test_leaves_run_on_roles_which_have_a_type_and_restrictions(slice_graph):
+    for name in ("OccupyShuttle", "MoveToModule", "ReleaseShuttle"):
+        assert slice_graph.value(it(name), PPRL.executedByRole) == role_it("Shuttle")
+    assert slice_graph.value(it("Filling"), PPRL.executedByRole) == role_it("FillingModule")
+    assert slice_graph.value(it("Filling"), PPRL.executedBy) is None          # an instance fills the role at run time
+    roles = set(slice_graph.subjects(RDF.type, PPRL.ResourceRole))
+    assert roles == {role_it(n) for n in ("Shuttle", "FillingModule", "UnloadingStation", "RejectionStation")}
+    assert slice_graph.value(role_it("Shuttle"), PPRL.roleType) is not None
+    assert set(slice_graph.objects(role_it("RejectionStation"), PPRL.restrictedTo))
+    assert slice_graph.value(role_it("RejectionStation"), PPRL.roleType) is None
 
 
 def test_the_filling_slice_conforms_to_the_ontologys_rules():
@@ -87,14 +97,14 @@ def _variant(change):
     return process
 
 
-def _runs_on_its_own_resource(process):
-    sid = process.process_structure.id
-    process.bindings.StepBinding["ReleaseShuttle"].Resource = b.Resource(value=node_ref("ReleaseShuttle", submodel_id=sid))
+def _a_leaf_without_a_role(process):
+    process.process_structure.EntryNode.Node["Filling"].Binding = None
 
 
-def _runs_on_a_composite(process):
+def _a_role_distinct_from_itself(process):
     sid = process.process_structure.id
-    process.bindings.StepBinding["ReleaseShuttle"].Resource = b.Resource(value=node_ref(submodel_id=sid))
+    shuttle = process.process_structure.EntryNode.Roles.Role["Shuttle"]
+    shuttle.DistinctFrom = role("Shuttle", None, distinct_from=("Shuttle",), submodel_id=sid).DistinctFrom
 
 
 def _guard_names_a_leaf_outside_its_first(process):
@@ -107,13 +117,27 @@ def _ordered_alternatives(process):
 
 
 @pytest.mark.parametrize("change, message", [
-    (_runs_on_its_own_resource, "runs on its own resource"),
-    (_runs_on_a_composite, "has no sub-processes"),          # the range types it a leaf, and it has some
+    (_a_leaf_without_a_role, "exactly one role"),
+    (_a_role_distinct_from_itself, "distinct from itself"),
     (_guard_names_a_leaf_outside_its_first, "is neither its first process"),
     (_ordered_alternatives, "alternatives have no order"),
 ])
 def test_a_graph_that_breaks_a_rule_does_not_conform(change, message):
     assert any(message in m for m in violations(_variant(change)))
+
+
+def test_a_role_with_neither_type_nor_only_does_not_conform():
+    """The template refuses such a role, so the shapes are tried on the environment's JSON."""
+    def strip(node):
+        if isinstance(node, dict):
+            if node.get("idShort") == "Shuttle" and node.get("modelType") == "SubmodelElementCollection":
+                node["value"] = [e for e in node["value"] if e["idShort"] not in ("Type", "Only")]
+            for child in node.values():
+                strip(child)
+        elif isinstance(node, list):
+            for child in node:
+                strip(child)
+    assert any("Type or the instances" in m for m in violations(filling_slice(), strip))
 
 
 def test_every_concept_the_process_aas_names_is_a_term_of_the_ontology():
