@@ -1,5 +1,6 @@
 """The reader of the process graph (``docs/execution-model.md`` of aas-model, section 17): a Process AAS's ProcessStructure
-with the bindings of its leaves, and the findings where it breaks a rule of section 17.8 that the graph alone decides.
+with its roles and the bindings of its leaves (17.5, D53), and the findings where it breaks a rule of section 17.8 that the
+graph alone decides.
 
     graphs = read_graph(environment)       # one per ProcessStructure of the environment
     graph.nodes["ProcessStructure/EntryNode/..."], graph.findings
@@ -34,15 +35,15 @@ COMPOSITION = f"{STRUCTURE}/Composition/1/0"
 REPEAT, COUNT, COUNT_FROM, UNTIL = (f"{STRUCTURE}/Repeat{n}/1/0" for n in ("", "/Count", "/CountFrom", "/Until"))
 ONLY_IF, ONLY_IF_PARAMETER, ONLY_IF_EQUALS = (f"{STRUCTURE}/OnlyIf{n}/1/0" for n in ("", "/Parameter", "/Equals"))
 PROCESS_TYPE, REFINES = f"{STRUCTURE}/ProcessType/1/0", f"{STRUCTURE}/Refines/1/0"
-BINDINGS = "https://smartproductionlab.aau.dk/ProcessBindings/1/0/Submodel"
-BINDING_STEP = "https://smartproductionlab.aau.dk/ProcessBindings/Step/1/0"
-BINDING_RESOURCE = "https://smartproductionlab.aau.dk/ProductionSequence/Resource/1/0"
-BINDING_CANDIDATES = "https://smartproductionlab.aau.dk/ProcessBindings/Candidates/1/0"
-BINDING_SUBJECTS = "https://smartproductionlab.aau.dk/ProcessBindings/Subjects/1/0"
-BINDING_INPUTS = "https://smartproductionlab.aau.dk/ProductionSequence/Bindings/1/0"
-INPUT_BINDING = "https://smartproductionlab.aau.dk/ProductionSequence/Binding/1/0"
-INPUT_NAME, INPUT_VALUE, INPUT_SOURCE, INPUT_REFERENCE = (f"https://smartproductionlab.aau.dk/ProductionSequence/{n}/1/0"
-                                                          for n in ("Name", "Value", "SourceElement", "InputReference"))
+BINDINGS = "https://smartproductionlab.aau.dk/ProcessBindings/1/0/Submodel"     # before D53: no longer read or written
+ROLES, ROLE = f"{STRUCTURE}/Roles/1/0", f"{STRUCTURE}/Role/1/0"
+ROLE_TYPE, ROLE_ONLY, ROLE_DISTINCT = (f"{STRUCTURE}/Role/{n}/1/0" for n in ("Type", "Only", "DistinctFrom"))
+BINDING = f"{STRUCTURE}/Binding/1/0"
+BINDING_RESOURCE, BINDING_SUBJECTS, BINDING_SUBJECT, BINDING_INPUTS, BINDING_INPUT = (
+    f"{STRUCTURE}/Binding/{n}/1/0" for n in ("Resource", "Subjects", "Subject", "Inputs", "Input"))
+SUBJECT_ROLE, SUBJECT_PATH = f"{STRUCTURE}/Binding/Subject/Role/1/0", f"{STRUCTURE}/Binding/Subject/Path/1/0"
+INPUT_NAME, INPUT_VARIABLE, INPUT_VALUE, INPUT_SOURCE = (f"{STRUCTURE}/Binding/Input/{n}/1/0"
+                                                         for n in ("Name", "Variable", "Value", "SourceElement"))
 
 GRAPH_SEVERITIES = {
     "graph.leaf": "error", "graph.precedes-siblings": "error", "graph.cycle": "error", "graph.guard-outcome": "error",
@@ -108,15 +109,15 @@ Keys = tuple[tuple[str, str], ...]          # a model reference's keys, (type, v
 
 @dataclass(frozen=True)
 class Input:
-    """A value handed to an input of the leaf's skill: a constant (``value``, what the planner resolved) or a product's
-    element (``source``), for the input ``target`` names (the Operation's variable)."""
+    """A value handed to an input of the leaf's Call: a constant (``value``, what the planner resolved) or a product's
+    element (``source``), for the Operation's variable at ``variable`` in the resource's AAS (``<submodel idShort>#<path>``)."""
     name: str
-    target: Keys = ()
+    variable: str = ""
     value: Optional[str] = None
     source: Keys = ()
 
     def to_canonical(self) -> dict:
-        found = {"name": self.name, "input": _render(self.target)}
+        found = {"name": self.name, "variable": self.variable}
         if self.value is not None:
             found["value"] = self.value
         if self.source:
@@ -125,27 +126,50 @@ class Input:
 
 
 @dataclass(frozen=True)
+class BoundSubject:
+    """What a run-time subject of the leaf's capability is: the instance filling ``role``, or the element at ``path`` in
+    its AAS (``<submodel idShort>#<idShort path>``)."""
+    role: str
+    path: Optional[str] = None
+
+    def to_canonical(self) -> dict:
+        return {"role": self.role, **({"path": self.path} if self.path else {})}
+
+
+@dataclass(frozen=True)
 class Binding:
-    """Who runs a leaf: a resource (an AAS id), the resource another leaf runs on (``resource_of``, its path), or
-    candidates (AAS ids); and with what: ``subjects``, the capability's subject index -> what it is bound to (keys of a
-    reference to an AAS, an element or a leaf), and the ``inputs`` handed to its skill."""
-    resource: Optional[str] = None
-    resource_of: Optional[str] = None
-    candidates: tuple[str, ...] = ()
-    subjects: tuple[tuple[int, Keys], ...] = ()
+    """Who runs a leaf, the ``role`` whose instance does (D53), and with what: ``subjects`` (the capability's subject index
+    -> a BoundSubject) and the ``inputs`` handed to its Call."""
+    role: str
+    subjects: tuple[tuple[int, BoundSubject], ...] = ()
     inputs: tuple[Input, ...] = ()
 
     def to_canonical(self) -> dict:
-        if self.resource is not None:
-            found = {"resource": self.resource}
-        elif self.resource_of is not None:
-            found = {"resourceOf": self.resource_of}
-        else:
-            found = {"candidates": list(self.candidates)}
+        found: dict = {"role": self.role}
         if self.subjects:
-            found["subjects"] = {str(i): _render(keys) for i, keys in self.subjects}
+            found["subjects"] = {str(i): s.to_canonical() for i, s in self.subjects}
         if self.inputs:
             found["inputs"] = [i.to_canonical() for i in self.inputs]
+        return found
+
+
+@dataclass(frozen=True)
+class Role:
+    """A resource the process needs (D53): its ``type`` (the type AAS its instances are derived from), the instances it is
+    restricted to (``only``) and the roles it must be another instance than (``distinct_from``)."""
+    name: str
+    type: Optional[str] = None
+    only: tuple[str, ...] = ()
+    distinct_from: tuple[str, ...] = ()
+
+    def to_canonical(self) -> dict:
+        found: dict = {}
+        if self.type:
+            found["type"] = self.type
+        if self.only:
+            found["only"] = list(self.only)
+        if self.distinct_from:
+            found["distinctFrom"] = sorted(self.distinct_from)
         return found
 
 
@@ -209,6 +233,7 @@ class Graph:
     root: str
     nodes: dict = field(default_factory=dict)
     findings: tuple[Finding, ...] = ()
+    roles: dict = field(default_factory=dict)               # name -> Role (the EntryNode's)
 
     def parent(self, path: str) -> Optional[str]:
         return next((n.path for n in self.nodes.values() if path in n.children), None)
@@ -250,23 +275,23 @@ class Graph:
         return False
 
     def bound(self, path: str) -> Optional[Binding]:
-        """The binding that says who runs the leaf at ``path``: its own, or, where it runs on another leaf's resource,
-        that leaf's (followed on); None where the leaf is unbound, or the reference is not to another leaf before it or
-        goes round."""
-        seen = set()
-        while path in self.nodes and path not in seen and self.nodes[path].leaf:
-            seen.add(path)
-            binding = self.nodes[path].binding
-            if binding is None or binding.resource_of is None:
-                return binding
-            if binding.resource_of not in self.nodes or not self.before(binding.resource_of, path):
-                return None
-            path = binding.resource_of
-        return None
+        """The binding of the leaf at ``path`` where it names a role the graph has (and its subjects too), else None."""
+        node = self.nodes.get(path)
+        binding = node.binding if node is not None and node.leaf else None
+        if binding is None or binding.role not in self.roles or any(s.role not in self.roles for _, s in binding.subjects):
+            return None
+        return binding
+
+    def leaves_of(self, role: str) -> list[str]:
+        """The leaves the instance filling ``role`` runs."""
+        return sorted(p for p, n in self.nodes.items() if n.leaf and n.binding is not None and n.binding.role == role)
 
     def to_canonical(self) -> dict:
-        return {"aas": self.aas, "root": self.root,
-                "nodes": {path: node.to_canonical() for path, node in sorted(self.nodes.items())}}
+        found = {"aas": self.aas, "root": self.root,
+                 "nodes": {path: node.to_canonical() for path, node in sorted(self.nodes.items())}}
+        if self.roles:
+            found["roles"] = {name: role.to_canonical() for name, role in sorted(self.roles.items())}
+        return found
 
 
 @dataclass(frozen=True)
@@ -287,7 +312,7 @@ class GraphReading:
 
 
 def read_graph(environment: dict, vocabulary: Optional[Vocabulary] = None) -> GraphReading:
-    """The process graphs of an AAS environment (each ProcessStructure with the Bindings of its AAS), with the findings of
+    """The process graphs of an AAS environment (each ProcessStructure with its roles and its leaves' bindings), with the findings of
     the graph's own rules and of the reader of the execution model in its Guards and Untils."""
     reader = _GraphReader(environment, Vocabulary.default() if vocabulary is None else vocabulary)
     graphs = tuple(reader.graph(s) for s in reader.submodels.values() if _sid(s) == PROCESS_STRUCTURE)
@@ -357,13 +382,15 @@ class _GraphReader(_Reader):
         if entry is not None:
             self.walk(submodel, entry, f"{name}/{entry.get('idShort')}", nodes, elements)
         aas = self.owner(submodel["id"])
-        bindings = self.bindings(aas, submodel)
-        for path, binding in bindings.items():
-            if path in nodes:
-                nodes[path] = _replace(nodes[path], binding=binding)
-        graph = Graph(aas, submodel["id"], f"{name}/{entry.get('idShort')}" if entry else name, nodes)
+        roles = self.roles(submodel, entry) if entry is not None else {}
+        for path, element in elements.items():
+            found = _one(element, BINDING)
+            if found is not None and path in nodes:
+                nodes[path] = _replace(nodes[path], binding=self.binding(submodel, found))
+        graph = Graph(aas, submodel["id"], f"{name}/{entry.get('idShort')}" if entry else name, nodes, roles=roles)
         _check(graph, elements, self.report)
-        return Graph(graph.aas, graph.submodel, graph.root, nodes, tuple(sorted(set(self.local), key=lambda f: (f.path, f.code))))
+        return Graph(graph.aas, graph.submodel, graph.root, nodes,
+                     tuple(sorted(set(self.local), key=lambda f: (f.path, f.code))), roles)
 
     def walk(self, submodel: dict, element: dict, path: str, nodes: dict, elements: dict) -> None:
         elements[path] = element
@@ -423,51 +450,48 @@ class _GraphReader(_Reader):
         keys = _keys(parameter.get("value")) if parameter else []
         return (self.identity_of_keys(keys) if keys else "", str(equals.get("value", "")) if equals else "")
 
-    def bindings(self, aas: str, structure: dict) -> dict[str, Binding]:
-        """The binding of each leaf, from the Bindings submodel of the same AAS: a step binding whose Step is the leaf."""
-        found: dict[str, Binding] = {}
-        for submodel in self.submodels.values():
-            if _sid(submodel) != BINDINGS or aas not in self.owners.get(submodel["id"], ()):
+    def role_name(self, reference: Optional[dict], submodel: dict) -> Optional[str]:
+        """The name of the role a model reference names (``<EntryNode>/Roles/<name>`` of ``submodel``), or None."""
+        keys = _keys(reference)
+        if (len(keys) == 4 and keys[0].get("value") == submodel["id"] and keys[1].get("type") == "Entity"
+                and keys[2].get("value") == "Roles"):
+            return keys[3]["value"]
+        return None
+
+    def roles(self, submodel: dict, entry: dict) -> dict[str, Role]:
+        found: dict[str, Role] = {}
+        for role in _statements(_one(entry, ROLES) or {}):
+            if _sid(role) != ROLE:
                 continue
-            for binding in submodel.get("submodelElements") or ():
-                step = _one(binding, BINDING_STEP)
-                path = self.node_path(step.get("value"), structure) if step else None
-                if path is None:
-                    continue
-                resource = _one(binding, BINDING_RESOURCE)
-                candidates = _one(binding, BINDING_CANDIDATES)
-                with_what = {"subjects": self.subjects(binding), "inputs": self.inputs(binding)}
-                if resource is not None and self.shell(resource.get("value")):
-                    found[path] = Binding(resource=self.shell(resource.get("value")), **with_what)
-                elif resource is not None and self.node_path(resource.get("value"), structure):
-                    found[path] = Binding(resource_of=self.node_path(resource.get("value"), structure), **with_what)
-                elif candidates is not None:
-                    found[path] = Binding(candidates=tuple(s for s in (self.shell(i.get("value")) for i in _statements(candidates)) if s),
-                                          **with_what)
+            kind, only, distinct = (_one(role, sid) for sid in (ROLE_TYPE, ROLE_ONLY, ROLE_DISTINCT))
+            name = role.get("idShort", "")
+            found[name] = Role(
+                name, self.shell(kind.get("value")) if kind else None,
+                tuple(s for s in (self.shell(i.get("value")) for i in _statements(only or {})) if s),
+                tuple(r for r in (self.role_name(i.get("value"), submodel) for i in _statements(distinct or {})) if r))
         return found
 
-    @staticmethod
-    def subjects(binding: dict) -> tuple:
-        """The step binding's Subjects: ``Subject_<nn>`` -> (nn, the reference's keys), in the order of nn."""
-        found = []
-        for item in _statements(_one(binding, BINDING_SUBJECTS) or {}):
+    def binding(self, submodel: dict, element: dict) -> Binding:
+        """A leaf's Binding; a role it names that is not one of the roles leaves it unbound (``Graph.bound``)."""
+        resource = _one(element, BINDING_RESOURCE)
+        role = (self.role_name(resource.get("value"), submodel) if resource else None) or ""
+        subjects = []
+        for item in _statements(_one(element, BINDING_SUBJECTS) or {}):
             name = item.get("idShort", "")
-            if name.startswith("Subject_") and name[8:].isdigit() and _keys(item.get("value")):
-                found.append((int(name[8:]), tuple((k["type"], k["value"]) for k in _keys(item.get("value")))))
-        return tuple(sorted(found))
-
-    @staticmethod
-    def inputs(binding: dict) -> tuple:
-        def keys(element):
-            return tuple((k["type"], k["value"]) for k in _keys((element or {}).get("value")))
-        found = []
-        for item in _statements(_one(binding, BINDING_INPUTS) or {}):
-            if _sid(item) != INPUT_BINDING:
+            if _sid(item) != BINDING_SUBJECT or not (name.startswith("Subject_") and name[8:].isdigit()):
                 continue
-            name, value = _one(item, INPUT_NAME), _one(item, INPUT_VALUE)
-            found.append(Input(str((name or {}).get("value", "")), keys(_one(item, INPUT_REFERENCE)),
-                               value.get("value") if value is not None else None, keys(_one(item, INPUT_SOURCE))))
-        return tuple(found)
+            of, path = _one(item, SUBJECT_ROLE), _one(item, SUBJECT_PATH)
+            subjects.append((int(name[8:]), BoundSubject((self.role_name(of.get("value"), submodel) if of else None) or "",
+                                                          str(path.get("value")) if path and path.get("value") else None)))
+        inputs = []
+        for item in _statements(_one(element, BINDING_INPUTS) or {}):
+            if _sid(item) != BINDING_INPUT:
+                continue
+            name, variable, value, source = (_one(item, sid) for sid in (INPUT_NAME, INPUT_VARIABLE, INPUT_VALUE, INPUT_SOURCE))
+            inputs.append(Input(str((name or {}).get("value", "")), str((variable or {}).get("value", "")),
+                                value.get("value") if value is not None else None,
+                                tuple((k["type"], k["value"]) for k in _keys((source or {}).get("value")))))
+        return Binding(role, tuple(sorted(subjects)), tuple(inputs))
 
 
 def _replace(node: Node, **changes) -> Node:
@@ -528,25 +552,25 @@ def _cyclic(order: dict[str, set]) -> bool:
 
 # ── The rules that need the bound capabilities (section 17.8) ─────────────────
 
-def check_bound(graph: Graph, reading) -> tuple[Finding, ...]:
-    """The rules of section 17.8 that need the leaves' bound capabilities (``reading``: read() of the resources' AASs):
-    an Outcome guard names an Outcome of the leaf's capability on every resource that may run it [`graph.guard-outcome`],
-    and a Repeat's Until can be changed by an effect of a leaf in its body [`graph.until`]. A leaf whose resource or
-    capability is not in the reading is not judged."""
+def check_bound(graph: Graph, reading, envs=None) -> tuple[Finding, ...]:
+    """The rules of section 17.8 that need the leaves' bound capabilities (``reading``: read() of the resources' AASs;
+    ``envs``: their environments, for the roles' candidates, D53): an Outcome guard names an Outcome of the leaf's capability
+    on every instance that may fill its role [`graph.guard-outcome`], and a Repeat's Until can be changed by an effect of a
+    leaf in its body [`graph.until`]. A leaf whose role has no candidate known (no ``envs`` and no Only) is not judged."""
+    from modplan.execution.roles import candidates
     capabilities = {}
     for capability in reading.capabilities:
         capabilities.setdefault((capability.aas, capability.meaning), capability)
     found: list[Finding] = []
 
     def offered(path: str) -> Optional[list]:
-        """The capabilities that may run the leaf at ``path``, or None where one is not in the reading."""
+        """The capabilities that may run the leaf at ``path``, or None where they are not known."""
         node = graph.nodes.get(path)
-        if node is None or node.binding is None:
-            return None
         binding = graph.bound(path)
-        if binding is None:
+        if node is None or binding is None:
             return None
-        aases = [binding.resource] if binding.resource is not None else list(binding.candidates)
+        role = graph.roles[binding.role]
+        aases = candidates(graph, binding.role, envs, reading) if envs is not None else role.only
         offers = [capabilities.get((aas, node.capability)) for aas in aases]
         return None if not offers or None in offers else offers
 

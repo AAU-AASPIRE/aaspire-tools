@@ -3,11 +3,12 @@ so that what a planner made reaches the executors that read the AAS (D41).
 
     env = write_graph(graph, environment, origin)      # the environment with its ProcessStructure and Bindings rewritten
 
-The graph decides the structure: the nodes, their Precedes, Compositions and each leaf's binding. What it reads
+The graph decides the structure: the nodes, their Precedes, Compositions, each leaf's Binding and the EntryNode's Roles
+(D53; a Bindings submodel of before D53 that the AAS still has is removed). What it reads
 but does not hold whole is taken from the element it was read from, found through ``origin`` (a node's path in the graph
 to its path in the AAS, None for a node the AAS lacks; by default the same path): a leaf's RequiredCapability, a Guard's
 and an Until's terms, Repeat, OnlyIf, Refines, ProcessType, a node's display name and description, a binding's skill and
-inputs. Every model reference into the ProcessStructure that it copies is moved with the node or Guard it names. A node
+Every model reference into the ProcessStructure that it copies is moved with the node or Guard it names. A node
 new to the AAS is made from aas-model's classes; a Guard or an Until can only be copied, as the graph holds its terms as
 read, not as written.
 """
@@ -23,18 +24,15 @@ from aas_pydantic.convert_pydantic_model import create_submodel_element
 from basyx.aas.adapter.json import json_serialization
 
 from aas_model.submodel_templates import process_structure as ps
-from aas_model.submodel_templates.process import bindings as pb
 
 from modplan.execution.graph import (
-    BINDING_CANDIDATES, BINDING_INPUTS, BINDING_RESOURCE, BINDING_STEP, BINDING_SUBJECTS, BINDINGS, COMPOSITION, GUARD, NODE, ONLY_IF, PRECEDES,
-    PROCESS_STRUCTURE, PROCESS_TYPE, REFINES, REPEAT, UNTIL, Binding, Edge, Graph, Node, _is_node, _keys, _one, _statements,
-    read_graph,
+    BINDING, BINDINGS, COMPOSITION, GUARD, NODE, ONLY_IF, PRECEDES, PROCESS_STRUCTURE, PROCESS_TYPE, REFINES, REPEAT, ROLES,
+    UNTIL, Binding, Edge, Graph, Node, _is_node, _keys, _one, _statements, read_graph,
 )
 from modplan.execution.read import _sid
 
 IDTA_CAPABILITY_CONTAINER = "https://admin-shell.io/idta/CapabilityDescription/CapabilityContainer/1/0"
-_STRUCTURAL = {NODE, PRECEDES, GUARD, COMPOSITION}     # what the graph decides whole
-_WRITTEN = {BINDING_RESOURCE, BINDING_CANDIDATES, BINDING_SUBJECTS, BINDING_INPUTS}   # of a step binding
+_STRUCTURAL = {NODE, PRECEDES, GUARD, COMPOSITION, BINDING, ROLES}     # what the graph decides whole
 _KEPT = {REPEAT: "repeat", ONLY_IF: "only_if", REFINES: "refines", PROCESS_TYPE: "process_type"}
 
 
@@ -52,14 +50,16 @@ def write_graph(graph: Graph, environment: dict, origin: Optional[dict] = None) 
         raise ValueError(f"the graph's root {graph.root} is not in {graph.submodel} ({source.get('idShort')})")
     before = next((g for g in read_graph(environment).graphs if g.submodel == graph.submodel), None)
     writer = _Writer(graph, origin, source, before)
-    structure = writer.structure(source)
-    for made in (structure, *writer.bindings(_bindings_of(env, graph.aas))):
-        at = next((i for i, s in enumerate(submodels) if s.get("id") == made["id"]), None)
-        if at is None:
-            submodels.append(made)
-            _attach(env, graph.aas, made["id"])
-        else:
-            submodels[at] = made
+    made = writer.structure(source)
+    at = next((i for i, s in enumerate(submodels) if s.get("id") == made["id"]), None)
+    if at is None:
+        submodels.append(made)
+        _attach(env, graph.aas, made["id"])
+    else:
+        submodels[at] = made
+    for old in _bindings_of(env, graph.aas):            # before D53 the bindings had a submodel of their own
+        submodels.remove(old)
+        _detach(env, graph.aas, old["id"])
     return env
 
 
@@ -68,6 +68,12 @@ def _bindings_of(env: dict, aas: str) -> list[dict]:
     shell = next((s for s in env.get("assetAdministrationShells") or () if s.get("id") == aas), None)
     ids = {k["value"] for ref in (shell or {}).get("submodels") or () for k in _keys(ref)[:1]}
     return [s for s in env.get("submodels") or () if s.get("id") in ids and _sid(s) == BINDINGS]
+
+
+def _detach(env: dict, aas: str, submodel: str) -> None:
+    for shell in env.get("assetAdministrationShells", []):
+        if shell.get("id") == aas:
+            shell["submodels"] = [r for r in shell.get("submodels") or [] if (_keys(r) or [{}])[0].get("value") != submodel]
 
 
 def _attach(env: dict, aas: str, submodel: str) -> None:
@@ -81,15 +87,6 @@ def _attach(env: dict, aas: str, submodel: str) -> None:
 def _json(name: str, element) -> dict:
     """An element of aas-model's classes as AAS JSON."""
     return json.loads(json.dumps(create_submodel_element(name, element), cls=json_serialization.AASToJsonEncoder))
-
-
-def _shell(aas: str) -> ModelReference:
-    return ModelReference(key=(Key(type_="AssetAdministrationShell", value=aas),))
-
-
-def _candidates(aases: tuple) -> dict:
-    """A binding's Candidates: references to the AASs that may run the leaf, in order of preference."""
-    return _json("Candidates", pb.Candidates(value=[pb.CandidatesItem(value=_shell(a)) for a in aases]))
 
 
 class _Writer:
@@ -197,6 +194,10 @@ class _Writer:
         statements += self.missing(node, kept, path, source)
         statements += [self.node(child) for child in node.children]
         statements += [self.edge(edge) for edge in node.edges]
+        if path == self.graph.root and self.graph.roles:
+            statements.append(self.roles())
+        if node.binding is not None:
+            statements.append(self.binding(node.binding))
         for g, terms in node.guards:
             statements.append(self.guard(path, g))
         if node.alternatives:
@@ -278,84 +279,18 @@ class _Writer:
                 return self.moved(copy.deepcopy(element), (old, path, name))
         raise ValueError(f"{path}/{name}: a Guard can only be copied from the AAS it was read from")
 
-    # ── the Bindings ───────────────────────────────────────────────────────────
+    # ── roles and bindings (D53) ───────────────────────────────────────────────
 
-    def bindings(self, sources: list[dict]) -> list[dict]:
-        """The Bindings submodels with a step binding for each bound leaf: the one it was read from (moved, its Resource or
-        Candidates written anew), kept in its submodel, or a new one in the first."""
-        name = self.graph.root.split("/")[0]
-        if not sources:
-            from aas_pydantic import convert_model_to_submodel
-            empty = pb.ProcessBindings(id=f"{self.graph.aas}/submodels/Bindings")
-            made = json.loads(json.dumps(convert_model_to_submodel(empty), cls=json_serialization.AASToJsonEncoder))
-            made["submodelElements"] = []
-            sources = [made]
-        steps: dict[str, tuple[int, dict]] = {}
-        made = []
-        for k, source in enumerate(sources):
-            made.append({key: copy.deepcopy(v) for key, v in source.items() if key != "submodelElements"})
-            made[-1]["submodelElements"] = []
-            for element in source.get("submodelElements") or ():
-                step = _one(element, BINDING_STEP)
-                keys = _keys(step.get("value")) if step else []
-                if keys and keys[0].get("value") == self.graph.submodel:
-                    steps["/".join([name, *(x["value"] for x in keys[1:])])] = (k, element)
-                else:
-                    made[-1]["submodelElements"].append(copy.deepcopy(element))
-        taken = [{e.get("idShort") for e in m["submodelElements"]} for m in made]
-        fresh = []
-        for path, node in sorted(self.graph.nodes.items()):
-            if not node.leaf or node.binding is None:
-                continue
-            old = self.origin.get(path)
-            if old is not None and old in steps:
-                k, element = steps[old]
-                element = self.moved(copy.deepcopy(element), (old, path))
-                element["value"] = [e for e in _statements(element) if _sid(e) not in _WRITTEN]
-                element["value"] += [self.binding(node.binding), *self.with_what(node.binding)]
-                self._add(made[k], taken[k], element)
-            else:
-                fresh.append((path, node))
-        for path, node in fresh:                  # after the copies, so that those keep their idShorts
-            leaf = path.rsplit("/", 1)[-1]
-            element = _json(leaf, pb.ProcessStepBinding(
-                id_short=leaf, NodeId=pb.NodeId(value=leaf), Step=pb.BoundStep(value=self.ref(path)),
-                ExecutionMode=pb.ExecutionMode(value="station")))
-            element["value"] += [self.binding(node.binding), *self.with_what(node.binding)]
-            self._add(made[0], taken[0], element)
-        return made
-
-    @staticmethod
-    def _add(submodel: dict, taken: set, element: dict) -> None:
-        base, i = element["idShort"], 2
-        while element["idShort"] in taken:
-            element["idShort"], i = f"{base}_{i}", i + 1
-        taken.add(element["idShort"])
-        submodel["submodelElements"].append(element)
-
-    def with_what(self, binding: Binding) -> list[dict]:
-        """The binding's Subjects and input Bindings, from the graph (a reference into the ProcessStructure moved)."""
-        made = []
-        if binding.subjects:
-            made.append(_json("Subjects", pb.BoundSubjects(Subject={
-                f"Subject_{i:02d}": pb.BoundSubject(id_short=f"Subject_{i:02d}", value=_reference(keys))
-                for i, keys in binding.subjects})))
-        if binding.inputs:
-            made.append(_json("Bindings", pb.InputBindings(Binding={
-                f"Binding_{n:02d}": pb.InputBinding(
-                    id_short=f"Binding_{n:02d}", Name=pb.Name(value=i.name),
-                    Value=pb.Value(value=i.value) if i.value is not None else None,
-                    SourceElement=pb.SourceElement(value=_reference(i.source)) if i.source else None,
-                    InputReference=pb.InputReference(value=_reference(i.target)))
-                for n, i in enumerate(binding.inputs)})))
-        return [self.moved(m) for m in made]
+    def roles(self) -> dict:
+        sid = self.graph.submodel
+        return _json("Roles", ps.Roles(Role={name: ps.role(r.type, r.only, r.distinct_from, submodel_id=sid)
+                                             for name, r in sorted(self.graph.roles.items())}))
 
     def binding(self, binding: Binding) -> dict:
-        if binding.resource is not None:
-            return _json("Resource", pb.Resource(value=_shell(binding.resource)))
-        if binding.resource_of is not None:
-            return _json("Resource", pb.Resource(value=self.ref(binding.resource_of)))
-        return _candidates(binding.candidates)
+        return _json("Binding", ps.binding(
+            binding.role, {i: (s.role, s.path) for i, s in binding.subjects},
+            [(i.name, i.variable, i.value if i.value is not None else _reference(i.source)) for i in binding.inputs],
+            submodel_id=self.graph.submodel))
 
 
 def _reference(keys) -> ModelReference:

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from modplan.execution import read_graph
-from modplan.execution.graph import GUARD, Binding, Edge, Graph, Node
+from modplan.execution.graph import BoundSubject, GUARD, Binding, Edge, Graph, Node
 from modplan.execution.write import write_graph
 
 from tests.test_modplan_bound import line  # noqa: F401  (the slice on its line)
@@ -38,19 +38,6 @@ def group(graph: Graph, members: frozenset, name: str) -> tuple[Graph, dict]:
         hit = next((m for m in members if p == m or p.startswith(m + "/")), None)
         return new + p[len(parent):] if hit else p
 
-    def keys(k):
-        path = "/".join([graph.root.split("/")[0], *(v for t, v in k[1:] if t == "Entity")])
-        moved = up(path)
-        if not k or k[0][1] != graph.submodel or moved == path:
-            return k
-        rest = [x for x in k[1:] if x[0] != "Entity"]
-        return (k[0], *(("Entity", x) for x in moved.split("/")[1:]), *rest)
-
-    def bound(b):
-        if b is None:
-            return None
-        return replace(b, resource_of=up(b.resource_of), subjects=tuple((i, keys(k)) for i, k in b.subjects))
-
     root = graph.nodes[parent]
     inside = [e for e in root.edges if e.first in members and e.second in members]
     used = {e.condition for e in inside if e.condition}
@@ -58,7 +45,7 @@ def group(graph: Graph, members: frozenset, name: str) -> tuple[Graph, dict]:
     for p, n in graph.nodes.items():
         if p == parent:
             continue
-        nodes[up(p)] = replace(n, path=up(p), children=tuple(up(c) for c in n.children), binding=bound(n.binding),
+        nodes[up(p)] = replace(n, path=up(p), children=tuple(up(c) for c in n.children), binding=n.binding,
                                edges=tuple(replace(e, path=up(e.path), first=up(e.first), second=up(e.second), leaf=up(e.leaf),
                                                    condition=up(e.condition)) for e in n.edges))
         origin[up(p)] = p
@@ -97,7 +84,7 @@ def test_a_guard_moved_into_a_new_node_takes_its_references_along():
     scope = next(e for e in _all_nodes(_structure(written)) if e["idShort"] == "Check")
     guard = next(e for e in scope["statements"] if e.get("semanticId", {}).get("keys", [{}])[0].get("value") == GUARD)
     assert "Check" in json.dumps(guard)
-    assert _loads(written, built) == 2
+    assert _loads(written, built) == 1
 
 
 def test_a_guard_both_nodes_use_is_written_twice_each_naming_itself():
@@ -118,7 +105,7 @@ def test_a_guard_both_nodes_use_is_written_twice_each_naming_itself():
     ("g03-repeat-until", "Dose", lambda n: replace(n, repeat=replace(n.repeat, count=5))),
     ("g04-alternatives-and-only-if", "Inspect", lambda n: replace(n, only_if=(n.only_if[0], "false"))),
     ("g04-alternatives-and-only-if", "Close", lambda n: replace(n, alternatives=False)),
-    ("g02-condition-guard", "Log", lambda n: replace(n, binding=Binding(candidates=("urn:a", "urn:b")))),
+    ("g02-condition-guard", "Log", lambda n: replace(n, binding=Binding("Station", ((1, BoundSubject("Station", "Coordinates#Out")),)))),
 ])
 def test_what_the_graph_changes_is_written_not_the_source(name, path, change):
     environment = fixture(name)
@@ -140,21 +127,15 @@ def test_a_bindings_subjects_and_inputs_survive_a_move():
     assert again.graph.to_canonical() == built.to_canonical()
 
 
-def test_a_binding_and_a_subject_that_name_a_leaf_move_with_it():
-    """g01's moves run on the shuttle OccupyShuttle takes (17.5), and Fill's second subject is bound to that leaf: with
-    OccupyShuttle and ToModule moved into a new node, the references follow."""
+def test_roles_stay_with_the_entry_node_when_leaves_move():
+    """D53: g01's leaves name the roles Shuttle and Module, which the EntryNode holds; with OccupyShuttle and ToModule moved
+    into a new node, their bindings still name the same roles, and the roles are written once, on the EntryNode."""
     environment = fixture("g01-occupancy-and-outcome-guards")
     graph = read_graph(environment).graph
-    fill = f"{E}/Fill"
-    to_leaf = (("Submodel", graph.submodel), ("Entity", "EntryNode"), ("Entity", "OccupyShuttle"))
-    graph = replace(graph, nodes={**graph.nodes, fill: replace(graph.nodes[fill], binding=replace(
-        graph.nodes[fill].binding, subjects=((1, to_leaf),)))})
     built, origin = group(graph, frozenset({f"{E}/OccupyShuttle", f"{E}/ToModule"}), "Arrive")
-    assert built.nodes[f"{E}/ToGood"].binding.resource_of == f"{E}/Arrive/OccupyShuttle"
-    assert [v for _, v in built.nodes[fill].binding.subjects[0][1][1:]] == ["EntryNode", "Arrive", "OccupyShuttle"]
-    assert built.bound(f"{E}/ToGood").candidates == graph.bound(f"{E}/ToGood").candidates
     again = read_graph(write_graph(built, environment, origin))
     assert again.findings == () and again.graph.to_canonical() == built.to_canonical()
+    assert again.graph.roles == graph.roles and again.graph.bound(f"{E}/Arrive/OccupyShuttle").role == "Shuttle"
 
 
 def test_a_node_copied_twice_keeps_both_bindings():
@@ -187,7 +168,7 @@ def test_the_slice_moved_into_a_new_node_is_read_back_from_the_aas(line):
     written = write_graph(built, environment, origin)
     again = read_graph(written).graph
     assert again.to_canonical() == built.to_canonical() and again.findings == ()
-    assert _loads(written, built) == 2
+    assert _loads(written, built) == 1
     filling = next(e for e in _all_nodes(_structure(written, graph.submodel)) if e["idShort"] == "Filling")
     assert filling.get("displayName") == next(
         e for e in _all_nodes(_structure(environment, graph.submodel)) if e["idShort"] == "Filling").get("displayName")
@@ -216,7 +197,7 @@ def test_a_guard_is_only_copied():
 
 
 def _loads(environment: dict, graph) -> int:
-    """The ProcessStructure and the Bindings, strictly as BaSyx reads AAS JSON: what is written is AAS JSON."""
+    """The ProcessStructure (roles and bindings in it, D53), strictly as BaSyx reads AAS JSON: what is written is AAS JSON."""
     import io
     from basyx.aas.adapter.json import json_deserialization
     ids = {graph.submodel, *(s["id"] for s in environment["submodels"] if s.get("idShort") == "Bindings")}
