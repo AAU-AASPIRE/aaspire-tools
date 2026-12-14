@@ -349,8 +349,18 @@ def _always(terms) -> tuple[list[Effect], list[list[Effect]]]:
             always += inner[0]
             outcomes += inner[1]
         elif isinstance(term, OneOf):
-            outcomes += [[a.term for a in _atoms(o.effects, "end", ()) if isinstance(a.term, Effect)] for o in term.outcomes]
+            outcomes += [[a.term for a in _atoms(o.effects, "end", ()) if isinstance(a.term, Effect) and not _restates(a.term, o)]
+                         for o in term.outcomes]
     return always, outcomes
+
+
+def _restates(effect: Effect, outcome) -> bool:
+    """The Outcome's effect assigns what its own Condition says already holds (``InspectionResult = Passed`` where it is
+    selected by ``InspectionResult = Passed``, the verdict an End effect wrote from the Operation's output): it changes nothing
+    at run time, and says to a planner, which cannot know the output, what the branch leaves."""
+    return effect.op == "assign" and any(
+        isinstance(c, Condition) and c.op == "eq" and c.subject == effect.subject and c.property == effect.property
+        and c.operand == effect.operand for c in outcome.condition)
 
 
 def _conflict(earlier: Effect, later: Effect) -> bool:

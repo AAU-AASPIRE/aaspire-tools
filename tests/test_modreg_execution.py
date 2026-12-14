@@ -252,6 +252,18 @@ def test_the_outcomes_of_a_one_of_are_apart_but_each_is_applied_with_the_effects
     assert _conflicts(_assign("a", True), one) == ["o"]
 
 
+def test_an_outcome_that_restates_its_condition_does_not_conflict_with_the_end_effect_that_wrote_it():
+    """The End writes the verdict the Operation answers; each Outcome, selected by it, restates it for the planner."""
+    verdict = Fluent("v/Term_00", "lab:InspectionResult", SubjectRef(0))
+    passed, failed = Literal("reference", "lab:Passed"), Literal("reference", "lab:Failed")
+    def outcome(name, value, selected_by):
+        return Outcome(name, None, (Effect(f"{name}/e", verdict, "assign", value),), f"{name}",
+                       (Condition(f"{name}/c", verdict, "eq", selected_by),))
+    written = Effect("w", verdict, "assign", Literal("reference", "urn:output"))
+    assert _conflicts(written, OneOf("lab:InspectionResult", (outcome("P", passed, passed), outcome("F", failed, failed)))) == []
+    assert _conflicts(written, OneOf("lab:InspectionResult", (outcome("P", passed, failed),))) == ["P/e"]
+
+
 # ── the command line and the service ─────────────────────────────────────────
 
 def test_the_command_line_reports_the_findings_of_an_environment_and_fails_on_an_error(capsys):
