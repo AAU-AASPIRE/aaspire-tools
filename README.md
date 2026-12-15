@@ -41,7 +41,7 @@ python -m modreg check profiles/FillingModuleAAS.json --ontology ../ontologies/A
 python -m modreg serve --ontology ../ontologies/ARSO --basyx http://localhost:8081 --discover   # the registration and skill service, :8090
 python -m modplan plan aas/ --capability Filling --value FillVolume=2.0 --name PlannedFilling --write
 python -m modplan export aas/ --capability Filling --value FillVolume=2.0 --as hddl --out planning/   # for ENHSP, Aries ([planners])
-python -m modsync pull --host 192.168.0.203                             # which module is this, and how does it drift from its spec?
+python -m modsync pull --host 172.20.100.181                             # which module is this, and how does it drift from its spec?
 python -m modsync reconfigure http://localhost:8081 --shell FillingModuleAAS --dry-run   # bring the module to its AAS
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840   # simulated
 python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated
