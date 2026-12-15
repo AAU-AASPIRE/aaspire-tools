@@ -83,6 +83,9 @@ class Input(Model):
     type: Literal["BOOL", "LREAL"] = "BOOL"
     modbus: str | None = Field(default=None, pattern=r"^[di]\d+$")   # d<n> discrete input, i<n> input register
     gpio: Gpio | None = None                                          # digital inputs only
+    # A variable of the device by name, for modpy's drivers (a KRL global over the C3 Bridge; a
+    # gripper's message name: True once it was the last sent and has settled).
+    var: str | None = None
     scale: float = 1.0                                                # analog: engineering value per raw count
     sim: float | bool = 0                                             # value when simulated (backend sim)
     unit: str | None = None
@@ -112,6 +115,7 @@ class Output(Model):
     modbus: str | None = Field(default=None, pattern=r"^[ch]\d+$")  # c<n> coil, h<n> holding register
     gpio: Gpio | None = None
     pwm: Pwm | None = None
+    var: str | None = None             # a variable of the device by name (modpy's drivers; see Input)
     gain: float = 1.0
     bias: float = 0.0
     minimum: float | None = None
@@ -204,6 +208,9 @@ class Equipment(Model):
     position: Position | None = None
     location: Location | None = None           # where the item is in the module (its AAS; not the generator's)
     sim: dict = Field(default_factory=dict)   # kinematics for cell/sim/module_sim.py (not used by the generator)
+    # How modpy reaches the device when it runs live: {c3bridge: {host, port}} for a KUKA controller,
+    # {tcp: {host, port, messages: {<output>: <text>}, settle}} for a gripper's ESP32 (modpy.devices).
+    device: dict = Field(default_factory=dict)
 
     short_commands = field_validator("commands", mode="before")(
         classmethod(lambda cls, v: {k: phases(c) for k, c in v.items()}))
@@ -661,7 +668,7 @@ class ModuleSpec(Model):
             lines = {}
             for point, io in self.io_points():
                 backend = self.backend(name, io)
-                if backend == "modbus" and io.modbus is None:
+                if backend == "modbus" and io.modbus is None and io.var is None:     # var: modpy's driver
                     raise ValueError(f"Target {name}: {point} has no Modbus address")
                 if backend in ("gpio", "pwm"):
                     key = (backend, io.gpio.chip, io.gpio.line) if backend == "gpio" else (backend, io.pwm.chip, io.pwm.channel)
