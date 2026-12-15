@@ -122,9 +122,11 @@ procedures:
 # finish it (AwaitJob): as long as that may take.
 stop_timeout: 120s
 
-# Where the robot places the container on a shuttle (as filling.yaml says). Placeholders.
+# Where the robot places the container on a shuttle, from the module's base, which is the robot's base
+# (its $ROBROOT, deploy/places.yaml: KUKA1 at -125, -125 with the table's axes): over the middle of the
+# bottom left flyway. A placeholder until the place is taught.
 points:
-  Place: {meaning: PlacePoint, location: {x: 360.0, y: 120.0}, description: Where the robot places the container on a shuttle}
+  Place: {meaning: PlacePoint, location: {x: 245.0, y: 245.0}, description: Where the robot places the container on a shuttle}
 
 capabilities:
   Loading:

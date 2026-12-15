@@ -119,7 +119,8 @@ procedures:
 # finish it (AwaitJob): as long as that may take.
 stop_timeout: 120s
 
-# Where the robot picks the container from a shuttle (as filling.yaml says). Placeholders.
+# Where the robot picks the container from a shuttle, from the module's base, which is the robot's base
+# (its $ROBROOT). A placeholder until KUKA5 stands at the table.
 points:
   Pick: {meaning: PickPoint, location: {x: 360.0, y: 120.0}, description: Where the robot picks a rejected container from a shuttle}
 

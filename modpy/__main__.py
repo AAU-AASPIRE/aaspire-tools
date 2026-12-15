@@ -2,13 +2,15 @@
 
     python -m modpy serve <spec.yaml> [<spec.yaml> ...] [--port 4840] [--speed 1] [--live [<item>,...]]
                           [--announce] [--manifest <manifest.json> [--manifest-port 8088]]
+                          [--service-port 8000 [--data <folder>]]
 
 Every module is below /Objects/<Module> of one OPC UA server, its devices simulated (``SimPoints``).
 ``--live`` drives the items that have a ``device`` in their spec instead (``LivePoints``: a robot over
 the C3 Bridge, a gripper over TCP); ``--live Robot`` only those items, the rest simulated. ``--announce`` announces the server by mDNS as FORTE does
 (``_opcua-tcp._tcp``), so that the registration service finds it (modreg serve --discover);
 ``--manifest`` serves the modules' profiles where the service fetches them
-(http://<host>:8088/manifest.json, ``modreg manifest``).
+(http://<host>:8088/manifest.json, ``modreg manifest``). ``--service-port`` serves each module's own
+service as a Pi's (health, position; modpy.service), its positions kept in ``--data``.
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from .devices import LivePoints
 from .points import SimPoints
 from .run import Runtime
 from .server import ModuleServer
+from .service import ModuleService
 
 log = logging.getLogger("modpy")
 SERVICE = "_opcua-tcp._tcp.local."
@@ -82,6 +85,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--announce", action="store_true", help="announce the server by mDNS")
     p.add_argument("--manifest", type=Path, help="serve this manifest at /manifest.json")
     p.add_argument("--manifest-port", type=int, default=8088)
+    p.add_argument("--service-port", type=int, help="serve the modules' own service (health, position) on this port")
+    p.add_argument("--data", type=Path, default=Path("data"), help="where the service keeps the modules' positions")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
@@ -99,6 +104,7 @@ def main(argv: list[str] | None = None) -> None:
         threading.Thread(target=rt.loop, args=(stop,), name=rt.spec.module, daemon=True).start()
     announced = announce(f"modpy_{args.port}", args.port) if args.announce else None
     manifest = serve_manifest(args.manifest, args.manifest_port) if args.manifest else None
+    service = ModuleService(runtimes, args.service_port, args.data, args.manifest).start() if args.service_port else None
     try:
         asyncio.run(ModuleServer(runtimes, args.port).serve())
     except KeyboardInterrupt:
@@ -112,6 +118,8 @@ def main(argv: list[str] | None = None) -> None:
             announced[0].close()
         if manifest:
             manifest.shutdown()
+        if service:
+            service.shutdown()
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ class Controller:
         self.writes: list[tuple[str, str]] = []
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.paused = threading.Event()          # the program stopped on the smartPAD: the bridge still answers
         controller = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -79,7 +80,7 @@ class Controller:
             self.vars.update({k: krl(v) for k, v in values.items()})
 
     def _wait(self, name, value):
-        while not self.stop.is_set() and self.get(name) != value:
+        while not self.stop.is_set() and (self.paused.is_set() or self.get(name) != value):
             time.sleep(0.005)
 
     def _program(self):
@@ -279,3 +280,69 @@ def test_a_gripper_message_not_sent_in_time_is_dropped():
         assert gripper.read("Closed") is False
     finally:
         gripper.close()
+
+
+# The modules' own service (modpy.service) ------------------------------------------------------
+
+def get(url, method="GET", body=None):
+    import json
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as answer:
+            return answer.status, json.loads(answer.read()), answer.headers.get("Access-Control-Allow-Origin")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read()), None
+
+
+def test_each_module_has_its_service_as_a_pi_has_one(tmp_path):
+    """Several modules on one server: each at /modules/<Module>/, with its health and its position."""
+    from modpy.points import SimPoints
+    from modpy.service import ModuleService
+    runtimes = [Runtime(spec, SimPoints(spec)) for spec in (load(ROBOTS / f"{n}.yaml") for n in ("loading", "unloading"))]
+    service = ModuleService(runtimes, 0, tmp_path, host="127.0.0.1").start()
+    base = f"http://127.0.0.1:{service.port}"
+    try:
+        status, found, origin = get(f"{base}/")
+        assert status == 200 and found["modules"] == ["Loading", "Unloading"] and origin == "*"
+        status, found, _ = get(f"{base}/modules/Loading/health")
+        assert status == 200 and found["status"] == "ok" and found["module"]["state"] == "Stopped"
+        assert found["module"]["occupied"] is False and found["module"]["skills"]["Loading"] == "Idle"
+        assert found["devices"] == {"Robot": {"driver": "simulated"}, "Gripper": {"driver": "simulated"}}
+        assert get(f"{base}/modules/Loading/position")[0] == 404
+        place = {"pose": {"x": -125.0, "y": -125.0, "yaw": 0.0}, "relative_to": ["PlanarTableAAS", "TableBase"], "set_by": "register.py"}
+        assert get(f"{base}/modules/Loading/position", "PUT", place)[0] == 200
+        status, found, _ = get(f"{base}/modules/Loading/position")
+        assert status == 200 and found["pose"] == place["pose"] and found["at"]
+        assert get(f"{base}/modules/Unloading/position")[0] == 404 and get(f"{base}/modules/Nope/health")[0] == 404
+        assert get(f"{base}/health")[0] == 404                       # several modules: no Pi paths
+    finally:
+        service.shutdown()
+    again = ModuleService(runtimes, 0, tmp_path, host="127.0.0.1").start()       # kept across restarts
+    try:
+        assert get(f"http://127.0.0.1:{again.port}/modules/Loading/position")[1]["pose"]["x"] == -125.0
+    finally:
+        again.shutdown()
+
+
+def test_a_live_robot_is_judged_by_its_connection_and_its_program(controller, tmp_path):
+    from modpy.service import ModuleService
+    spec = live_spec("loading", controller.port)
+    points = LivePoints(spec, only={"Robot"})
+    service = ModuleService([Runtime(spec, points)], 0, tmp_path, host="127.0.0.1").start()
+    url = f"http://127.0.0.1:{service.port}/health"                  # one module: a Pi's paths
+    try:
+        assert until(lambda: get(url)[1]["devices"]["Robot"]["connected"])
+        found = get(url)[1]
+        assert found["status"] == "degraded" and found["problems"] == ["Gripper: simulated"]   # Ready: the program waits
+        controller.paused.set()                                      # the program stops: neither Ready nor Busy
+        controller.set(AAS_READY=False)
+        assert until(lambda: any("not Ready" in p for p in get(url)[1]["problems"]))
+        controller.close()
+        assert until(lambda: get(url)[1]["status"] == "down")
+        assert "no answer from its C3 Bridge" in get(url)[1]["problems"][0]
+    finally:
+        service.shutdown()
+        points.close()

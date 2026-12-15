@@ -67,6 +67,8 @@ class C3Robot(Device):
         self.values = off(eq)
         self.outputs: dict[str, object] = {}
         self.pending: deque[tuple[str, object]] = deque()
+        self.connected = False                   # the last exchange with the controller went through
+        self.trouble = ""                        # why not, if not
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, name=f"c3:{name}", daemon=True)
@@ -99,11 +101,13 @@ class C3Robot(Device):
                 if not up:
                     log.info("%s: C3 Bridge %s:%d connected", self.name, self.bridge.host, self.bridge.port)
                     up, said = True, ""
+                self.connected, self.trouble = True, ""
                 self.stop.wait(self.poll)
             except (OSError, ConnectionError, C3Error) as e:
                 if up or str(e) != said:                 # each new trouble once, not every retry
                     log.warning("%s: C3 Bridge %s:%d: %s", self.name, self.bridge.host, self.bridge.port, e)
                 up, said = False, str(e)
+                self.connected, self.trouble = False, str(e) or type(e).__name__
                 self.bridge.close()
                 with self.lock:
                     self.values = off(self.eq)
