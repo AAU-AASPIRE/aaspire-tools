@@ -40,7 +40,7 @@ def shells(envs: Iterable[dict]) -> list[dict]:
 def candidates(graph, role: str, envs: Iterable[dict], reading) -> tuple[str, ...]:
     """The instances that may fill ``role`` of ``graph``."""
     wanted = graph.roles[role]
-    needed = {graph.nodes[p].capability for p in graph.leaves_of(role) if graph.nodes[p].capability}
+    needed = {graph.processes[p].capability for p in graph.leaves_of(role) if graph.processes[p].capability}
     offered = {(c.aas, c.meaning) for c in reading.capabilities}
     found = []
     for shell in shells(envs):

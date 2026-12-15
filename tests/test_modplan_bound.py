@@ -1,5 +1,5 @@
-"""The rules of the process graph that need the leaves' bound capabilities (`modplan.execution.graph.check_bound`,
-section 17.8 of aas-model's `docs/execution-model.md`): an Outcome guard's Outcome, and an Until a body's effect changes."""
+"""The rule of the process graph that needs the processes' bound capabilities (`modplan.execution.graph.check_bound`,
+section 17.8 of aas-model's `docs/execution-model.md`): an Outcome guard's Outcome is one of first's capability."""
 from __future__ import annotations
 
 import json
@@ -9,14 +9,14 @@ from pathlib import Path
 import pytest
 
 from modplan.execution import check_bound, read, read_graph
-from modplan.execution.graph import Binding, Edge, Node, Role
+from modplan.execution.graph import Binding, Edge, Process, Role
 from modplan.execution.model import Capability, Effect, FixedSubject, Fluent, OneOf, Outcome, Reading, SubjectRef
 
 AAS_MODEL = Path(__file__).resolve().parents[2] / "aas-model"
 FIXTURES = AAS_MODEL / "tests" / "fixtures" / "execution"
 EXAMPLES = AAS_MODEL / "examples" / "aas"
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-E = "ProcessStructure/EntryNode"
+P = "ProcessStructure/Processes"
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +41,7 @@ def line():
 
 
 def edited(graph, path, **changes):
-    return replace(graph, nodes={**graph.nodes, path: replace(graph.nodes[path], **changes)})
+    return replace(graph, processes={**graph.processes, path: replace(graph.processes[path], **changes)})
 
 
 def test_the_slices_guards_name_outcomes_of_filling(line):
@@ -54,15 +54,15 @@ def test_the_slices_guards_name_outcomes_of_filling(line):
 def test_an_outcome_the_bound_capability_lacks_is_reported(line):
     graph, reading, envs, _ = line
     edges = tuple(replace(e, outcome=LAB + "Overfilled") if e.path.endswith("Filling_MoveToUnloading") else e
-                  for e in graph.nodes[E].edges)
-    found = check_bound(edited(graph, E, edges=edges), reading, envs)
+                  for e in graph.edges)
+    found = check_bound(replace(graph, edges=edges), reading, envs)
     assert [(f.code, f.path.rsplit("/", 1)[-1], f.severity) for f in found] == [
         ("graph.guard-outcome", "Filling_MoveToUnloading", "error")]
 
 
 def test_a_role_without_a_candidate_read_is_not_judged(line):
     graph, reading, envs, _ = line
-    filling = f"{E}/Filling"
+    filling = f"{P}/Filling"
     graph = replace(graph, roles={**graph.roles, "Elsewhere": Role("Elsewhere", only=("urn:elsewhere",))})
     assert check_bound(edited(graph, filling, binding=Binding("Elsewhere")), reading, envs) == ()
 
@@ -74,39 +74,16 @@ def dosing(aas: str, changes: str, outcomes: tuple = ()) -> Capability:
     return Capability(aas, at, LAB + "Dosing", (FixedSubject("This", aas),), end=(effect, *one_of))
 
 
-def g03():
-    """g03 with its pump role restricted to one instance (no environments: the candidates are the role's Only)."""
-    graph = read_graph(json.loads((FIXTURES / "g03-repeat-until" / "aas.json").read_text(encoding="utf-8"))).graph
-    until = graph.nodes[f"{E}/Dose"].repeat.until
-    wanted = next(t.fluent.property for t in until.terms)
-    pump = "urn:pump"
-    graph = replace(graph, roles={**graph.roles, "Pump": Role("Pump", only=(pump,))})
-    return graph, pump, wanted, until.path
-
-
-def test_an_until_the_body_changes_is_fine():
-    graph, pump, wanted, _ = g03()
-    assert check_bound(graph, Reading((dosing(pump, wanted),), (), (), ())) == ()
-
-
-def test_an_until_nothing_in_the_body_changes_is_a_warning():
-    graph, pump, _, until = g03()
-    found = check_bound(graph, Reading((dosing(pump, LAB + "Temperature"),), (), (), ()))
-    assert [(f.code, f.path, f.severity) for f in found] == [("graph.until", until, "warning")]
-
-
 def test_every_candidate_must_have_the_outcome():
     """A role may be filled by any candidate, so each of their capabilities needs the guard's Outcome."""
-    graph, pump, wanted, _ = g03()
-    other = pump + "-2"
-    dispense = f"{E}/Dose/Dispense"
-    graph = replace(graph, roles={**graph.roles, "Pump": Role("Pump", only=(pump, other)), "Last": Role("Last", only=(pump,))})
-    root = graph.nodes[E]
-    after = f"{E}/After"
-    graph = replace(graph, nodes={**graph.nodes, after: Node(after, capability=LAB + "Dosing", binding=Binding("Last")),
-                                  E: replace(root, children=(*root.children, after),
-                                             edges=(Edge(f"{E}/Dose_After", f"{E}/Dose", after, outcome=LAB + "Full",
-                                                         leaf=dispense),))})
+    pump, other = "urn:pump", "urn:pump-2"
+    from modplan.execution.graph import Graph
+    dose, after = f"{P}/Dose", f"{P}/After"
+    graph = Graph("urn:process", "urn:process/submodels/ProcessStructure", "ProcessStructure",
+                  {dose: Process(dose, LAB + "Dosing", Binding("Pump")), after: Process(after, LAB + "Dosing", Binding("Last"))},
+                  (Edge("ProcessStructure/Precedes/Dose_After", dose, after, outcome=LAB + "Full"),),
+                  roles={"Pump": Role("Pump", only=(pump, other)), "Last": Role("Last", only=(pump,))})
+    wanted = LAB + "FillWeight"
     both = Reading((dosing(pump, wanted, ("Full",)), dosing(other, wanted, ("Full",))), (), (), ())
     assert check_bound(graph, both) == ()
     one = Reading((dosing(pump, wanted, ("Full",)), dosing(other, wanted)), (), (), ())

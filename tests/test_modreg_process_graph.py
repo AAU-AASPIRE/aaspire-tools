@@ -23,15 +23,22 @@ from aas_model.process_instances import filling_slice                        # n
 from aas_model.process_instances.filling_slice import (                      # noqa: E402
     AAS_ID, LAB,
 )
-from aas_model.submodel_templates.process_structure import Composition, precedes, role   # noqa: E402
+from aas_model.submodel_templates.process_structure import precedes, role   # noqa: E402
 from modreg.projection import CSS, ONTOLOGY, PPRL, project, vocabulary       # noqa: E402
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
-GRAPH = f"{AAS_ID}/submodels/ProcessStructure/EntryNode"
+GRAPH = f"{AAS_ID}/submodels/ProcessStructure"
 
 
 def it(*path: str) -> URIRef:
+    """The #it of an element of the submodel; a bare name is a process of Processes."""
+    if len(path) == 1:
+        path = ("Processes", *path)
     return URIRef("/".join((GRAPH, *path)) + "#it")
+
+
+def whole() -> URIRef:
+    return URIRef(GRAPH + "#it")
 
 
 def environment(process) -> dict:
@@ -53,9 +60,10 @@ def slice_graph():
     return project([environment(filling_slice())], structure=False)
 
 
-def test_the_nodes_are_processes_nested_as_the_tree_nests_them(slice_graph):
+def test_the_processes_are_leaves_of_the_whole_process(slice_graph):
     leaves = set(slice_graph.subjects(RDF.type, PPRL.LeafProcess))
-    assert set(slice_graph.objects(it(), PPRL.hasSubProcess)) == leaves
+    assert set(slice_graph.objects(whole(), PPRL.hasSubProcess)) == leaves
+    assert (whole(), RDF.type, CSS.Process) in slice_graph
     assert {it(n) for n in ("OccupyShuttle", "Filling", "ReleaseModule", "ReleaseShuttle")} <= leaves and len(leaves) == 14
     assert all(len(set(slice_graph.objects(leaf_, CSS.requiresCapability))) == 1 for leaf_ in leaves)
 
@@ -68,7 +76,6 @@ def test_the_order_and_its_guards_are_the_ontologys(slice_graph):
     to_unloading = guards[it("MoveToUnloading")]
     assert slice_graph.value(to_unloading, PPRL.guardFrom) == it("Filling")
     assert slice_graph.value(to_unloading, PPRL.whenOutcome) == URIRef(f"{LAB}InTolerance")
-    assert slice_graph.value(to_unloading, PPRL.outcomeOf) == it("Filling")
 
 
 def role_it(name: str) -> URIRef:
@@ -98,29 +105,24 @@ def _variant(change):
 
 
 def _a_leaf_without_a_role(process):
-    process.process_structure.EntryNode.Node["Filling"].Binding = None
+    process.process_structure.Processes.Process["Filling"].Binding = None
 
 
 def _a_role_distinct_from_itself(process):
     sid = process.process_structure.id
-    shuttle = process.process_structure.EntryNode.Roles.Role["Shuttle"]
+    shuttle = process.process_structure.Roles.Role["Shuttle"]
     shuttle.DistinctFrom = role("Shuttle", None, distinct_from=("Shuttle",), submodel_id=sid).DistinctFrom
 
 
-def _guard_names_a_leaf_outside_its_first(process):
-    process.process_structure.EntryNode.Precedes["Filling_MoveToUnloading"] = precedes(
-        (), "Filling", "MoveToUnloading", when=f"{LAB}InTolerance", leaf=("MoveToModule",))
-
-
-def _ordered_alternatives(process):
-    process.process_structure.EntryNode.Composition = Composition(value="Alternatives")
+def _an_order_that_closes_a_cycle(process):
+    process.process_structure.Precedes.Precedes["ReleaseShuttle_OccupyShuttle"] = precedes(
+        "ReleaseShuttle", "OccupyShuttle", submodel_id=process.process_structure.id)
 
 
 @pytest.mark.parametrize("change, message", [
     (_a_leaf_without_a_role, "exactly one role"),
     (_a_role_distinct_from_itself, "distinct from itself"),
-    (_guard_names_a_leaf_outside_its_first, "is neither its first process"),
-    (_ordered_alternatives, "alternatives have no order"),
+    (_an_order_that_closes_a_cycle, "cycle"),
 ])
 def test_a_graph_that_breaks_a_rule_does_not_conform(change, message):
     assert any(message in m for m in violations(_variant(change)))

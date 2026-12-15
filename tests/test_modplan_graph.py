@@ -34,30 +34,39 @@ def test_an_invalid_graph_reads_with_exactly_its_finding(name):
     assert found == _json(FIXTURES / name / "expected.json")["findings"]
 
 
-def test_the_example_slice_reads_without_a_finding_and_binds_every_leaf():
+def test_the_example_slice_reads_without_a_finding_and_binds_every_process():
     reading = read_graph(_json(AAS_MODEL / "examples" / "aas" / "Vial2mLFillingSliceAAS.json"))
     graph = reading.graph
     assert reading.findings == () and graph is not None
-    leaves = [n for n in graph.nodes.values() if n.leaf]
-    assert len(leaves) == 14 and all(n.binding is not None and n.capability for n in leaves)
-    e = "ProcessStructure/EntryNode"
+    processes = list(graph.processes.values())
+    assert len(processes) == 14 and all(p.binding is not None and p.capability for p in processes)
+    e = "ProcessStructure/Processes"
     assert graph.bound(f"{e}/MoveToModule").role == graph.bound(f"{e}/ReleaseShuttle").role == "Shuttle"
     assert graph.roles["Shuttle"].type.endswith("/types/PlanarShuttle")
     assert graph.leaves_of("FillingModule") == [f"{e}/Filling", f"{e}/OccupyModule", f"{e}/ReleaseModule"]
-    assert graph.ancestors(f"{e}/Filling") == [e]
+    assert graph.before(f"{e}/OccupyShuttle", f"{e}/ReleaseShuttle") and not graph.before(f"{e}/OccupyModule", f"{e}/MoveToModule")
+
+
+def test_a_nested_process_structure_is_refused():
+    """D54: a ProcessStructure 1.0 (IDTA Hierarchical Structures, before D54) is not read [graph.version]."""
+    environment = {"submodels": [{"modelType": "Submodel", "id": "urn:old", "idShort": "ProcessStructure", "semanticId": {
+        "type": "ExternalReference", "keys": [{"type": "GlobalReference",
+                                               "value": "https://smartproductionlab.aau.dk/ProcessStructure/1/0/Submodel"}]}}]}
+    reading = read_graph(environment)
+    assert reading.graphs == () and [f.code for f in reading.findings] == ["graph.version"]
 
 
 @pytest.mark.parametrize("change", ["a role it lacks", "a subject's role it lacks"])
-def test_a_leaf_is_bound_only_to_a_role_of_its_entry_node(change):
-    """D53: a leaf's Resource, and each of its Subjects' Role, is one of the EntryNode's roles [graph.binding]."""
+def test_a_process_is_bound_only_to_a_role_of_the_graph(change):
+    """D53: a process's Resource, and each of its Subjects' Role, is one of the Roles [graph.binding]."""
     from dataclasses import replace
     from modplan.execution.graph import BoundSubject
     graph = read_graph(_json(FIXTURES / "g01-occupancy-and-outcome-guards" / "aas.json")).graph
-    node = graph.nodes["ProcessStructure/EntryNode/ToModule"]
+    node = graph.processes["ProcessStructure/Processes/ToModule"]
     assert graph.bound(node.path) is not None
     binding = (replace(node.binding, role="Crane") if change == "a role it lacks"
                else replace(node.binding, subjects=((1, BoundSubject("Crane", "Coordinates#Fill")),)))
-    graph = replace(graph, nodes={**graph.nodes, node.path: replace(node, binding=binding)})
+    graph = replace(graph, processes={**graph.processes, node.path: replace(node, binding=binding)})
     assert graph.bound(node.path) is None
 
 
