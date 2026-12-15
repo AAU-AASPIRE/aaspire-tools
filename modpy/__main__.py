@@ -1,10 +1,11 @@
 """Serve modules from their specs in Python.
 
-    python -m modpy serve <spec.yaml> [<spec.yaml> ...] [--port 4840] [--speed 1]
+    python -m modpy serve <spec.yaml> [<spec.yaml> ...] [--port 4840] [--speed 1] [--live [<item>,...]]
                           [--announce] [--manifest <manifest.json> [--manifest-port 8088]]
 
-Every module is below /Objects/<Module> of one OPC UA server, its devices simulated (``SimPoints``)
-until a driver for them is chosen. ``--announce`` announces the server by mDNS as FORTE does
+Every module is below /Objects/<Module> of one OPC UA server, its devices simulated (``SimPoints``).
+``--live`` drives the items that have a ``device`` in their spec instead (``LivePoints``: a robot over
+the C3 Bridge, a gripper over TCP); ``--live Robot`` only those items, the rest simulated. ``--announce`` announces the server by mDNS as FORTE does
 (``_opcua-tcp._tcp``), so that the registration service finds it (modreg serve --discover);
 ``--manifest`` serves the modules' profiles where the service fetches them
 (http://<host>:8088/manifest.json, ``modreg manifest``).
@@ -21,6 +22,7 @@ import threading
 
 from modgen import load
 
+from .devices import LivePoints
 from .points import SimPoints
 from .run import Runtime
 from .server import ModuleServer
@@ -71,10 +73,12 @@ def serve_manifest(path: Path, port: int) -> ThreadingHTTPServer:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="modpy", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("serve", help="serve modules over OPC UA, their devices simulated")
+    p = sub.add_parser("serve", help="serve modules over OPC UA, their devices simulated or live")
     p.add_argument("specs", nargs="+", type=Path)
     p.add_argument("--port", type=int, default=4840)
     p.add_argument("--speed", type=float, default=1.0, help="simulated jobs that much quicker")
+    p.add_argument("--live", nargs="?", const="", metavar="ITEMS",
+                   help="drive the items' devices (all, or these, comma separated) instead of simulating them")
     p.add_argument("--announce", action="store_true", help="announce the server by mDNS")
     p.add_argument("--manifest", type=Path, help="serve this manifest at /manifest.json")
     p.add_argument("--manifest-port", type=int, default=8088)
@@ -84,7 +88,12 @@ def main(argv: list[str] | None = None) -> None:
     runtimes = []
     for path in args.specs:
         spec = load(path)
-        runtimes.append(Runtime(spec, SimPoints(spec, args.speed)))
+        if args.live is None:
+            points = SimPoints(spec, args.speed)
+        else:
+            points = LivePoints(spec, args.speed, set(filter(None, args.live.split(","))) or None)
+            log.info("%s: live %s", spec.module, sorted(points.devices) or "(no item has a device)")
+        runtimes.append(Runtime(spec, points))
     stop = threading.Event()
     for rt in runtimes:
         threading.Thread(target=rt.loop, args=(stop,), name=rt.spec.module, daemon=True).start()
@@ -96,6 +105,8 @@ def main(argv: list[str] | None = None) -> None:
         pass
     finally:
         stop.set()
+        for rt in runtimes:
+            rt.points.close()
         if announced:
             announced[0].unregister_service(announced[1])
             announced[0].close()

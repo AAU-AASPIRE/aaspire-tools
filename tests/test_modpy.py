@@ -60,7 +60,7 @@ def test_structured_text_as_the_specs_write_it():
         evaluate("Done AND", values)
 
 
-@pytest.mark.parametrize("name", ["loading", "unloading"])
+@pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])
 def test_the_robot_modules_are_run_in_python(name):
     assert unsupported(load(ROBOTS / f"{name}.yaml")) == []
 
@@ -71,11 +71,18 @@ def test_resetting_homes_the_robot_and_a_skill_runs_its_jobs_in_order():
     assert robot.jobs == [1]                            # Resetting: nothing to wait for, then home
     robot.points.trace.clear()
     assert robot.skills["Loading"].start("a", {}) == (True, 0)
-    robot.run(10.0)
+    robot.run(11.0)
     assert robot.skills["Loading"].state == S["Succeeded"] and robot.jobs == [1, 2, 3, 1]
     # Each job: its number with Start off (200 ms), then Start; Start off again when it is done.
-    assert robot.points.trace == [(signal, value) for job in (2.0, 3.0, 1.0) for signal, value in
-                                  [("Robot.Job", job), ("Robot.Start", True), ("Robot.Job", 0.0), ("Robot.Start", False)]]
+    assert [t for t in robot.points.trace if t[0].startswith("Robot.")] == [
+        (signal, value) for job in (2.0, 3.0, 1.0) for signal, value in
+        [("Robot.Job", job), ("Robot.Start", True), ("Robot.Job", 0.0), ("Robot.Start", False)]]
+    # The gripper is the module's, between the jobs: open, around the container, closed, onto the
+    # shuttle, open.
+    assert robot.points.grippers["Gripper"].messages_sent == ["Open", "Close", "Open"]
+    assert [t for t in robot.points.trace if t[1] is True] == [
+        ("Gripper.Open", True), ("Robot.Start", True), ("Gripper.Close", True), ("Robot.Start", True),
+        ("Gripper.Open", True), ("Robot.Start", True)]
 
 
 def test_a_failing_job_fails_the_skill_and_its_reason_stays_readable():
@@ -86,6 +93,7 @@ def test_a_failing_job_fails_the_skill_and_its_reason_stays_readable():
     loading = robot.skills["Loading"]
     assert (loading.state, loading.error) == (S["Failed"], E["InvariantViolated"])
     assert robot.rt.skills["Skills/Loading/Execute/PlaceOnShuttle"].error == E["InvariantViolated"]
+    assert robot.points.grippers["Gripper"].read("Closed")          # it holds on to the container
     assert robot.jobs == [1, 2, 3]                      # not home after the failure
     assert robot.points.read("Robot", "ErrorCode") == 17.0 and robot.points.read("Robot", "Error") is False
     assert robot.skills["Loading"].start("a", {}) == (True, 0)    # the next run starts afresh
@@ -95,7 +103,7 @@ def test_a_module_stopped_during_a_job_lets_the_robot_finish_it():
     robot = Robot("loading")
     robot.ready()
     robot.skills["Loading"].start("a", {})
-    robot.run(1.0)                                      # PickFromTray runs
+    robot.run(1.0)                                      # the gripper opened, PickFromTray runs
     assert robot.module.command("Stop", "a") == (True, 0)
     robot.run(0.5)
     assert robot.module.state == M["Stopping"] and robot.points.read("Robot", "Busy") is True
@@ -143,7 +151,7 @@ def test_commands_are_gated_as_on_a_generated_module():
     robot.ready()
     assert robot.skills["Loading"].start("a", {}) == (True, 0)
     assert robot.skills["Loading"].start("a", {}) == (False, E["Busy"])
-    assert robot.skills["PickFromTray"].start("a", {}) == (False, E["Busy"])          # the robot is held
+    assert robot.skills["GripperClose"].start("a", {}) == (False, E["Busy"])          # the gripper is held
     assert robot.skills["Home"].stop("a") == (False, E["NotReady"])                   # not running
 
 
@@ -203,17 +211,18 @@ def test_two_robot_modules_on_one_server_run_as_generated_modules():
                 ua.close()
 
 
-@pytest.mark.parametrize("name", ["loading", "unloading"])
+@pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])
 def test_its_aas_and_its_robots_follow_the_resource_ontology(name):
     """Built by the registration service's rules from the profiles modreg makes of the spec, without
-    what is FORTE's (the rule set), as any module's AAS: the module and its robot, a component."""
+    what is FORTE's (the rule set), as any module's AAS: the module, its robot and its gripper,
+    components."""
     pytest.importorskip("aas_model")
     from modreg import model, pymodules
     from modreg.ontology import Blueprint, check
     blueprint = Blueprint(Path(__file__).resolve().parents[2] / "ontologies" / "ARSO")
     built = [model.build(profile) for profile in pymodules.describe_all(load(ROBOTS / f"{name}.yaml"))]
     assert [env["assetAdministrationShells"][0]["idShort"] for env in built] == [
-        f"{name.capitalize()}ModuleAAS", f"{name.capitalize()}RobotAAS"]
+        f"{name.capitalize()}ModuleAAS", f"{name.capitalize()}RobotAAS", f"{name.capitalize()}GripperAAS"]
     for env in built:
         report = check(env, blueprint)
         assert report.ok, report.errors
