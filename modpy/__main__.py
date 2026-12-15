@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--manifest", type=Path, help="serve this manifest at /manifest.json")
     p.add_argument("--manifest-port", type=int, default=8088)
     p.add_argument("--service-port", type=int, help="serve the modules' own service (health, position) on this port")
+    p.add_argument("--service-host", default="0.0.0.0", help="the address the service listens on (default: all)")
     p.add_argument("--data", type=Path, default=Path("data"), help="where the service keeps the modules' positions")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -104,7 +105,12 @@ def main(argv: list[str] | None = None) -> None:
         threading.Thread(target=rt.loop, args=(stop,), name=rt.spec.module, daemon=True).start()
     announced = announce(f"modpy_{args.port}", args.port) if args.announce else None
     manifest = serve_manifest(args.manifest, args.manifest_port) if args.manifest else None
-    service = ModuleService(runtimes, args.service_port, args.data, args.manifest).start() if args.service_port else None
+    service = None
+    if args.service_port:
+        try:                                     # the modules are served without it, if its port is taken
+            service = ModuleService(runtimes, args.service_port, args.data, args.manifest, args.service_host).start()
+        except OSError as e:
+            log.error("the modules' service on %s:%d: %s", args.service_host, args.service_port, e)
     try:
         asyncio.run(ModuleServer(runtimes, args.port).serve())
     except KeyboardInterrupt:
