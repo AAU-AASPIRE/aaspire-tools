@@ -149,7 +149,7 @@ def place(env: dict, name: str, parent: tuple[str, str] | None, location) -> dic
     return env
 
 
-# A module's own frame and the table's axes (since 16 Dec 2026) ----------------------------------------------
+# A module's own frame and the table's axes (since 15 Dec 2026) ----------------------------------------------
 #
 # A module's spec gives its points and mounts in the module's own frame: the origin at its back left corner
 # (seen from the module towards the table), X along its front to the right, Y towards the table, Z up. In

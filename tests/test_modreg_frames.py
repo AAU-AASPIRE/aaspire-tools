@@ -126,7 +126,7 @@ def test_every_coordinate_of_the_line_is_in_one_tree(line_envs):
 def test_the_stations_are_the_simulated_tables(line_envs):
     """The stations of planar-controller/tests/line_scenario.py (X, Y on the table), from the modules'
     bases on the table, their points and the line's own pick and place points. How a shuttle is turned at
-    a station (the scenario's Rz) is the planner's: the points have the table's axes (since 16 Dec 2026)."""
+    a station (the scenario's Rz) is the planner's: the points have the table's axes (since 15 Dec 2026)."""
     scenario = WORKSPACE / "planar-controller" / "tests" / "line_scenario.py"
     if not scenario.is_file():
         pytest.skip("the planar-controller submodule is needed")
