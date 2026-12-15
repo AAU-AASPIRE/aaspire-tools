@@ -63,6 +63,8 @@ def ua(kind, *terms):
 #                             inside it); flags after the line: :pull_up or :pull_down, :active_low
 #   pwm[<chip>:<channel>:<period ns>]   a PWM channel, set up likewise (a PWMChip); a fourth field
 #                             is the sysfs folder when it is not /sys/class/pwm
+#   pwm[...]/steps, pwm[...]/budget   the channel's step count (IO_AI) and step budget (IO_AO),
+#                             handles its PWMChip sets up beside its own (forte-patches 0010)
 #   modbus[...]               a Modbus CLIENT's ID
 #   sim                       simulated
 #   any other name            a local IO handle set up elsewhere, as IX and QX take it in PARAMS
@@ -126,7 +128,8 @@ def route(kind: str) -> str:
   LineLow := FIND(Address, ':active_low') > 0;
 """)
     elif kind == "AO":
-        lines = ("""ELSIF LEFT(Address, 4) = 'pwm[' THEN
+        # pwm[...]/budget is the channel's step budget, set up by the channel's own block: a local handle.
+        lines = ("""ELSIF (LEFT(Address, 4) = 'pwm[') AND (RIGHT(Address, 1) = ']') THEN
   Backend := 1;
   IoName := Address;
   LineQI := TRUE;

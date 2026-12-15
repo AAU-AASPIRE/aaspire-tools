@@ -169,6 +169,48 @@ def make_equipment_commands(p: Project, pkg: str, name: str, eq: Equipment):
     b.write()
 
 
+def counted_position(eq: Equipment, on: str) -> tuple[list[str], list[str], list[str], list[str]]:
+    """ST of a counted position (``steps_per_unit``): where the item is by the steps counted, a move
+    stopped, a move commanded and a sample (see make_equipment)."""
+    pos = eq.position
+    spu, steps = num(pos.steps_per_unit), pos.steps
+    # The steps since the move began, modulo 65536 (the channel's count), at most the move's.
+    where = [f"Counted := {steps} - MoveFromSteps;", "IF Counted < 0.0 THEN", "  Counted := Counted + 65536.0;",
+             "END_IF;", "IF Counted > MoveSteps THEN", "  Counted := MoveSteps;", "END_IF;",
+             "StepAt := MoveFromAt + MoveDir * Counted;", f"{ACTUAL} := {num(pos.home_at)} + StepAt / {spu};"]
+    running = f"{MOVING} AND NOT MoveStart AND NOT MovePending"
+    stop_move = [f"IF {running} THEN", *["  " + line for line in where], "  Settle := 3;", "END_IF;",
+                 f"{MOVING} := FALSE;", "MoveStart := FALSE;", "MovePending := FALSE;", "Arrived := FALSE;"]
+    # Commanded: it begins at the next sample (MoveBegin); meanwhile the item holds.
+    move = ["IF N_Move THEN",
+            f"  IF {HOMED} AND (ABS(N_Goal - {ACTUAL}) * {spu} >= 0.5) THEN",
+            "    MoveGoal := N_Goal;", f"    {MOVING} := TRUE;", "    MovePending := TRUE;",
+            "  END_IF;", *output_values(eq, pos.hold, "  "), "  Uncounted := FALSE;",
+            "ELSE", f"  Uncounted := {on};", "  IF Uncounted THEN", "    Settle := 0;", "  END_IF;", "END_IF;"]
+    sample_position = [f"IF {running} THEN", *["  " + line for line in where], "  Arrived := Counted >= MoveSteps;",
+                       f"ELSIF {pos.home} THEN", f"  {ACTUAL} := {num(pos.home_at)};", "  StepAt := 0.0;",
+                       f"  {HOMED} := TRUE;", "  Settle := 0;",
+                       "ELSIF Settle > 0 THEN", *["  " + line for line in where], "  Settle := Settle - 1;",
+                       "ELSIF Uncounted THEN", f"  {HOMED} := FALSE;", "END_IF;"]
+    return where, stop_move, move, sample_position
+
+
+def counted_begin(eq: Equipment) -> list[str]:
+    """ST of MoveBegin: the move's steps from the goal's step and the count it starts from, the
+    outputs that drive it with the budget, and the time it may take (MoveT)."""
+    pos = eq.position
+    spu, budget = num(pos.steps_per_unit), pos.budget
+    return ["MovePending := FALSE;", "Settle := 0;", "MoveFromAt := StepAt;", f"MoveFromSteps := {pos.steps};",
+            f"MoveSteps := DINT_TO_LREAL(LREAL_TO_DINT((MoveGoal - {num(pos.home_at)}) * {spu})) - StepAt;",
+            "IF MoveSteps > 0.0 THEN", "  MoveDir := 1.0;", *output_values(eq, pos.increase, "  "),
+            "ELSE", "  MoveDir := -1.0;", "  MoveSteps := -MoveSteps;", *output_values(eq, pos.decrease, "  "), "END_IF;",
+            f"N_{budget} := MoveSteps;", f"NE_{budget} := TRUE;",
+            # Bounded by the time the steps take at the channel's rate, and half a second more.
+            f"MoveDT := MUL_TIME(T#1s, MoveSteps / {num(eq.step_rate())} + 0.5);",
+            "IF MoveSteps >= 1.0 THEN", "  MoveStart := TRUE;", "ELSE",
+            f"  {MOVING} := FALSE;", *output_values(eq, pos.hold, "  "), "END_IF;"]
+
+
 def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
     """EQ_<name> and its logic EL_<name>: the equipment's IO points and nothing about what they mean.
 
@@ -179,8 +221,16 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
     An item with a position also keeps that position: told to move to a goal, it drives towards it
     for the time the distance takes (timer MoveT) and is there; at its home switch the position is
     known; a command that drives it otherwise leaves it unknown until it is home again.
+
+    A counted position (``steps_per_unit``) is kept in steps from home (StepAt) instead: a move
+    begins at the first sample after its command (so the step count it starts from is read after
+    whatever ran before has stopped), gives the PWM channel its steps (the budget output) and ends
+    when the channel has counted them (the steps input); the channel stops by itself after them, and
+    MoveT only bounds the move. A move cut short ends where the count says, read for a few samples
+    more (Settle); one that runs out of time without its steps leaves the position unknown.
     """
     ins, outs, pos = eq.inputs, eq.outputs, eq.position
+    counted = pos is not None and pos.steps_per_unit is not None
     wired = {s: i for s, i in ins.items() if not i.computed}        # inputs with an IO point
     bools = [o for o, x in outs.items() if x.type == "BOOL"]
     received, wanted = message(eq, "C_", "CE_"), message(eq, "N_", "NE_")
@@ -207,7 +257,9 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
               {"Publish": "BOOL", "Beat": "USINT", "LastHolder": "WSTRING", "Pending": "BOOL", "OffPending": "BOOL",
                **{f"L_{s}": i.type for s, i in ins.items() if s != ACTUAL}, **dict(zip(wanted, types)),
                **({"MoveGoal": "LREAL", "MoveFrom": "LREAL", "MoveDir": "LREAL", "MoveSince": "TIME",
-                   "MoveStart": "BOOL", "Uncounted": "BOOL"} if pos else {})},
+                   "MoveStart": "BOOL", "Uncounted": "BOOL"} if pos else {}),
+               **({"StepAt": "LREAL", "MoveFromAt": "LREAL", "MoveFromSteps": "LREAL", "MoveSteps": "LREAL",
+                   "Counted": "LREAL", "MovePending": "BOOL", "Arrived": "BOOL", "Settle": "USINT"} if counted else {})},
               folder="Equipment/Base")
     # Position (an item that has one). A move runs from MoveFrom towards MoveGoal since MoveSince;
     # MoveStart: it has been told to, and begins once the outputs are written.
@@ -238,6 +290,8 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
         sample_position = [f"IF {MOVING} AND NOT MoveStart THEN", *["  " + line for line in where],
                            f"ELSIF {pos.home} THEN", f"  {ACTUAL} := {num(pos.home_at)};", f"  {HOMED} := TRUE;",
                            "ELSIF Uncounted THEN", f"  {HOMED} := FALSE;", "END_IF;"]
+        if counted:
+            where, stop_move, move, sample_position = counted_position(eq, on)
     channel = lambda part: cat(lit("loc["), "Module", lit("/"), "Name", lit(f"/{part}]"))  # noqa: E731
     free = '(Holder = "") OR (C_Holder = Holder)'
     off = "(ModuleState = 8) OR (ModuleState = 9)"                                  # the module Aborting or Aborted
@@ -248,7 +302,9 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
     # heartbeat (for skills added online): every Modbus poll delivers a sample, and publishing each
     # to every skill overran FORTE's external event queue.
     # The position changes with every sample of a move: it is published five times a second then.
-    changed = " OR ".join([*[f"({s} <> L_{s})" for s in ins if s != ACTUAL], "(Holder <> LastHolder)", "(Beat >= 20)",
+    # A counted position's step count changes with every sample of a move too: it is not a change.
+    changed = " OR ".join([*[f"({s} <> L_{s})" for s in ins if s not in (ACTUAL, counted and pos.steps)],
+                           "(Holder <> LastHolder)", "(Beat >= 20)",
                            *([f"({MOVING} AND (Beat >= 4))"] if pos else [])])
     b.state("Sample", "\n".join([*[f"{s} := I_{s};" for s in wired], *sample_position, f"Publish := {changed};",
                                  "Beat := Beat + 1;"]))
@@ -279,7 +335,15 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
     if pos:
         # The time of a move runs from when its outputs are on; when it is over the item is at the goal.
         b.state("MoveGo", "MoveStart := FALSE;\nMoveSince := NOW_MONOTONIC();", "MOVE_START")
-        b.state("MoveEnd", "\n".join([f"{ACTUAL} := MoveGoal;", f"{MOVING} := FALSE;", *output_values(eq, pos.hold)]))
+        if counted:
+            # Arrived: the channel counted the move's steps; StepAt is the goal's step, and the goal is
+            # published (within half a step of it). Out of time without them: the position is unknown.
+            b.state("MoveEnd", "\n".join([*where, "IF Counted >= MoveSteps THEN", f"  {ACTUAL} := MoveGoal;", "ELSE",
+                                          f"  {HOMED} := FALSE;", "END_IF;", f"{MOVING} := FALSE;", "Arrived := FALSE;",
+                                          *output_values(eq, pos.hold)]), "MOVE_STOP")   # its timer, when it arrived first
+            b.state("MoveBegin", "\n".join(counted_begin(eq)))
+        else:
+            b.state("MoveEnd", "\n".join([f"{ACTUAL} := MoveGoal;", f"{MOVING} := FALSE;", *output_values(eq, pos.hold)]))
     b.state("Report", "LastHolder := Holder;\nBeat := 0;", "STATE")
     b.trans("START", "Init", "INIT")
     b.trans("START", "Sample", "SAMPLE")
@@ -288,9 +352,13 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
     b.trans("START", "Off", 'RELEASE[(R_Holder = Holder) AND (Holder <> "")]')
     b.trans("START", "Off", f"MOD_CHG[{off}]")
     if pos:
-        b.trans("START", "MoveEnd", f"MOVE_T[{MOVING} AND NOT MoveStart]")
+        b.trans("START", "MoveEnd", f"MOVE_T[{MOVING} AND NOT MoveStart{' AND NOT MovePending' if counted else ''}]")
         b.trans("MoveEnd", "Break", "1")
     b.trans("Init", "START", "1")
+    if counted:
+        b.trans("Sample", "MoveBegin", "MovePending")
+        b.trans("Sample", "MoveEnd", "Arrived")
+        b.trans("MoveBegin", "Break", "1")
     b.trans("Sample", "Publish", "Publish")
     b.trans("Sample", "START", "1")
     b.trans("Publish", "START", "1")
@@ -335,7 +403,8 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
     c = Composite(p, pkg, f"EQ_{name}", (eq.description or name) + "; equipment IO: owns its IO points, writes the "
                   "output values its holder sends, reads its inputs every cycle and reports changes",
                   {"INIT": (list(iv), "EInit")}, {"INITO": ([], "EInit")}, iv, {}, folder="Equipment")
-    reads, writes = [f"In_{s}" for s in wired], [f"Out_{o}" for o in outs]
+    # A counted position's budget is written before its step output: a run then begins with its budget.
+    reads, writes = [f"In_{s}" for s in wired], [f"Out_{o}" for o in sorted(outs, key=lambda o: o != (pos and pos.budget))]
     c.fb("Logic", f"{pkg}::EL_{name}")
     c.fb("Cycle", STD["E_CYCLE"])
     if pos:

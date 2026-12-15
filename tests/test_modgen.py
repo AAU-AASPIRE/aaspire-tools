@@ -476,6 +476,72 @@ def test_invalid_positions_are_rejected(mutate, message):
         ModuleSpec.model_validate(data)
 
 
+def counted(data):
+    """The filling module's axis counted by its PWM channel: 160 steps per mm, its step count and budget."""
+    axis = data["equipment"]["LinearAxis"]
+    axis["inputs"]["StepCount"] = {"type": "LREAL", "modbus": "i1"}
+    axis["outputs"]["StepBudget"] = {"type": "LREAL", "modbus": "h1"}
+    axis["position"].pop("speed")
+    axis["position"].update(steps_per_unit=160.0, steps="StepCount", budget="StepBudget")
+    return data
+
+
+def test_a_counted_axis_moves_by_the_steps_its_channel_counts(tmp_path):
+    """With steps_per_unit the position is the steps the PWM channel counted: a move begins at the next
+    sample, gives the channel its steps (written before the step output) and ends when they are counted."""
+    spec = ModuleSpec.model_validate(counted(raw(SPECS / "filling.yaml")))
+    axis = spec.equipment["LinearAxis"]
+    assert axis.position.speed == 12.5 and axis.step_rate() == 2000.0          # 2 kHz over 160 steps per mm
+    # On the Pi the count and the budget are handles beside the channel's own; in the simulator registers.
+    assert spec.address("pi", axis.inputs["StepCount"]) == "pwm[0:2:500000:/hostsys/class/pwm]/steps"
+    assert spec.address("pi", axis.outputs["StepBudget"]) == "pwm[0:2:500000:/hostsys/class/pwm]/budget"
+    assert spec.address("pc", axis.inputs["StepCount"]).endswith(":i1:]")
+    generate(spec, tmp_path / spec.project)
+    types = tmp_path / spec.project / "Type Library"
+    logic = ET.parse(types / "Equipment/Base/EL_LinearAxis.fbt").getroot()
+    code = {a.get("Name"): a.find("ST").text for a in logic.iter("Algorithm")}
+    assert "MovePending := TRUE;" in code["Alg_Cmd"] and "MoveDT" not in code["Alg_Cmd"]
+    begin = code["Alg_MoveBegin"]
+    assert "MoveFromSteps := StepCount;" in begin
+    assert "MoveSteps := DINT_TO_LREAL(LREAL_TO_DINT((MoveGoal - 0.0) * 160.0)) - StepAt;" in begin
+    assert "N_StepBudget := MoveSteps;\nNE_StepBudget := TRUE;" in begin
+    assert "MoveDT := MUL_TIME(T#1s, MoveSteps / 2000.0 + 0.5);" in begin
+    assert "StepAt := MoveFromAt + MoveDir * Counted;\n  ActualPosition := 0.0 + StepAt / 160.0;" in code["Alg_Sample"]
+    assert "Arrived := Counted >= MoveSteps;" in code["Alg_Sample"]
+    assert "(StepCount <> L_StepCount)" not in code["Alg_Sample"]               # every sample of a move changes it
+    assert "IF Counted >= MoveSteps THEN\n  ActualPosition := MoveGoal;\nELSE\n  Homed := FALSE;" in code["Alg_MoveEnd"]
+    assert "Settle := 3;" in code["Alg_Cmd"]                                     # a move cut short: the count, settled
+    transitions = [(x.get("Source"), x.get("Destination"), x.get("Condition")) for x in logic.iter("ECTransition")]
+    sample = [t for t in transitions if t[0] == "Sample"]
+    assert sample[:2] == [("Sample", "MoveBegin", "[MovePending]"), ("Sample", "MoveEnd", "[Arrived]")]
+    assert ("MoveBegin", "Break", "1") in transitions
+    ends = next(st for st in logic.iter("ECState") if st.get("Name") == "MoveEnd")
+    assert [a.get("Output") for a in ends.iter("ECAction")] == ["MOVE_STOP"]      # arrived before its timer
+    eq = ET.parse(types / "Equipment/EQ_LinearAxis.fbt").getroot()
+    wired = {(c.get("Source"), c.get("Destination")) for c in eq.iter("Connection")}
+    assert ("Logic.DRIVE", "Out_StepBudget.REQ") in wired and ("Out_StepBudget.CNF", "Out_Enable.REQ") in wired
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda d: d["equipment"]["LinearAxis"]["position"].update(speed=10.0), "follows from the step rate"),
+    (lambda d: d["equipment"]["LinearAxis"]["position"].update(steps="AtHome"), "not an LREAL input"),
+    (lambda d: d["equipment"]["LinearAxis"]["position"].update(budget="Step"), "without a channel"),
+    (lambda d: d["equipment"]["LinearAxis"]["outputs"]["Step"].pop("pwm"), "speed, or steps_per_unit"),
+])
+def test_invalid_counted_positions_are_rejected(mutate, message):
+    data = counted(raw(SPECS / "filling.yaml"))
+    mutate(data)
+    with pytest.raises(ValueError, match=message):
+        ModuleSpec.model_validate(data)
+
+
+def test_steps_and_budget_are_only_for_a_counted_position():
+    data = raw(SPECS / "filling.yaml")
+    data["equipment"]["LinearAxis"]["position"]["steps"] = "AtHome"
+    with pytest.raises(ValueError, match="for a counted position"):
+        ModuleSpec.model_validate(data)
+
+
 def groups(net):
     """Group name -> its members, for a network."""
     found = {g.get("Name"): [] for g in net.findall("Group")}
