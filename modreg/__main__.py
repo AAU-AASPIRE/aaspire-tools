@@ -7,6 +7,7 @@
     modreg serve --ontology ontology/ARSO --basyx http://<host>:8081       # the registration service
     modreg register filling --target pi --service http://<host>:8090       # send the module's profile to it
     modreg manifest filling --target pi --out manifest.json                # what the module is delivered with
+    modreg manifest loading --with unloading scrapping --out manifest.json # ... modules served by one server
     modreg serve ... --discover                           # find the modules on the network and register each
     modreg generate --ontology ontology/ARSO              # templates of the ontology's own submodels, and all classes
     modreg graph filling --target pi --out filling.ttl    # the module's AASs as RDF, with what they describe (PPRL)
@@ -89,9 +90,13 @@ def given(args) -> list[dict]:
 
 
 def manifest_of(args) -> dict:
-    """A module's manifest: its name as its OPC UA server shows it, and its profiles."""
+    """A module's manifest: its name as its OPC UA server shows it, and its profiles; with --with,
+    of every module that one server serves (modpy's robot modules), its name none."""
     spec = load(spec_path(args.source))
-    return {"module": spec.opcua_root.rstrip("/").rsplit("/", 1)[-1], "profiles": module_profiles(args)}
+    if not getattr(args, "also", None):
+        return {"module": spec.opcua_root.rstrip("/").rsplit("/", 1)[-1], "profiles": module_profiles(args)}
+    return {"module": None, "profiles": [profile for source in [args.source, *args.also]
+                                         for profile in module_profiles(argparse.Namespace(**{**vars(args), "source": source}))]}
 
 
 def write(folder: str, name: str, content: dict) -> Path:
@@ -145,6 +150,8 @@ def main(argv=None) -> int:
     p.add_argument("--manifest-port", type=int, default=8088, help="where a module serves its manifest (with --discover)")
     p = sub.add_parser("manifest", help="write a module's manifest: the profiles it is delivered with, as discovery fetches them")
     source(p, "module spec (file or name)")
+    p.add_argument("--with", dest="also", nargs="+", default=[], metavar="SPEC",
+                   help="more module specs the same OPC UA server serves (modpy): one manifest for them all")
     p.add_argument("--out", default="manifest.json")
     p = sub.add_parser("generate", help="write the templates of the ontology's own submodels into aas-model, and have it make their classes")
     p.add_argument("--ontology", required=True, help="folder with the ontology's Turtle files")
