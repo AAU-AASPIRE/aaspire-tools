@@ -9,9 +9,10 @@ RelativeTo): a module's base is relative to it, the module's points and mounts t
 an end effector to its mount. A coordinate that moves names the variable each moving value is
 (XSource ... YawSource); its values here are the latest known.
 
-    where(envs, "FillingModuleAAS", "Transfer")                     # in the root's frame (the table's)
-    relative(envs, ("PlanarTableAAS", "TableBase"), ("FillingModuleAAS", "Transfer"))
-    place(env, "ModuleBase", ("PlanarTableAAS", "TableBase"), Location(x=240.0, y=720.0, rz=180.0))
+    where(envs, "FillingModuleAAS", "Fill")                         # in the root's frame (the table's)
+    relative(envs, ("PlanarTableAAS", "TableBase"), ("FillingModuleAAS", "Fill"))
+    place(env, "ModuleBase", ("PlanarTableAAS", "TableBase"), Location(x=120.0, y=720.0))
+    turn(env, FACING["north"], 240.0, 240.0)                       # its points for the north side
 """
 from __future__ import annotations
 
@@ -146,3 +147,87 @@ def place(env: dict, name: str, parent: tuple[str, str] | None, location) -> dic
                 {"type": "SubmodelElementCollection", "value": "Coordinates"},
                 {"type": "SubmodelElementCollection", "value": parent[1]}]}})
     return env
+
+
+# A module's own frame and the table's axes (since 16 Dec 2026) ----------------------------------------------
+#
+# A module's spec gives its points and mounts in the module's own frame: the origin at its back left corner
+# (seen from the module towards the table), X along its front to the right, Y towards the table, Z up. In
+# the line's AASs every module's base has the table's axes (no rotation), at the corner of its footprint
+# nearest the table's base (the least X and Y), and its points are translations from it: where a module
+# stands only moves its coordinates. ``turn`` makes the one from the other for the side the module is on,
+# so a module plugged in elsewhere gets its points from its spec again (deploy's register.py).
+
+FACING = {"south": 0.0, "east": 90.0, "north": 180.0, "west": -90.0}
+"""How far a module on each side of the table is turned from one on the south side (facing north, its own
+axes the table's), in degrees counter-clockwise."""
+
+
+def rpy(pose: Pose) -> tuple[float, float, float]:
+    """The Roll, Pitch, Yaw (degrees) of a pose's rotation, Rz(Yaw) Ry(Pitch) Rx(Roll)."""
+    m = pose.m
+    pitch = math.asin(max(-1.0, min(1.0, -m[2][0])))
+    if abs(m[2][0]) < 1.0 - 1e-9:
+        roll, yaw = math.atan2(m[2][1], m[2][2]), math.atan2(m[1][0], m[0][0])
+    else:                                                        # pitch +-90: the yaw taken as 0
+        roll, yaw = math.atan2(-m[1][2], m[1][1]), 0.0
+    return tuple(round(math.degrees(v), 6) + 0.0 for v in (roll, pitch, yaw))
+
+
+def corner(facing: float, width: float, depth: float) -> tuple[float, float]:
+    """Where the corner of a module's footprint nearest the table's base is, from the origin of its own
+    frame, in the table's axes: the module ``width`` along its front and ``depth`` towards the table,
+    turned by ``facing``."""
+    turned = Pose.of(yaw=facing)
+    points = [(turned @ Pose.of(u, v)).position for u in (0.0, width) for v in (0.0, depth)]
+    return min(p[0] for p in points) + 0.0, min(p[1] for p in points) + 0.0
+
+
+def to_table(location, facing: float, width: float, depth: float) -> Pose:
+    """A pose in a module's own frame (with x, y, z, rx, ry, rz) as one relative to its base in the table's
+    axes, the module turned by ``facing``: its place turns with the module, its rotation (a mount's Z down
+    the stroke, say) is kept as it is, so every frame of a module has the table's axes unless its spec
+    turns it."""
+    cx, cy = corner(facing, width, depth)
+    x, y, z = (Pose.of(yaw=facing) @ Pose.of(location.x, location.y, location.z)).position
+    return Pose.of(x - cx, y - cy, z, location.rx, location.ry, location.rz)
+
+
+def to_module(pose: Pose, facing: float, width: float, depth: float) -> Pose:
+    """The inverse of ``to_table``: a pose relative to a module's base in the table's axes (a point measured
+    on the table less the base, say) in the module's own frame, as its spec gives it."""
+    cx, cy = corner(facing, width, depth)
+    x, y, z = pose.position
+    back = (Pose.of(yaw=-facing) @ Pose.of(x + cx, y + cy, z)).position
+    return Pose.of(*back, *rpy(pose))
+
+
+def turn(env: dict, facing: float, width: float, depth: float) -> dict:
+    """A copy of a module's AAS whose coordinates relative to its ModuleBase, given in the module's own frame
+    (as its spec has them), are given in the table's axes from the corner of its footprint instead, for the
+    module turned by ``facing`` (``FACING``); the base itself is left as it is (``place`` it then, with no
+    rotation); only their places turn, their rotations are kept. Coordinates relative to others (an end
+    effector to its mount) are unchanged."""
+    env = copy.deepcopy(env)
+    variables = (submodel(env, "Variables") or {}).get("id")
+    for coordinate in coordinates(env).values():
+        parent = parent_of(coordinate)
+        if parent is None or parent[1] != "ModuleBase" or parent[0] not in (variables, env["assetAdministrationShells"][0]["id"]):
+            continue
+        pose = pose_of(coordinate)
+        x, y, z = pose.position
+        roll, pitch, yaw = rpy(pose)
+        turned = to_table(_Location(x, y, z, roll, pitch, yaw), facing, width, depth)
+        for name, value in zip(VALUES, (*turned.position, *rpy(turned))):
+            at(coordinate, name)["value"] = repr(round(value, 6) + 0.0)
+    return env
+
+
+@dataclass(frozen=True)
+class _Location:
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    rx: float = 0.0
+    ry: float = 0.0
+    rz: float = 0.0
