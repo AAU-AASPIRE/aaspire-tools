@@ -36,26 +36,33 @@ def shuttle(envs: list[dict]) -> dict:
     return next(e for e in envs if e["assetAdministrationShells"][0]["idShort"] == "planarTableShuttle1AAS")
 
 
-def test_the_nest_position_is_the_axis_origin_less_the_mount_of_the_shuttle_holding_the_unit():
+VIAL = "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"           # the product, whose AAS states the unit's rim
+
+
+def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_less_the_rim_plus_the_depth():
     envs = line()
     capability = filling(envs)
     holder = shuttle(envs)["assetAdministrationShells"][0]["id"]
-    # Only NestPosition is read through the frames; the volume, the rim and the insert depth the tree evaluates.
-    assert [i.variable for i in capability.call.inputs if needs_plan(i.operand)] == ["NestPosition"]
-    assert planned(capability, envs, {4: holder}) == {"NestPosition": 70.0}
-    # A shuttle whose mount is higher (a taller nest on it) puts the nest nearer the needle.
+    # Only InsertPosition is read through the frames; the volume the tree evaluates. 100 - 30 - 35 + 5: the vial's rim as its
+    # product states it, the station's insert depth (12-15).
+    assert [i.variable for i in capability.call.inputs if needs_plan(i.operand)] == ["InsertPosition"]
+    assert planned(capability, envs, {1: VIAL, 4: holder}) == {"InsertPosition": 40.0}
+    with pytest.raises(Unresolved, match="RimHeight"):
+        planned(capability, envs, {4: holder})                     # the unit's rim: the product's to say
+    # A shuttle whose mount is higher (a taller mount on it) puts the vial nearer the needle.
     raised = copy.deepcopy(envs)
     mount = at(submodel(shuttle(raised), "Variables"), "Measurements", "Coordinates", "Mount")
     z = next(e for e in mount["value"] if e["idShort"] == "Z") if any(e["idShort"] == "Z" for e in mount["value"]) else None
     if z is None:
         mount["value"].append(z := {"idShort": "Z", "modelType": "Property", "valueType": "xs:double", "value": "0.0"})
     z["value"] = "42.5"                                 # 12.5 above the shuttles' 30
-    assert planned(filling(raised), raised, {4: holder}) == {"NestPosition": 57.5}
+    assert planned(filling(raised), raised, {1: VIAL, 4: holder}) == {"InsertPosition": 27.5}
 
 
 def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
-    """The lab's filling module as modreg describes it (its Call written by meaning, call_form) and put on the line: the nest
-    position is its needle axis's origin less the mount of the shuttle holding the unit, the shuttle the planar table's."""
+    """The lab's filling module as modreg describes it (its Call written by meaning, call_form) and put on the line: the insert
+    position is its needle axis's origin less the mount of the shuttle holding the unit (the planar table's), less the unit's
+    rim (its product's), plus the station's insert depth."""
     import sys
     from pathlib import Path
     from test_modreg_planar import SIM, envs_of
@@ -66,13 +73,20 @@ def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
     try:
         import example_line
         resources, _ = example_line.build()
+        resources = {**resources, **example_line.components()}                # the pump's InsertDepth is its own
     finally:
         sys.path.remove(str(examples))
     table = envs_of(SIM)
-    capability = next(c for c in read(resources["FillingModuleAAS"]).capabilities if c.path.endswith("OfferedCapabilities/Filling"))
+    merged = {k: [x for e in resources.values() for x in e.get(k, [])]       # the module with its components (the pump's depth)
+              for k in ("assetAdministrationShells", "submodels", "conceptDescriptions")}
+    capability = next(c for c in read(merged).capabilities
+                      if c.path.endswith("OfferedCapabilities/Filling") and c.aas.endswith("/FillingModuleAAS"))
     shuttle_id = table["PlanarShuttle1AAS"]["assetAdministrationShells"][0]["id"]
     holder = next(i for i, s in enumerate(capability.subjects) if getattr(s, "stands_for", "").endswith("/types/Shuttle"))
-    assert planned(capability, [*resources.values(), *table.values()], {holder: shuttle_id}) == {"NestPosition": 70.0}
+    unit = next(i for i, s in enumerate(capability.subjects) if getattr(s, "stands_for", "").endswith("/types/LiquidProduct"))
+    vial = _json(EXAMPLES / "Vial2mLAAS.json")
+    assert planned(capability, [*resources.values(), *table.values(), vial], {holder: shuttle_id, unit: VIAL}) == {
+        "InsertPosition": 40.0}
 
 
 def test_what_the_planner_cannot_read_before_the_run_is_refused():

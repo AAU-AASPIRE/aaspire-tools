@@ -75,7 +75,7 @@ def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
     read from the AAS alone, each is what the module spec writes."""
     data = yaml.safe_load(FILLING.read_text())
     data["composites"]["Dispensing"]["execute"] = [
-        {"MoveAxis": {"Position": "NestPosition - RimHeight + InsertDepth"}, "as": "NeedleDown"},
+        {"MoveAxis": {"Position": "max(0.0, InsertPosition - 1.0)"}, "as": "NeedleDown"},
         {"Dispense": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
         "Home", "Weigh", {"MoveAxis": {"Position": "min(60.0, max(0.0, Weigh.Weight))"}, "as": "Back"}]
     spec = ModuleSpec.model_validate(data)

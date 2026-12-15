@@ -1,8 +1,9 @@
 """The Call of a capability a composite skill realizes (D40, 4.13 step 3), written from what each input of the composite's
 Operation means (``modplan.bind``): the unit's element of that meaning (a Fluent of the unit subject), else what the unit's
-product requires (a requirement subject), else what follows from where things are (the nest's position along the axis the
-input is handed to: the axis's origin less the mount of the shuttle holding the unit, ``FRAMED``; the capability gains the
-shuttle as a subject and the container's being on it as a Pre), else the property of that meaning of a capability the
+product requires (a requirement subject), else what follows from where things are (where along the axis the input is handed
+to a tool's tip is InsertDepth below the unit's rim: the axis's origin less the mount of the shuttle holding the unit, less the
+unit's RimHeight, plus the InsertDepth of a capability the composite is made of, ``FRAMED``; the capability gains the shuttle
+as a subject and the container's being on it as a Pre), else the property of that meaning of a capability the
 composite is made of (a station constant), else a new Range of the offered capability (a free input, within the input's own
 limits). The caller's
 ``Session`` (the occupation session the module accepts commands under) is the IRI of the task it serves, the occupant
@@ -28,8 +29,9 @@ from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
 from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, meaning, path
 
 SESSION = "Session"
-# Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z).
-FRAMED = {"NestPosition": "AxisOrigin - Mount"}
+# Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z), the
+# unit's rim (its RimHeight) and a station constant (InsertDepth; vocabulary 0.23).
+FRAMED = {"InsertPosition": "AxisOrigin - Mount - RimHeight + InsertDepth"}
 CARRIER_TYPE = "Shuttle"
 
 
@@ -261,12 +263,20 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
                 raise ValueError(f"{composite_name}.{name}: {source.meaning} needs the one axis it is handed to")
             origin = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, f"{axis[name]}Origin"))
             held_by = carrier()
+            depth = properties.get("InsertDepth", [])
+            if len(depth) != 1:                     # the station constant the tip goes below the rim by
+                raise ValueError(f"{composite_name}.{name}: {source.meaning} needs one InsertDepth of the capabilities it is "
+                                 f"made of, found {len(depth)}")
             inputs.append((variable(name), FormulaOperand.of(
                 FRAMED[source.meaning],
                 AxisOrigin=SubjectElement(ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),)),  # a fresh THIS_AAS
                                           origin, f"{LAB}AbsoluteZ"),
                 Mount=SubjectElement(held_by, type_element(CARRIER_TYPE, "Variables", "Measurements", "Coordinates", "Mount"),
-                                     f"{LAB}AbsoluteZ"))))
+                                     f"{LAB}AbsoluteZ"),
+                RimHeight=SubjectElement(unit(), type_element(UNIT_TYPE, "Variables", "Knowledge", "RimHeight"),
+                                         f"{LAB}RimHeight"),
+                InsertDepth=SubjectElement(ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),)),
+                                           depth[0], f"{LAB}InsertDepth"))))                # a fresh THIS_AAS too
             on_it = condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle")
             sets = relations.ConditionSet or ConditionSet()
             pre = sets.Pre or PreTerms()

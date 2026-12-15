@@ -1,13 +1,15 @@
 """What the planner resolves of a Call (D40, 4.13 step 4): an input whose operand the behaviour tree cannot evaluate at run
-time, as a coordinate's absolute position read through the frame chain (``lab:AbsoluteZ``: Filling's ``NestPosition``,
-``AxisOrigin - Mount``), is evaluated for the action the planner plans, with the subjects it binds, and written into the plan as
-a parameter of the action; the tree sends the plan's value in place of the operand (bt-controller's Skill ``parameters``).
+time, as a coordinate's absolute position read through the frame chain (``lab:AbsoluteZ``: Filling's ``InsertPosition``,
+``AxisOrigin - Mount - RimHeight + InsertDepth``), is evaluated for the action the planner plans, with the subjects it binds,
+and written into the plan as a parameter of the action; the tree sends the plan's value in place of the operand
+(bt-controller's Skill ``parameters``).
 
 Everything else the tree evaluates itself (the unit's state, a requirement, a station property), so it is not resolved here.
-Resolving needs the AASs of what the action is bound to: the module's, and those of the subjects the frames pass through
-(the shuttle holding the unit, its table).
+Resolving needs the AASs of what the action is bound to: the module's, those of the subjects the frames pass through (the
+shuttle holding the unit, its table), and, where such a formula also reads the unit's state, the product's: the unit's
+variable as the product states it (its Initial, as the vial's RimHeight, a constant of the product; 12-15).
 
-    planned(capability, envs, {4: shuttle_aas_id})      # {"NestPosition": 70.0}
+    planned(capability, envs, {1: product_aas_id, 4: shuttle_aas_id})      # {"InsertPosition": 40.0}
 """
 from __future__ import annotations
 
@@ -50,7 +52,8 @@ def _value(operand, capability: Capability, envs: list[dict], bound: dict[int, s
         return _evaluate(operand.ast if operand.ast is not None else grammar.parse(operand.text), values)
     if isinstance(operand, Element):
         return _read(envs, capability.aas, operand.path, operand.property)
-    if isinstance(operand, State) and operand.static and operand.element and isinstance(operand.subject, SubjectRef):
+    if isinstance(operand, State) and operand.element and isinstance(operand.subject, SubjectRef) and (
+            operand.static or operand.subject.index in bound):  # a state variable: as the AAS bound to it states it
         return _read(envs, _aas(operand.subject.index, capability, bound), operand.element, operand.property)
     what = operand.property if isinstance(operand, (State, Fluent)) else type(operand).__name__
     raise Unresolved(f"{what}: known only at run time, not when planning")
@@ -82,6 +85,8 @@ def _read(envs: list[dict], aas: str, path: str, meaning: Optional[str]) -> floa
     if meaning in THROUGH_FRAMES:
         return round(frames.where(envs, aas, parts[-1]).position[THROUGH_FRAMES[meaning]], 9)
     element = at(sm or {}, *parts)
+    if element is not None and isinstance(element.get("value"), list):     # a state variable: its Initial
+        element = next((e for e in element["value"] if isinstance(e, dict) and e.get("idShort") == "Initial"), None)
     if element is None or element.get("value") in (None, ""):
         raise Unresolved(f"{aas} has no value at {path}")
     return float(element["value"])

@@ -297,7 +297,8 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
     start = at(dispensing, "Start", "Start")
     # Only what its mechanics need (plan 4.14 step 6f): no Density, no product's tolerance.
-    assert variables(start, "inputVariables") == ["Session", "Volume", "NestPosition", "RimHeight", "InsertDepth"]
+    # And where the needle goes, the planner's: the module knows neither shuttles nor vials (12-15).
+    assert variables(start, "inputVariables") == ["Session", "Volume", "InsertPosition"]
     assert variables(start, "outputVariables") == ["Accepted", "ErrorID", "FillWeight"]
     volume, weight = at(start, "Volume"), at(start, "FillWeight")
     assert float(volume["value"]) == 1.0 and {q["type"]: q["value"] for q in volume["qualifiers"]}["Unit"] == "mL"
@@ -525,8 +526,8 @@ def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
     data.pop("capabilities")
     [bare] = offered_capabilities(model.build(profiles.describe(ModuleSpec.model_validate(data), "pi")))
     # What its skill sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
-    # The vials whose rim its needle depth admits (D40: the depth follows the rim) characterize Filling too.
-    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume", f"{BASE}/semantics/RimHeight"]
+    # The module is sent where the needle goes, no rim (12-15): which vials it admits, the axis's travel decides.
+    assert list(bare["properties"]) == [f"{BASE}/semantics/FillVolume"]
     env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
     capability = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling")
     marked = lambda element: {q["type"]: q["value"] for q in element.get("qualifiers", [])}  # noqa: E731
