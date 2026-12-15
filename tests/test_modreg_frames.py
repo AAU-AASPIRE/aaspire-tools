@@ -12,7 +12,7 @@ from modgen.spec import Location
 from modsync.aasjson import at, children, submodel
 
 from modreg import model, profile as profiles
-from modreg.frames import FACING, Pose, chain, coordinates, corner, place, pose_of, relative, rpy, to_module, to_table, turn, where
+from modreg.frames import Pose, chain, coordinates, place, relative, where
 
 from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 from conftest import EXAMPLES, WORKSPACE, need_line  # noqa: E402
@@ -77,32 +77,6 @@ def test_a_module_put_on_the_table_reports_where_its_base_is():
         where(world, "FillingModuleAAS", "Nowhere")
 
 
-def test_a_modules_own_frame_turns_into_the_tables_axes():
-    """A module's spec gives its points from its back left corner, X along its front, Y towards the
-    table; in the line's AASs its base has the table's axes at its footprint's least corner."""
-    assert [corner(FACING[side], 240.0, 240.0) for side in ("south", "east", "north", "west")] == \
-        [(0.0, 0.0), (-240.0, 0.0), (-240.0, -240.0), (0.0, -240.0)]
-    # A point 120 along the front and 300 towards the table (60 past a 240 deep module's front), on the west
-    # side: 300 east of the base (into the table), 120 north of it.
-    point = Location(x=120.0, y=300.0, z=60.0)
-    assert close(to_table(point, FACING["west"], 240.0, 240.0).position, (300.0, 120.0, 60.0))
-    assert close(to_table(point, FACING["north"], 240.0, 240.0).position, (120.0, -60.0, 60.0))
-    assert close(to_table(point, FACING["south"], 240.0, 240.0).position, (120.0, 300.0, 60.0))
-    for side in FACING:                                                          # and back
-        assert close(to_module(to_table(point, FACING[side], 240.0, 180.0), FACING[side], 240.0, 180.0).position, (120.0, 300.0, 60.0))
-    # The whole AAS: the points' places relative to the base are turned, not their axes (a pointing-down
-    # mount keeps pointing down), and what is relative to the mount stays as it is.
-    env = [model.build(p) for p in profiles.describe_all(load(SPECS / "filling.yaml"), "pi")][0]
-    turned = turn(env, FACING["west"], 240.0, 240.0)
-    before, after = coordinates(env), coordinates(turned)
-    for name in ("Fill", "LinearAxisMount"):
-        x, y, z = pose_of(before[name]).position
-        assert close(pose_of(after[name]).position, (y, 240.0 - x, z))
-    assert close(rpy(pose_of(after["LinearAxisMount"])), (180.0, 0.0, 0.0))
-    assert close(rpy(pose_of(after["Fill"])), (0.0, 0.0, 0.0))
-    assert after["LinearAxis"] == before["LinearAxis"] and after["ModuleBase"] == before["ModuleBase"]
-
-
 @pytest.fixture(scope="module")
 def line_envs():
     """The example line's AASs: the table, the line and its resources (cell/examples/example_line.py)."""
@@ -126,7 +100,7 @@ def test_every_coordinate_of_the_line_is_in_one_tree(line_envs):
 def test_the_stations_are_the_simulated_tables(line_envs):
     """The stations of planar-controller/tests/line_scenario.py (X, Y on the table), from the modules'
     bases on the table, their points and the line's own pick and place points. How a shuttle is turned at
-    a station (the scenario's Rz) is the planner's: the points have the table's axes (since 15 Dec 2026)."""
+    a station (the scenario's Rz) is the planner's (since 15 Dec 2026)."""
     scenario = WORKSPACE / "planar-controller" / "tests" / "line_scenario.py"
     if not scenario.is_file():
         pytest.skip("the planar-controller submodule is needed")
