@@ -15,8 +15,12 @@ have been restarted. Inputs are read every ``poll`` seconds (default 0.05).
 **Gripper** (``device: {tcp: {host, port, messages: {<var>: <text>}, settle}}``): an output with
 ``var: <message>`` sends that message's text when it turns on. An input with ``var: <message>`` is
 TRUE once that message was the last one sent and ``settle`` seconds (default 0.5) have passed: the
-ESP32s answer nothing that says the gripper has moved, so the time stands for it. Simulated, a gripper
-answers the same way without a connection (``sim: {gripper: {seconds}}``).
+ESP32 answers each line of a message with a line, which says it switched its pins, not that the
+gripper has moved, so the time stands for that. The lab's ESP32 (172.20.100.167:9001) takes
+``SET <pin> <0|1>`` lines and switches each gripper's valve with a pair of pins, the one off before the
+other on; it serves all the grippers over one connection, so the grippers of one process share one
+link per ESP32 (``link_for``). Nothing is sent when a link connects: a container held stays held.
+Simulated, a gripper answers the same way without a connection (``sim: {gripper: {seconds}}``).
 """
 from __future__ import annotations
 
@@ -128,13 +132,19 @@ class C3Robot(Device):
 
 
 class TcpLink:
-    """A TCP connection to an ESP32 that sends text, connecting again when it is lost. A text not sent
-    within ``stale`` seconds is dropped: a gripper should not close long after it was told to."""
+    """A TCP connection to an ESP32 that sends text and takes its answer, a line for each line sent,
+    connecting again when it is lost. A text sent counts once every answer has come (within
+    ``timeout``); one not sent and answered within ``stale`` seconds is dropped: a gripper should not
+    close long after it was told to. Sending a text again after a lost answer repeats it, which is
+    safe for the ESP32's SET lines (each sets a pin to a value)."""
 
     def __init__(self, name: str, host: str, port: int, timeout: float = 2.0, retry: float = 2.0,
                  stale: float = 1.0):
         self.name, self.host, self.port = name, host, int(port)
         self.timeout, self.retry, self.stale = timeout, retry, stale
+        self.users = 1                        # the grippers sharing it (link_for)
+        self.answers: list[str] = []          # the last text's answer, a line for each line sent
+        self.reader = None
         self.queue: deque[tuple[str, bytes, float, object]] = deque()
         self.wake = threading.Event()
         self.stop = threading.Event()
@@ -143,16 +153,45 @@ class TcpLink:
         self.thread.start()
 
     def send(self, key: str, data: bytes, sent) -> None:
-        """Send ``data``; ``sent(key)`` is called once it is out."""
+        """Send ``data``; ``sent(key)`` is called once it is out and answered."""
         self.queue.append((key, data, time.monotonic(), sent))
         self.wake.set()
 
     def close(self) -> None:
+        """One user fewer; the connection closes with the last."""
+        with _LINKS_LOCK:
+            self.users -= 1
+            if self.users > 0:
+                return
+            if _LINKS.get((self.host, self.port)) is self:
+                del _LINKS[(self.host, self.port)]
         self.stop.set()
         self.wake.set()
         self.thread.join(timeout=self.timeout + 1.0)
+        self._drop()
+
+    def _drop(self) -> None:
+        if self.reader is not None:
+            self.reader.close()
         if self.sock is not None:
             self.sock.close()
+        self.sock, self.reader = None, None
+
+    def _exchange(self, data: bytes) -> list[str]:
+        """Send ``data``, then read its answer: a line for each line sent."""
+        if self.sock is None:
+            self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.reader = self.sock.makefile("rb")
+            log.info("%s: %s:%d connected", self.name, self.host, self.port)
+        self.sock.sendall(data)
+        answers = []
+        for _ in range(data.count(b"\n")):
+            line = self.reader.readline()
+            if not line.endswith(b"\n"):
+                raise ConnectionError("the connection closed before the answer")
+            answers.append(line.decode("latin-1").strip())
+        return answers
 
     def _run(self) -> None:
         while not self.stop.is_set():
@@ -165,19 +204,30 @@ class TcpLink:
                     self.queue.popleft()
                     continue
                 try:
-                    if self.sock is None:
-                        self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
-                        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        log.info("%s: %s:%d connected", self.name, self.host, self.port)
-                    self.sock.sendall(data)
+                    self.answers = self._exchange(data)
+                    log.debug("%s: %s answered %s", self.name, key, self.answers)
                     self.queue.popleft()
                     sent(key)
-                except OSError as e:
+                except OSError as e:          # also a timeout waiting for the answer
                     log.warning("%s: %s:%d: %s", self.name, self.host, self.port, e)
-                    if self.sock is not None:
-                        self.sock.close()
-                    self.sock = None
+                    self._drop()
                     self.stop.wait(min(self.retry, self.stale))
+
+
+_LINKS: dict[tuple[str, int], TcpLink] = {}
+_LINKS_LOCK = threading.Lock()
+
+
+def link_for(name: str, host: str, port: int, **options) -> TcpLink:
+    """The link to the ESP32 at ``host:port``, shared by every gripper of the process that it serves
+    (it serves one connection); made by the first, closed with the last (``close``)."""
+    with _LINKS_LOCK:
+        link = _LINKS.get((host, int(port)))
+        if link is not None:
+            link.users += 1
+            return link
+        link = _LINKS[(host, int(port))] = TcpLink(f"esp {host}:{port}", host, port, **options)
+        return link
 
 
 class Gripper(Device):
@@ -239,7 +289,7 @@ def device(name: str, eq: Equipment) -> Device | None:
     if (tcp := eq.device.get("tcp")) is not None:
         tcp = dict(tcp)
         messages, settle = tcp.pop("messages"), tcp.pop("settle", 0.5)
-        return Gripper(name, eq, messages, settle, TcpLink(name, **tcp))
+        return Gripper(name, eq, messages, settle, link_for(name, **tcp))
     if eq.device:
         raise ValueError(f"{name}: a device modpy has no driver for: {sorted(eq.device)}")
     return None

@@ -229,40 +229,109 @@ def test_a_robot_point_without_a_krl_variable_is_refused():
         C3Robot("Robot", eq.model_copy(update={"outputs": {**eq.outputs, "Job": job}}), "127.0.0.1", 1)
 
 
-def test_the_gripper_is_sent_its_messages_and_settles():
-    """An output sends its message when it turns on, once; an input is TRUE once its message was
-    the last sent and the gripper has had the time to move."""
-    received, ready = [], threading.Event()
-    server = socket.create_server(("127.0.0.1", 0))
-    port = server.getsockname()[1]
+class FakeEsp:
+    """The lab's ESP32 as the students' gripper_interface.py drives it: a line ``SET <pin> <state>``
+    answered with a line; ``answer=False``: it takes the lines and answers nothing."""
 
-    def esp():
-        conn, _ = server.accept()
-        ready.set()
-        with conn:
-            while chunk := conn.recv(64):
-                received.append(chunk)
+    def __init__(self, answer: bool = True):
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        self.lines: list[str] = []
+        self.connections = 0
+        self.answer = answer
+        threading.Thread(target=self._serve, daemon=True).start()
 
-    threading.Thread(target=esp, daemon=True).start()
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            self.connections += 1
+            threading.Thread(target=self._talk, args=(conn,), daemon=True).start()
+
+    def _talk(self, conn):
+        with conn, conn.makefile("rb") as lines:
+            for line in lines:
+                self.lines.append(line.decode().strip())
+                if self.answer:
+                    conn.sendall(b"OK\n")
+
+    def close(self):
+        self.server.close()
+
+
+CLOSE_1, OPEN_1 = "SET 2 0\nSET 11 1\n", "SET 11 0\nSET 2 1\n"      # gripper_1's pins (the students')
+
+
+def test_the_gripper_is_sent_its_messages_answered_and_settles():
+    """An output sends its message when it turns on, once: the pin pair's lines, the one off first.
+    An input is TRUE once its message was the last sent and answered and the gripper has had the time
+    to move."""
+    esp = FakeEsp()
     eq = load(ROBOTS / "loading.yaml").equipment["Gripper"]
-    gripper = Gripper("Gripper", eq, {"Open": "O\n", "Close": "C\n"}, settle=0.5,
-                      link=TcpLink("Gripper", "127.0.0.1", port))
+    gripper = Gripper("Gripper", eq, {"Open": OPEN_1, "Close": CLOSE_1}, settle=0.5,
+                      link=TcpLink("Gripper", "127.0.0.1", esp.port))
     try:
         gripper.write("Close", True)
         gripper.write("Close", True)                                 # still on: not sent again
-        assert until(lambda: b"".join(received) == b"C\n")
+        assert until(lambda: gripper.sent == "Close")                # both lines answered
+        assert esp.lines == ["SET 2 0", "SET 11 1"] and gripper.link.answers == ["OK", "OK"]
         gripper.tick(10.0)
         assert gripper.read("Closed") is False                       # sent, not yet moved
         gripper.tick(10.6)
         assert gripper.read("Closed") is True and gripper.read("Opened") is False
         gripper.write("Close", False)
         gripper.write("Open", True)
-        assert until(lambda: b"".join(received) == b"C\nO\n")
+        assert until(lambda: esp.lines[2:] == ["SET 11 0", "SET 2 1"])
         gripper.tick(10.7)
         assert gripper.read("Closed") is False
     finally:
         gripper.close()
-        server.close()
+        esp.close()
+
+
+def test_the_grippers_of_one_process_share_one_connection_to_their_esp32():
+    """The ESP32 serves its grippers over one connection: two modules' grippers on it share one link,
+    which closes with the last of them."""
+    from modpy.devices import _LINKS, device
+    esp = FakeEsp()
+    grippers = []
+    try:
+        for name, pins in (("loading.yaml", (CLOSE_1, OPEN_1)), ("unloading.yaml", ("SET 6 0\nSET 4 1\n", "SET 4 0\nSET 6 1\n"))):
+            eq = load(ROBOTS / name).equipment["Gripper"]
+            eq = eq.model_copy(update={"device": {"tcp": {"host": "127.0.0.1", "port": esp.port,
+                                                          "messages": {"Close": pins[0], "Open": pins[1]}}}})
+            grippers.append(device("Gripper", eq))
+        assert grippers[0].link is grippers[1].link
+        grippers[0].write("Close", True)
+        grippers[1].write("Close", True)
+        assert until(lambda: len(esp.lines) == 4)
+        assert esp.connections == 1 and esp.lines == ["SET 2 0", "SET 11 1", "SET 6 0", "SET 4 1"]
+        grippers[0].close()
+        assert ("127.0.0.1", esp.port) in _LINKS                     # the other still uses it
+        grippers[1].close()
+        assert ("127.0.0.1", esp.port) not in _LINKS
+    finally:
+        esp.close()
+
+
+def test_a_gripper_message_without_an_answer_never_counts():
+    """An ESP32 that takes the lines and answers nothing: the message is not taken as sent, and after
+    ``stale`` seconds it is dropped; the gripper never reads as moved."""
+    esp = FakeEsp(answer=False)
+    eq = load(ROBOTS / "loading.yaml").equipment["Gripper"]
+    link = TcpLink("Gripper", "127.0.0.1", esp.port, timeout=0.2, retry=0.05, stale=0.5)
+    gripper = Gripper("Gripper", eq, {"Open": OPEN_1, "Close": CLOSE_1}, link=link)
+    try:
+        gripper.write("Close", True)
+        assert until(lambda: not link.queue, timeout=3.0)
+        gripper.tick(100.0)
+        assert gripper.sent is None and gripper.read("Closed") is False
+        assert esp.lines[:2] == ["SET 2 0", "SET 11 1"]               # it was sent, maybe again
+    finally:
+        gripper.close()
+        esp.close()
 
 
 def test_a_gripper_message_not_sent_in_time_is_dropped():
