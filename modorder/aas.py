@@ -2,7 +2,8 @@
 
 ``OrderInformation`` what is asked: the order number, the line, the due date, the priority, how many units at once, and
 its order lines (the first version runs one: the product type, the quantity, the Process AAS it runs and its sampling);
-``OrderStatus`` where it stands: the state, the progress, the reasons, the warnings and the history. No nests (D57), no
+``OrderStatus`` where it stands: the state, the progress, the reasons, the warnings and the history; once scheduled its
+``ControlRecipe``, a task per unit (4.16 gaps 4 and 9). No nests (D57), no
 Goal (the unit's is generated from the product's steps, D51 (3)). The AAS is where an order is kept: ``read_order`` reads
 it back, so the manager starts again from the AAS server.
 """
@@ -54,8 +55,19 @@ def order_aas(order: Order) -> OrderAas:
         History=t.OrderHistory(value=[t.HistoryEntry(State=t.HistoryState(value=h["state"]), At=t.HistoryAt(value=h["at"]),
                                                      Note=t.HistoryNote(value=h["note"]) if h.get("note") else None)
                                       for h in order.history]) if order.history else None)
+    recipe = None
+    if order.tasks:
+        def task(u: dict) -> t.RecipeTask:
+            return t.RecipeTask(Index=t.TaskIndex(value=str(u["index"])), OrderLine=t.TaskOrderLine(value=str(u.get("line", 0))),
+                                Sampled=t.TaskSampled(value="true" if u.get("sampled") else "false"),
+                                Status=t.TaskStatus(value=u.get("status", "Scheduled")),
+                                Task=t.TaskIri(value=u["task"]) if u.get("task") else None,
+                                Unit=t.TaskUnit(value=u["unit"]) if u.get("unit") else None)
+        recipe = t.ControlRecipe(Process=t.RecipeProcess(value=_shell(order.process)) if order.process else None,
+                                 RecipeRevision=t.ControlRecipeRevision(value=order.revision) if order.revision else None,
+                                 Tasks=t.RecipeTasks(value=[task(u) for u in order.tasks]))
     return OrderAas(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
-                    order_information=information, order_status=status)
+                    order_information=information, order_status=status, control_recipe=recipe)
 
 
 def _by_name(elements: list[dict] | None) -> dict[str, dict]:
@@ -90,6 +102,12 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
         h = {e["idShort"]: e.get("value") for e in item.get("value") or []}
         history.append({"state": h.get("State"), "at": h.get("At"), **({"note": h["Note"]} if h.get("Note") else {})})
     warnings = [e.get("value") for e in (m.get("Warnings") or {}).get("value") or []]
+    tasks = []
+    for item in (_by_name((by_name.get("ControlRecipe") or {}).get("submodelElements")).get("Tasks") or {}).get("value") or []:
+        f = {e["idShort"]: e.get("value") for e in item.get("value") or []}
+        tasks.append({"index": int(f.get("Index") or 0), "line": int(f.get("OrderLine") or 0),
+                      "sampled": f.get("Sampled") == "true", "status": f.get("Status") or "Scheduled",
+                      **{k.lower(): f[k] for k in ("Task", "Unit") if f.get(k)}})
     if len(lines) > 1:
         warnings.append(f"{len(lines)} order lines: only the first is run (plan D56 (4))")
     return Order(
@@ -102,7 +120,7 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
                           method=sampling.get("Method") or "Systematic", seed=int(sampling.get("Seed") or 0)),
         state=value(m.get("State")), progress=progress,
         reasons=[e.get("value") for e in (m.get("Reasons") or {}).get("value") or []],
-        warnings=warnings, history=history)
+        warnings=warnings, history=history, tasks=tasks)
 
 
 def order_environment(order: Order) -> dict:

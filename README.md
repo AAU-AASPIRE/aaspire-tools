@@ -45,7 +45,7 @@ python -m modplan export aas/ --capability Filling --value FillVolume=2.0 --as h
 python -m modsync pull --host 192.168.0.203                             # which module is this, and how does it drift from its spec?
 python -m modsync reconfigure http://localhost:8081 --shell FillingModuleAAS --dry-run   # bring the module to its AAS
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840
-python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000 --store http://localhost:7878   # the order manager, :8095
+python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000 --store http://localhost:7878   # the order manager, :8096 (8095 is the agents' orders)
 ```
 
 ```python

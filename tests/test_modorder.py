@@ -249,8 +249,14 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     released = m.release(1)
     assert released.state == RUNNING
     assert [s["state"] for s in released.history] == ["Created", "Planning", "Checked", "Scheduled", "Released", "Running"]
-    assert backend.submitted == [("Order0001", [{"index": 0, "sampled": True}, {"index": 1, "sampled": False},
-                                                {"index": 2, "sampled": True}])]
+    assert backend.submitted == [("Order0001", [{"index": 0, "line": 0, "sampled": True},
+                                                {"index": 1, "line": 0, "sampled": False},
+                                                {"index": 2, "line": 0, "sampled": True}])]
+    # Its control recipe (4.16 gaps 4 and 9): a task per unit, released; what each became, only the counts tell.
+    assert [(t["index"], t["sampled"], t["status"]) for t in o.units()] == [
+        (0, True, "Released"), (1, False, "Released"), (2, True, "Released")]
+    recipe = next(sm for sm in aas.submodels.values() if sm["id"] == f"{o.id}/submodels/ControlRecipe")
+    assert recipe["submodelElements"][0]["value"]["keys"][0]["value"] == made        # the Process AAS it instantiates
     backend.now.update(admitted=2, running=1, finished=1)
     assert m.poll() == [o] and o.progress == {"admitted": 2, "running": 1, "finished": 1, "failed": 0}
     assert m.poll() == []                                # nothing changed, nothing written
@@ -261,6 +267,17 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     # Kept in its AAS only, and read back from the AAS server as it was.
     again = Manager(aas, backend, planner).get(1)
     assert again == o
+
+
+def test_the_products_an_order_can_name_are_the_product_type_aass(aas):
+    aas.shells["https://example/product"] = {"id": "https://example/product", "idShort": "Vial",
+                                             "displayName": [{"language": "en", "text": "Vial 2 mL"}],
+                                             "assetInformation": {"assetType": "https://smartproductionlab.aau.dk/Product/LiquidProduct"}}
+    aas.shells["https://example/station"] = {"id": "https://example/station", "idShort": "Station",
+                                             "assetInformation": {"assetType": "https://smartproductionlab.aau.dk/Module"}}
+    found = Manager(aas, FakeBackend(), FakePlanner(aas)).products()
+    assert {"id": "https://example/product", "idShort": "Vial", "name": "Vial 2 mL"} in found
+    assert all(p["id"] != "https://example/station" for p in found)
 
 
 def test_an_order_that_names_its_process_aas_is_not_planned(aas):
@@ -365,10 +382,12 @@ def test_the_http_api(aas):
                 break
             threading.Event().wait(0.05)
         assert call(base, "GET", "/orders/1")[1]["state"] == "Checked"
-        assert call(base, "GET", "/orders/1/units")[1][1] == {"index": 1, "sampled": True}
+        assert call(base, "GET", "/orders/1/units")[1][1] == {"index": 1, "line": 0, "sampled": True}
         assert call(base, "POST", "/orders", {"quantity": 0})[0] == 400
         assert call(base, "POST", "/orders/Order0001/release")[1]["state"] == "Running"
         assert call(base, "POST", "/orders/1/release")[0] == 409
+        assert call(base, "GET", "/orders/1/units")[1][1]["status"] == "Released"        # its control recipe
+        assert call(base, "GET", "/products")[0] == 200
         assert call(base, "GET", "/orders/9")[0] == 404
         assert [o["state"] for o in call(base, "GET", "/orders")[1]] == ["Running"]
     finally:

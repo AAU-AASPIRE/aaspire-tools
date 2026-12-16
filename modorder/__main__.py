@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--planner", help="pddl-planner's folder (default: beside aaspire-tools)")
     p.add_argument("--line", default=LINE, help=f"the line's AAS id, where an order names none (default: {LINE})")
     p.add_argument("--host", default="0.0.0.0")
-    p.add_argument("--port", type=int, default=8095)
+    p.add_argument("--port", type=int, default=8096)
     p.add_argument("--poll", type=float, default=2.0, help="seconds between progress queries (default: 2)")
     args = parser.parse_args(argv)
     aas = AasServer(args.basyx)

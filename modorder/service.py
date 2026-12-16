@@ -7,7 +7,9 @@
                                  "Systematic" | "Random", "seed"}}; 202 Created, then planned in the background
                                  (Planning → Checked, or Refused with its reasons); 400 not an order
     GET  /orders                 every order
-    GET  /orders/<n>             one order; /units its units (index, sampled)
+    GET  /orders/<n>             one order; /units its units (its control recipe's tasks once scheduled: index, line,
+                                 sampled, status; before, the units it will release)
+    GET  /products               the product type AASs an order can name (id, idShort, name)
     POST /orders/<n>/release     run it on the backend (only a Checked order, one order at a time)
     POST /orders/<n>/hold | unhold | abort
     GET  /health
@@ -59,6 +61,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, {"status": "ok", "backend": m.backend.name,
                                          "aas_server": getattr(m.aas, "url", None),
                                          "orders": len(m.orders)})
+            if method == "GET" and parts == ["products"]:
+                return self.answer(200, m.products())
             if parts[:1] != ["orders"] or len(parts) > 3:
                 return self.answer(404, {"error": f"no {self.path}"})
             if len(parts) == 1:
@@ -103,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         print(f"{self.address_string()} {format % args}", flush=True)
 
 
-def serve(manager: Manager, host: str = "0.0.0.0", port: int = 8095) -> ThreadingHTTPServer:
+def serve(manager: Manager, host: str = "0.0.0.0", port: int = 8096) -> ThreadingHTTPServer:
     """The manager's HTTP server; ``serve_forever`` runs it."""
     return ThreadingHTTPServer((host, port), type("OrderHandler", (Handler,), {"manager": manager}))
 

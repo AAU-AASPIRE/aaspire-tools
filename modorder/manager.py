@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import threading
 
-from aas_model.constants import BASE_URL
+from aas_model.constants import BASE_URL, PRODUCT_ASSET_TYPE
 
 from .aas import order_environment, read_order
 from .backends import Backend
@@ -53,6 +53,17 @@ class Manager:
 
     def listing(self) -> list[dict]:
         return [o.body() for o in sorted(self.orders.values(), key=lambda o: o.number)]
+
+    def products(self) -> list[dict]:
+        """The product type AASs on the AAS server an order can name: their id, idShort and display name."""
+        found = []
+        for shell in self.aas.listing("shells"):
+            info = shell.get("assetInformation") or {}
+            if (info.get("assetType") or "").startswith(PRODUCT_ASSET_TYPE):
+                names = {n.get("language"): n.get("text") for n in shell.get("displayName") or []}
+                found.append({"id": shell["id"], "idShort": shell.get("idShort"),
+                              "name": names.get("en") or next(iter(names.values()), None) or shell.get("idShort")})
+        return sorted(found, key=lambda p: p["name"] or "")
 
     def process_id(self, order: Order) -> str:
         return f"{self.base}/{order.id_short}ProcessAAS"
@@ -111,13 +122,16 @@ class Manager:
             busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE]
             if busy:
                 raise OrderError(409, [f"{', '.join(busy)} still runs; one order at a time"])
+            order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
             order.move(SCHEDULED, "no scheduler yet: the backend admits the units in turn")
             try:
-                self.backend.submit(order, order.units())
+                self.backend.submit(order, [{k: u[k] for k in ("index", "line", "sampled")} for u in order.tasks])
             except RuntimeError as e:
+                order.tasks = []
                 order.move(CHECKED, f"not released: {e}")
                 self._keep(order)
                 raise OrderError(503, [str(e)]) from e
+            order.mark("Released")
             order.move(RELEASED, f"{order.quantity} units to {self.backend.name}")
             order.move(RUNNING)
             self._keep(order)

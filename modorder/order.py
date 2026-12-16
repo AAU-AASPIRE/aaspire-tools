@@ -95,6 +95,9 @@ class Order:
     warnings: list[str] = field(default_factory=list)
     progress: dict = field(default_factory=dict)          # admitted, running, finished, failed
     history: list[dict] = field(default_factory=list)     # every change of state, with its time
+    # The control recipe (4.16 gaps 4 and 9): a task per unit, from Scheduled on: index, line, sampled, status, and
+    # once a backend reports them task, unit.
+    tasks: list[dict] = field(default_factory=list)
 
     @property
     def id_short(self) -> str:
@@ -105,8 +108,21 @@ class Order:
         self.history.append({"state": state, "at": now(), **({"note": note} if note else {})})
 
     def units(self) -> list[dict]:
-        """The units the order will release: their index and whether they are sampled (D56 (3))."""
-        return [{"index": i, "sampled": s} for i, s in enumerate(self.sampling.plan(self.quantity))]
+        """The order's units: its control recipe's tasks once scheduled, before that the units it will release, their
+        index and whether they are sampled (D56 (3))."""
+        if self.tasks:
+            return self.tasks
+        return [{"index": i, "line": 0, "sampled": s} for i, s in enumerate(self.sampling.plan(self.quantity))]
+
+    def schedule(self) -> None:
+        """Write the control recipe: a task per unit, Scheduled (4.16 gaps 4 and 9)."""
+        self.tasks = [{**unit, "status": "Scheduled"} for unit in self.units()]
+
+    def mark(self, status: str, only: tuple[str, ...] = ("Scheduled",)) -> None:
+        """Move the tasks still in one of ``only`` to ``status``: as far as the backend's counts tell, no further."""
+        for task in self.tasks:
+            if task["status"] in only:
+                task["status"] = status
 
     def body(self) -> dict:
         data = asdict(self)
