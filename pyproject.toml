@@ -30,9 +30,10 @@ modreg = "modreg.__main__:main"
 modplan = "modplan.__main__:main"
 modsync = "modsync.__main__:main"
 modpy = "modpy.__main__:main"
+modorder = "modorder.__main__:main"
 
 [tool.setuptools]
-packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy"]
+packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy", "modorder"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
