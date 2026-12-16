@@ -3,7 +3,8 @@
 The product's Bill of Process and the order's high-level inputs are all it starts from: the Production Sequence gives
 one process per step, refining it (the Process AAS before planning, as aas-model's ``process_from_product`` makes it);
 pddl-planner plans one unit with PR2 (FOND) on the line's AASs to the goal the steps give, the unit starting in the
-order's source nest and ending in its good nest or, rejected, in its reject nest (D51 (3)); its exporter writes the
+supply nest that holds the material the product's bill of material names and ending delivered or rejected (D57: the
+stations own their nests, the order names none; no such supply nest, and the order is refused); its exporter writes the
 policy as the flat precedence graph (D54) into that Process AAS: the processes that carry out the steps keep their
 ``Refines``, the others (loads, moves, Occupying, Releasing) are the line's. That graph is what the scheduler and the
 controller work from; a task's behaviour tree is compiled from it, not stored in the Process AAS.
@@ -78,7 +79,13 @@ class Planner:
     def _load(self):
         if not (self.root / "pddl_planner").is_dir():
             raise RuntimeError(f"no pddl-planner at {self.root}")
-        for path in (self.root / "third_party" / "unified-planning", self.root):
+        vendored = self.root / "third_party" / "unified-planning"
+        loaded = sys.modules.get("unified_planning")
+        if loaded is not None and vendored not in Path(loaded.__file__).resolve().parents:
+            # PR2 needs pddl-planner's copy (its OneOf effects); a module already imported cannot be swapped in one process.
+            raise RuntimeError(f"unified_planning is already imported from {Path(loaded.__file__).parent}; the planner "
+                               f"needs pddl-planner's ({vendored}): plan in a process that has not imported another")
+        for path in (vendored, self.root):
             if str(path) not in sys.path:
                 sys.path.insert(0, str(path))
         from pddl_planner.execution import export, goal, problem
@@ -123,24 +130,18 @@ class Planner:
         product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
         if product is None:
             return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
-        if not order.source:
-            found.reasons.append("source: the planner needs the nest a unit starts in")
-        if not (order.good and order.reject):
-            found.reasons.append("good, reject: the planner needs the nests a unit ends in (good and rejected)")
-        if found.reasons:
-            return found
         try:
             export, goal, problem = self._load()
             from modplan.execution import read
             line = [*envs, order_environment(order)]
             reading = read(merged(line))
-            places = goal.order_places(order_environment(order))
-            steps = goal.product_steps(reading, product, places=places)
+            source = goal.supply_nest(reading, product)          # the material check (D57)
+            steps = goal.product_steps(reading, product, delivered=True)
             initial = {}
             if self.store:
                 from pddl_planner.execution.snapshot import http_select, snapshot
                 initial = snapshot(http_select(f"{self.store.rstrip('/')}/query"), line)
-            initial[(problem.UNIT_KEY, LAB + "HeldBy")] = places.source
+            initial[(problem.UNIT_KEY, LAB + "HeldBy")] = source
             compiled = problem.compile_problem(reading, line, product, initial, formalism=problem.FOND, steps=steps)
             policy = problem.solve_policy(compiled)
             exported = export.export_policy(compiled, policy, line, reading,

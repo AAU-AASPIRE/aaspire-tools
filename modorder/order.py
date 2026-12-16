@@ -86,9 +86,6 @@ class Order:
     line: str | None = None               # the line's AAS id; any line where omitted
     process: str | None = None            # the Process AAS it runs: planned for it when checked, or one asked for
     revision: str | None = None           # the Process AAS's RecipeRevision when it was pinned
-    source: str | None = None             # nest AASs (D51 (1))
-    good: str | None = None
-    reject: str | None = None
     due: str | None = None                # ISO 8601
     priority: int = 0
     instances: int = 0                    # units at once (bt-controller's horizon; 0: all, each in its turn)
@@ -124,8 +121,7 @@ class Order:
         return cls(**data)
 
 
-REQUEST = {"product", "quantity", "line", "process", "source", "good", "reject", "due", "priority", "instances",
-           "sampling"}
+REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling"}   # no nests (D57)
 
 
 def requested(number: int, order_id: str, request: dict) -> Order:
@@ -139,7 +135,7 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     quantity = request.get("quantity")
     if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
         problems.append("quantity: a whole number, at least 1")
-    for name in ("line", "process", "source", "good", "reject", "due"):
+    for name in ("line", "process", "due"):
         if request.get(name) is not None and not isinstance(request[name], str):
             problems.append(f"{name}: a string")
     for name in ("priority", "instances"):
@@ -158,7 +154,7 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     if problems:
         raise OrderError(400, problems)
     order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling,
-                  **{k: request.get(k) for k in ("line", "process", "source", "good", "reject", "due")},
+                  **{k: request.get(k) for k in ("line", "process", "due")},
                   priority=request.get("priority", 0), instances=request.get("instances", 0))
     order.move(CREATED)
     return order

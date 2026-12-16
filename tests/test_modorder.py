@@ -4,6 +4,7 @@ controller faked here."""
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -236,8 +237,7 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     backend = FakeBackend()
     planner = FakePlanner(aas)
     m = Manager(aas, backend, planner)
-    o = m.submit({"product": PRODUCT, "quantity": 3, "source": "In", "good": "Good", "reject": "Reject",
-                  "sampling": {"kind": "Every", "every": 2}})
+    o = m.submit({"product": PRODUCT, "quantity": 3, "sampling": {"kind": "Every", "every": 2}})
     assert (o.state, o.id_short, o.process) == (CREATED, "Order0001", None)
     m.check(1)
     made = "https://smartproductionlab.aau.dk/aas/Order0001ProcessAAS"
@@ -303,7 +303,7 @@ def test_a_backend_that_will_not_start_leaves_the_order_checked(aas):
 
 # The Order AAS (D56 (1); 4.16 gap 1).
 def test_the_order_aas_is_a_batch_with_its_management():
-    o = order(source="https://example/In", due="2026-12-20T12:00:00+00:00", priority=2,
+    o = order(due="2026-12-20T12:00:00+00:00", priority=2,
               sampling={"kind": "Rate", "rate": 0.5})
     o.process, o.revision = PROCESS, "2"
     env = order_environment(o)
@@ -314,7 +314,7 @@ def test_the_order_aas_is_a_batch_with_its_management():
     assert shell["id"] == o.id and len(shell["submodels"]) == 2
     info = {e["idShort"]: e for e in subs["BatchInformation"]["submodelElements"]}
     assert info["ProductType"]["value"]["keys"][0]["value"] == PRODUCT and info["Quantity"]["value"] == "3"
-    assert info["Source"]["value"]["keys"][0]["value"] == "https://example/In"
+    assert set(info) == {"ProductType", "Quantity"}                             # no nests: the stations' (D57)
     management = {e["idShort"]: e for e in subs["OrderManagement"]["submodelElements"]}
     assert management["State"]["value"] == "Created" and management["Process"]["value"]["keys"][0]["value"] == PROCESS
     sampling = {e["idShort"]: e.get("value") for e in management["Sampling"]["value"]}
@@ -372,7 +372,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     from pathlib import Path
     from aas_model.constants import BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
     from aas_model.id_injector import inject_ids
-    from aas_model.resource_instances.nests import NESTS, good_nest, input_nest, reject_nest
+    from aas_model.resource_instances.nests import NESTS, input_nest
     from aas_model.resource_instances.stations.capping_station import capping_station
     from aas_model.resource_instances.stations.inspection_station import inspection_station
     from aas_model.resource_instances.stations.loading_station import loading_station
@@ -392,9 +392,11 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
         asset = make()
         inject_ids(asset)
         server.publish(model.environment(asset))
+    loaded = sys.modules.get("unified_planning")
+    if loaded is not None and "third_party" not in loaded.__file__:
+        pytest.skip("another test imported the installed unified_planning; PR2 needs pddl-planner's (run this file alone)")
     m = Manager(server, BtController("http://bt.test", server), Planner())
-    o = m.check(m.submit({"product": PRODUCT, "quantity": 2, "source": input_nest().id, "good": good_nest().id,
-                          "reject": reject_nest().id}).number)
+    o = m.check(m.submit({"product": PRODUCT, "quantity": 2}).number)      # no nests: the stations' (D57)
     assert (o.state, o.reasons) == (CHECKED, [])
     shell = server.shells[o.process]
     held = [server.submodels[r["keys"][0]["value"]] for r in shell["submodels"]]
@@ -405,6 +407,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     assert not [s for s in server.shells.values()
                 if (s.get("assetInformation") or {}).get("assetType") == BATCH_ASSET_TYPE and s["id"] == o.process]
     assert (shell.get("assetInformation") or {}).get("assetType") == PROCESS_ASSET_TYPE
-    # Without where a unit starts and ends, nothing is planned.
+    # Without a supply nest that holds the material the product's bill of material names, nothing is planned.
+    del server.shells[input_nest().id]
     bare = m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
-    assert bare.state == REFUSED and "source" in bare.reasons[0]
+    assert bare.state == REFUSED and "no supply nest holds a material" in bare.reasons[0]

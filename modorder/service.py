@@ -1,8 +1,8 @@
 """The order manager's HTTP API (JSON), for a GUI that creates orders from product AASs.
 
-    POST /orders                 an order: {"product": <product type AAS id>, "quantity": n, "source", "good",
-                                 "reject" (nest AAS ids), and optionally "line", "process" (a Process AAS to run
-                                 instead of one planned for the order), "due" (ISO 8601), "priority", "instances",
+    POST /orders                 an order: {"product": <product type AAS id>, "quantity": n, and optionally "line",
+                                 "process" (a Process AAS to run instead of one planned for the order; no nests: the
+                                 stations own theirs, D57), "due" (ISO 8601), "priority", "instances",
                                  "sampling": {"kind": "All" | "Every" | "Rate", "every", "offset", "rate", "method":
                                  "Systematic" | "Random", "seed"}}; 202 Created, then planned in the background
                                  (Planning → Checked, or Refused with its reasons); 400 not an order

@@ -1,7 +1,7 @@
 """The Order AAS the manager writes (plan D56 (1), 4.16 gap 1).
 
-What exists in aas-model is used as it is: the Batch AAS with its BatchInformation (the product type, the quantity,
-the source and the destinations; D51 (1)), without a Goal (the unit's is generated from the product's steps, D51 (3)).
+What exists in aas-model is used as it is: the Batch AAS with its BatchInformation (the product type and the quantity;
+no nests, the stations own theirs, D57), without a Goal (the unit's is generated from the product's steps, D51 (3)).
 What the order adds (the line, the Process AAS it runs, its sampling, due date, priority, state, progress and history)
 is a draft submodel, ``OrderManagement``, written here until aas-model's Order template takes it (4.16 gap 1). The AAS
 is where an order is kept: ``read_order`` reads it back, so the manager starts again from the AAS server.
@@ -9,9 +9,7 @@ is where an order is kept: ``read_order`` reads it back, so the manager starts a
 from __future__ import annotations
 
 from aas_model.batch_template import Batch
-from aas_model.submodel_templates.batch import (
-    BatchGoodDestination, BatchInformation, BatchProductType, BatchQuantity, BatchRejectDestination, BatchSource,
-)
+from aas_model.submodel_templates.batch import BatchInformation, BatchProductType, BatchQuantity
 from aas_model.id_injector import inject_ids
 from aas_pydantic import Key, ModelReference
 
@@ -115,8 +113,7 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
     return Order(
         number=int(shell["idShort"].removeprefix("Order")), id=shell["id"], product=_target(i.get("ProductType")),
         quantity=value(i.get("Quantity"), int, 0), line=_target(m.get("Line")), process=_target(m.get("Process")),
-        revision=value(m.get("RecipeRevision")), source=_target(i.get("Source")), good=_target(i.get("GoodDestination")),
-        reject=_target(i.get("RejectDestination")), due=value(m.get("DueDate")), priority=value(m.get("Priority"), int, 0),
+        revision=value(m.get("RecipeRevision")), due=value(m.get("DueDate")), priority=value(m.get("Priority"), int, 0),
         instances=value(m.get("Instances"), int, 0),
         sampling=Sampling(kind=sampling.get("Kind") or "All", every=int(sampling.get("Every") or 1),
                           offset=int(sampling.get("Offset") or 0), rate=float(sampling.get("Rate") or 1.0),
@@ -129,10 +126,7 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
 def order_environment(order: Order) -> dict:
     """The Order AAS as an AAS JSON environment: the Batch AAS, and the draft OrderManagement submodel."""
     information = BatchInformation(
-        ProductType=BatchProductType(value=_shell(order.product)), Quantity=BatchQuantity(value=str(order.quantity)),
-        **({"Source": BatchSource(value=_shell(order.source))} if order.source else {}),
-        **({"GoodDestination": BatchGoodDestination(value=_shell(order.good))} if order.good else {}),
-        **({"RejectDestination": BatchRejectDestination(value=_shell(order.reject))} if order.reject else {}))
+        ProductType=BatchProductType(value=_shell(order.product)), Quantity=BatchQuantity(value=str(order.quantity)))
     batch = Batch(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
                   batch_information=information)
     inject_ids(batch)
