@@ -7,7 +7,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 # The life of an order (D56 (1)); Refused and Aborted end it early.
-CREATED, CHECKED, SCHEDULED, RELEASED, RUNNING = "Created", "Checked", "Scheduled", "Released", "Running"
+CREATED, PLANNING, CHECKED = "Created", "Planning", "Checked"
+SCHEDULED, RELEASED, RUNNING = "Scheduled", "Released", "Running"
 FINISHED, REFUSED, ABORTED, HELD = "Finished", "Refused", "Aborted", "Held"
 ENDED = (FINISHED, REFUSED, ABORTED)
 ACTIVE = (RELEASED, RUNNING, HELD)
@@ -83,7 +84,7 @@ class Order:
     product: str                          # the product type AAS's id
     quantity: int
     line: str | None = None               # the line's AAS id; any line where omitted
-    process: str | None = None            # the Process AAS it runs: asked for, or found and pinned when checked
+    process: str | None = None            # the Process AAS it runs: planned for it when checked, or one asked for
     revision: str | None = None           # the Process AAS's RecipeRevision when it was pinned
     source: str | None = None             # nest AASs (D51 (1))
     good: str | None = None

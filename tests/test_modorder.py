@@ -1,5 +1,6 @@
-"""modorder, the order manager (plan D56): sampling, the life of an order, the bt-controller adapter, the Order AAS
-and the HTTP API, against an AAS server and a controller faked here."""
+"""modorder, the order manager (plan D56): sampling, the life of an order, its Process AAS planned from the product's Bill
+of Process and the order's nests, the bt-controller adapter, the Order AAS and the HTTP API, against an AAS server and a
+controller faked here."""
 from __future__ import annotations
 
 import json
@@ -9,10 +10,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from modorder.aas import order_environment
-from modorder.backends import PROCESS_INFORMATION, BtController, Checked
+from modorder.aas import order_environment, read_order
+from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked
 from modorder.manager import Manager
-from modorder.order import CHECKED, FINISHED, HELD, REFUSED, RUNNING, OrderError, Sampling, requested
+from modorder.order import CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, OrderError, Sampling, requested
+from modorder.planning import BESIDE, Planned, Planner
 from modorder.service import serve
 from modreg.service import b64
 
@@ -81,6 +83,10 @@ class FakeAas:
 
     def publish(self, env: dict):
         self.published.append(env)
+        for sm in env.get("submodels", []):
+            self.submodels[sm["id"]] = sm
+        for shell in env.get("assetAdministrationShells", []):
+            self.shells[shell["id"]] = shell
         return []
 
 
@@ -88,15 +94,16 @@ def ref(value: str) -> dict:
     return {"type": "ModelReference", "keys": [{"type": "AssetAdministrationShell", "value": value}]}
 
 
-def process(aas: FakeAas, process_id: str = PROCESS, status: str = "Approved", revision: str = "2", tree: bool = True,
+def process(aas: FakeAas, process_id: str = PROCESS, status: str = "Draft", revision: str = "0", graph: bool = True,
             product: str = PRODUCT):
     info = {"id": f"{process_id}/submodels/ProcessInformation", "idShort": "ProcessInformation",
             "semanticId": {"keys": [{"value": PROCESS_INFORMATION}]}, "submodelElements": [
                 {"idShort": "Product", "value": ref(product)}, {"idShort": "Line", "value": ref(LINE)},
                 {"idShort": "RecipeRevision", "value": revision}, {"idShort": "Status", "value": status}]}
-    policy = {"id": f"{process_id}/submodels/Policy", "idShort": "Policy",
-              "submodelElements": [{"idShort": "BehaviourTree"}] if tree else []}
-    aas.add(process_id, info, policy)
+    structure = {"id": f"{process_id}/submodels/ProcessStructure", "idShort": "ProcessStructure",
+                 "semanticId": {"keys": [{"value": PROCESS_STRUCTURE}]}, "submodelElements": []}
+    aas.add(process_id, *([info, structure] if graph else [info]))
+    aas.shells[process_id]["assetInformation"] = {"assetType": "https://smartproductionlab.aau.dk/Process"}
 
 
 @pytest.fixture
@@ -111,32 +118,19 @@ def order(**given):
     return requested(1, "https://smartproductionlab.aau.dk/aas/Order0001", {"product": PRODUCT, "quantity": 3, **given})
 
 
-# The bt-controller adapter's check (D56 (1) Checked).
-def test_the_approved_process_of_the_product_is_found_and_pinned(aas):
-    process(aas, f"{PROCESS}Old", revision="1")
-    found = BtController("http://bt.test", aas).check(order())
-    assert (found.process, found.revision, found.reasons) == (PROCESS, "2", [])
-    assert "several Process AASs fit" in found.warnings[0]
+# The bt-controller adapter's check (D56 (1) Checked): a precedence graph of the order's product.
+def test_bt_controller_runs_a_process_aas_that_holds_the_products_graph(aas):
+    o = order(process=PROCESS)
+    assert BtController("http://bt.test", aas).check(o).reasons == []
 
 
-def test_a_draft_process_runs_only_where_drafts_are_allowed(aas):
-    aas.shells.clear(), aas.submodels.clear()
-    aas.add(PRODUCT)
-    process(aas, status="Draft")
-    assert "no approved Process AAS" in BtController("http://bt.test", aas).check(order()).reasons[0]
-    allowed = BtController("http://bt.test", aas, allow_draft=True).check(order())
-    assert allowed.process == PROCESS and not allowed.reasons and "Draft" in allowed.warnings[0]
-
-
-def test_what_stops_an_order_is_said(aas):
-    process(aas, f"{PROCESS}NoTree", tree=False, product="https://example/Other")
-    found = BtController("http://bt.test", aas).check(order(process=f"{PROCESS}NoTree", source="https://example/Nest",
-                                                            sampling={"kind": "Every", "every": 5}))
-    reasons = " | ".join(found.reasons)
-    for part in ("source: the AAS server has no AAS", "sampling All only", "is the process of https://example/Other",
-                 "has no behaviour tree"):
+def test_what_stops_an_order_on_bt_controller_is_said(aas):
+    process(aas, f"{PROCESS}NoGraph", graph=False, product="https://example/Other")
+    reasons = " | ".join(BtController("http://bt.test", aas).check(
+        order(process=f"{PROCESS}NoGraph", sampling={"kind": "Every", "every": 5})).reasons)
+    for part in ("is the process of https://example/Other", "holds no precedence graph", "sampling All only"):
         assert part in reasons
-    assert "no product AAS" in BtController("http://bt.test", aas).check(order(product="https://example/P")).reasons[0]
+    assert "no Process AAS" in BtController("http://bt.test", aas).check(order(process="https://example/P")).reasons[0]
 
 
 # The adapter against a controller faked over HTTP: Start, health, Reset.
@@ -194,17 +188,17 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
         backend.submit(o, o.units())
 
 
-# The manager's life of an order, on a backend faked here.
+# The manager's life of an order, on a backend and a planner faked here.
 class FakeBackend:
     name = "fake"
 
     def __init__(self):
-        self.found, self.submitted, self.calls = Checked(process=PROCESS, revision="2"), [], []
+        self.reasons, self.submitted, self.calls = [], [], []
         self.now = {"state": "EXECUTE", "admitted": 0, "running": 0, "finished": 0, "failed": 0, "done": False,
                     "aborted": False}
 
     def check(self, order):
-        return self.found
+        return Checked(process=order.process, reasons=list(self.reasons))
 
     def submit(self, order, units):
         self.submitted.append((order.id_short, units))
@@ -222,14 +216,38 @@ class FakeBackend:
         self.calls.append("abort")
 
 
-def test_an_order_lives_from_its_request_to_its_end(tmp_path, aas):
+class FakePlanner:
+    name = "fake planner"
+
+    def __init__(self, aas):
+        self.aas, self.reasons, self.asked = aas, [], []
+
+    def plan(self, order, envs, process_id):
+        self.asked.append((order.id_short, process_id, sorted(e["assetAdministrationShells"][0]["id"] for e in envs)))
+        if self.reasons:
+            return Planned(reasons=list(self.reasons))
+        made = FakeAas()
+        process(made, process_id)
+        return Planned(process_id, {"assetAdministrationShells": list(made.shells.values()),
+                                    "submodels": list(made.submodels.values())}, warnings=["a finding"])
+
+
+def test_an_order_lives_from_its_request_to_its_end(aas):
     backend = FakeBackend()
-    m = Manager(tmp_path, backend, aas)
-    o = m.submit({"product": PRODUCT, "quantity": 3, "sampling": {"kind": "Every", "every": 2}})
-    assert (o.state, o.process, o.revision, o.id_short) == (CHECKED, PROCESS, "2", "Order0001")
+    planner = FakePlanner(aas)
+    m = Manager(aas, backend, planner)
+    o = m.submit({"product": PRODUCT, "quantity": 3, "source": "In", "good": "Good", "reject": "Reject",
+                  "sampling": {"kind": "Every", "every": 2}})
+    assert (o.state, o.id_short, o.process) == (CREATED, "Order0001", None)
+    m.check(1)
+    made = "https://smartproductionlab.aau.dk/aas/Order0001ProcessAAS"
+    assert (o.state, o.process, o.warnings) == (CHECKED, made, ["a finding"])
+    # Planned on the line without the orders and the Process AASs; the Process AAS published beside the order.
+    assert planner.asked[0][:2] == ("Order0001", made) and o.id not in planner.asked[0][2] and PROCESS not in planner.asked[0][2]
+    assert made in aas.shells
     released = m.release(1)
     assert released.state == RUNNING
-    assert [s["state"] for s in released.history] == ["Created", "Checked", "Scheduled", "Released", "Running"]
+    assert [s["state"] for s in released.history] == ["Created", "Planning", "Checked", "Scheduled", "Released", "Running"]
     assert backend.submitted == [("Order0001", [{"index": 0, "sampled": True}, {"index": 1, "sampled": False},
                                                 {"index": 2, "sampled": True}])]
     backend.now.update(admitted=2, running=1, finished=1)
@@ -239,36 +257,45 @@ def test_an_order_lives_from_its_request_to_its_end(tmp_path, aas):
     backend.now.update(admitted=3, running=0, finished=3, done=True)
     m.poll()
     assert o.state == FINISHED
-    # Kept in the folder, published as an AAS, and read back where it was.
-    assert json.loads((tmp_path / "Order0001.json").read_text())["state"] == FINISHED
-    assert aas.published[-1]["assetAdministrationShells"][0]["id"] == o.id
-    again = Manager(tmp_path, backend).get(1)
-    assert (again.state, again.sampling.every, again.progress["finished"]) == (FINISHED, 2, 3)
+    # Kept in its AAS only, and read back from the AAS server as it was.
+    again = Manager(aas, backend, planner).get(1)
+    assert again == o
 
 
-def test_one_order_runs_at_a_time_and_a_refused_one_never_does(tmp_path, aas):
-    backend = FakeBackend()
-    m = Manager(tmp_path, backend)
-    m.submit({"product": PRODUCT, "quantity": 1})
-    m.submit({"product": PRODUCT, "quantity": 1})
+def test_an_order_that_names_its_process_aas_is_not_planned(aas):
+    planner = FakePlanner(aas)
+    m = Manager(aas, FakeBackend(), planner)
+    m.submit({"product": PRODUCT, "quantity": 1, "process": PROCESS})
+    assert m.check(1).state == CHECKED and m.get(1).process == PROCESS and planner.asked == []
+
+
+def test_one_order_runs_at_a_time_and_a_refused_one_never_does(aas):
+    backend, planner = FakeBackend(), FakePlanner(aas)
+    m = Manager(aas, backend, planner)
+    for _ in range(2):
+        m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
     m.release(1)
     with pytest.raises(OrderError, match="Order0001 still runs") as e:
         m.release(2)
     assert e.value.status == 409
-    backend.found = Checked(reasons=["no approved Process AAS"])
-    refused = m.submit({"product": PRODUCT, "quantity": 1})
-    assert (refused.state, refused.reasons) == (REFUSED, ["no approved Process AAS"])
+    planner.reasons = ["no policy"]
+    refused = m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
+    assert (refused.state, refused.reasons) == (REFUSED, ["no policy"])
+    planner.reasons, backend.reasons = [], ["cannot"]
+    assert m.check(m.submit({"product": PRODUCT, "quantity": 1}).number).reasons == ["cannot"]
     with pytest.raises(OrderError, match="only a Checked order"):
         m.release(3)
+    with pytest.raises(OrderError, match="only a Created order"):
+        m.check(1)
     assert m.abort(1).state == "Aborted" and backend.calls == ["abort"]
     assert m.release(2).state == RUNNING
 
 
-def test_a_backend_that_will_not_start_leaves_the_order_checked(tmp_path):
+def test_a_backend_that_will_not_start_leaves_the_order_checked(aas):
     backend = FakeBackend()
     backend.submit = lambda order, units: (_ for _ in ()).throw(RuntimeError("bt-controller is EXECUTE, not IDLE"))
-    m = Manager(tmp_path, backend)
-    m.submit({"product": PRODUCT, "quantity": 1})
+    m = Manager(aas, backend, FakePlanner(aas))
+    m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
     with pytest.raises(OrderError) as e:
         m.release(1)
     assert e.value.status == 503 and m.get(1).state == CHECKED
@@ -292,6 +319,10 @@ def test_the_order_aas_is_a_batch_with_its_management():
     assert management["State"]["value"] == "Created" and management["Process"]["value"]["keys"][0]["value"] == PROCESS
     sampling = {e["idShort"]: e.get("value") for e in management["Sampling"]["value"]}
     assert (sampling["Kind"], sampling["Rate"], sampling["Sampled"]) == ("Rate", "0.5", "1")
+    o.move("Checked", "a note")
+    o.reasons, o.warnings, o.progress = ["r"], ["w"], {"admitted": 1, "running": 1, "finished": 0, "failed": 0}
+    env = order_environment(o)
+    assert read_order(env["assetAdministrationShells"][0], env["submodels"]) == o
 
 
 # The HTTP API.
@@ -305,23 +336,75 @@ def call(base: str, method: str, path: str, body=None):
         return e.code, json.loads(e.read())
 
 
-def test_the_http_api(tmp_path):
+def test_the_http_api(aas):
     backend = FakeBackend()
-    server = serve(Manager(tmp_path, backend), "127.0.0.1", 0)
+    m = Manager(aas, backend, FakePlanner(aas))
+    server = serve(m, "127.0.0.1", 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         assert call(base, "GET", "/health")[1]["backend"] == "fake"
         status, body = call(base, "POST", "/orders", {"product": PRODUCT, "quantity": 4,
                                                       "sampling": {"kind": "Every", "every": 2, "offset": 1}})
-        assert (status, body["state"], body["sampled"]) == (201, "Checked", 2)
+        assert (status, body["state"], body["sampled"]) == (202, "Created", 2)
+        for _ in range(100):                                     # planned in the background
+            if call(base, "GET", "/orders/1")[1]["state"] == "Checked":
+                break
+            threading.Event().wait(0.05)
+        assert call(base, "GET", "/orders/1")[1]["state"] == "Checked"
         assert call(base, "GET", "/orders/1/units")[1][1] == {"index": 1, "sampled": True}
         assert call(base, "POST", "/orders", {"quantity": 0})[0] == 400
         assert call(base, "POST", "/orders/Order0001/release")[1]["state"] == "Running"
         assert call(base, "POST", "/orders/1/release")[0] == 409
         assert call(base, "GET", "/orders/9")[0] == 404
-        backend.found = Checked(reasons=["nothing runs it"])
-        assert call(base, "POST", "/orders", {"product": PRODUCT, "quantity": 1})[0] == 422
-        assert [o["state"] for o in call(base, "GET", "/orders")[1]] == ["Running", "Refused"]
+        assert [o["state"] for o in call(base, "GET", "/orders")[1]] == ["Running"]
     finally:
         server.shutdown()
+
+
+# The order's Process AAS, planned with pddl-planner on the whole example line (beside aaspire-tools, PR2 built).
+def _pr2() -> bool:
+    return (BESIDE / "third_party/unified-planning/unified_planning/engines/up_pr2/pr2/builds/release64/bin/downward").is_file()
+
+
+@pytest.mark.skipif(not _pr2(), reason="pddl-planner with a built PR2 is not beside aaspire-tools")
+def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests():
+    from pathlib import Path
+    from aas_model.constants import BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
+    from aas_model.id_injector import inject_ids
+    from aas_model.resource_instances.nests import NESTS, good_nest, input_nest, reject_nest
+    from aas_model.resource_instances.stations.capping_station import capping_station
+    from aas_model.resource_instances.stations.inspection_station import inspection_station
+    from aas_model.resource_instances.stations.loading_station import loading_station
+    from aas_model.resource_instances.stations.stoppering_station import stoppering_station
+    from aas_model.resource_instances.stations.unloading_station import unloading_station
+    from aas_model.resource_instances.systems.planar_table import planar_table
+    from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
+    from modplan.execution import read_graph
+    from modreg import model
+
+    examples = Path(__file__).resolve().parents[2] / "aas-model" / "examples" / "aas"
+    server = FakeAas()
+    for env in [json.loads(p.read_text(encoding="utf-8")) for p in sorted(examples.glob("*.json"))]:
+        server.publish(env)               # with the examples' batch and Process AAS, which planning leaves out
+    for make in (planar_table, planar_shuttle_1, unloading_station, *NESTS, stoppering_station, capping_station,
+                 inspection_station, loading_station):
+        asset = make()
+        inject_ids(asset)
+        server.publish(model.environment(asset))
+    m = Manager(server, BtController("http://bt.test", server), Planner())
+    o = m.check(m.submit({"product": PRODUCT, "quantity": 2, "source": input_nest().id, "good": good_nest().id,
+                          "reject": reject_nest().id}).number)
+    assert (o.state, o.reasons) == (CHECKED, [])
+    shell = server.shells[o.process]
+    held = [server.submodels[r["keys"][0]["value"]] for r in shell["submodels"]]
+    graph = read_graph({"assetAdministrationShells": [shell], "submodels": held}).graphs[0]
+    refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
+    assert refines == {"Filling", "Stoppering", "Capping", "Capture"}          # the Bill of Process's steps, kept
+    assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
+    assert not [s for s in server.shells.values()
+                if (s.get("assetInformation") or {}).get("assetType") == BATCH_ASSET_TYPE and s["id"] == o.process]
+    assert (shell.get("assetInformation") or {}).get("assetType") == PROCESS_ASSET_TYPE
+    # Without where a unit starts and ends, nothing is planned.
+    bare = m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
+    assert bare.state == REFUSED and "source" in bare.reasons[0]

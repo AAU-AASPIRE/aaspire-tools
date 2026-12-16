@@ -1,10 +1,11 @@
 """The order manager's HTTP API (JSON), for a GUI that creates orders from product AASs.
 
-    POST /orders                 an order: {"product": <product type AAS id>, "quantity": n, and optionally "line",
-                                 "process" (a Process AAS to run instead of the one found), "source", "good",
-                                 "reject" (nest AAS ids), "due" (ISO 8601), "priority", "instances", "sampling":
-                                 {"kind": "All" | "Every" | "Rate", "every", "offset", "rate", "method": "Systematic"
-                                 | "Random", "seed"}}; 201 Checked, 422 Refused (with its reasons), 400 not an order
+    POST /orders                 an order: {"product": <product type AAS id>, "quantity": n, "source", "good",
+                                 "reject" (nest AAS ids), and optionally "line", "process" (a Process AAS to run
+                                 instead of one planned for the order), "due" (ISO 8601), "priority", "instances",
+                                 "sampling": {"kind": "All" | "Every" | "Rate", "every", "offset", "rate", "method":
+                                 "Systematic" | "Random", "seed"}}; 202 Created, then planned in the background
+                                 (Planning → Checked, or Refused with its reasons); 400 not an order
     GET  /orders                 every order
     GET  /orders/<n>             one order; /units its units (index, sampled)
     POST /orders/<n>/release     run it on the backend (only a Checked order, one order at a time)
@@ -19,7 +20,15 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .manager import Manager
-from .order import REFUSED, OrderError
+from .order import OrderError
+
+
+def checked(manager: Manager, number: int) -> None:
+    """Plan and check an order (a thread: planning takes seconds)."""
+    try:
+        manager.check(number)
+    except Exception as e:          # noqa: BLE001 (the order says what went wrong; the server goes on)
+        print(f"modorder: checking order {number} failed: {e}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,7 +66,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.answer(200, m.listing())
                 if method == "POST":
                     order = m.submit(self.body())
-                    return self.answer(422 if order.state == REFUSED else 201, order.body())
+                    taken = order.body()              # as taken, before the planning thread moves it on
+                    threading.Thread(target=checked, args=(m, order.number), name=f"modorder-check-{order.number}",
+                                     daemon=True).start()
+                    return self.answer(202, taken)
                 return self.answer(405, {"error": f"{method} {self.path}"})
             try:
                 number = int(parts[1].removeprefix("Order"))

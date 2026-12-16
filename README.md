@@ -16,7 +16,7 @@ one test suite, one version.
 | <img src=".github/icons/modsync.png" alt="" width="40"> | `modsync` | Reconfiguration | Keeps a running IEC 61499 program in step with its AAS: reads it back over the management protocol, verifies, changes it online and records what was built |
 | <img src=".github/icons/modlink.png" alt="" width="40"> | `modlink` | Integration | Runs a module's skills over its OPC UA server, as an orchestrator does, with the interface read from the module's AAS |
 | <img src=".github/icons/modpy.png" alt="" width="40"> | `modpy` | Execution | Runs a module in Python instead of IEC 61499, with the same OPC UA interface and state machines, for devices FORTE does not reach (the KUKA robots) |
-| | `modorder` | Execution | The order manager (plan D56): takes orders for product AASs, checks that the line can run them (a Process AAS pinned), releases them to bt-controller, follows them to their end and writes each as an Order AAS; sampling per order |
+| | `modorder` | Execution | The order manager (plan D56): takes orders for product AASs, plans each order's Process AAS (the precedence graph) from the product's Bill of Process and the order's nests with pddl-planner, releases it to bt-controller and follows it to its end; the order is kept in its Order AAS; sampling per order |
 
 ## Install and test
 
@@ -45,7 +45,7 @@ python -m modplan export aas/ --capability Filling --value FillVolume=2.0 --as h
 python -m modsync pull --host 192.168.0.203                             # which module is this, and how does it drift from its spec?
 python -m modsync reconfigure http://localhost:8081 --shell FillingModuleAAS --dry-run   # bring the module to its AAS
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840
-python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000   # the order manager, :8095
+python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000 --store http://localhost:7878   # the order manager, :8095
 ```
 
 ```python

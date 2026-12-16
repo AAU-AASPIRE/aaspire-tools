@@ -1,48 +1,49 @@
 """The order manager: an order's life from the GUI's request to its end (plan D56 (1)).
 
     Created   the request read; refused (400) if it cannot be an order
-    Checked   the backend can run it: the product, the nests, a Process AAS pinned (else Refused, with why)
+    Planning  its Process AAS generated: the product's Bill of Process and the order's nests, planned (``planning``)
+              and published; or, where the order names a Process AAS, that one
+    Checked   the backend can run it (else Refused, with why)
     Scheduled the backend's schedule (none yet: bt-controller admits the units in turn)
     Released  the units handed to the backend, each with its index and whether it is sampled
     Running   progress from the backend, until every unit has ended: Finished; or Aborted
     Held      on request, from Running, and back
 
-The manager is the only writer of the Order AAS (``modorder.aas``) and keeps each order as JSON in its folder, so
-it starts again where it was. One order runs at a time (the first version, D56 (4)).
+The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
+the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)).
 """
 from __future__ import annotations
 
-import json
 import threading
-from pathlib import Path
 
 from aas_model.constants import BASE_URL
 
-from .aas import order_environment
+from .aas import order_environment, read_order
 from .backends import Backend
-from .order import (ABORTED, ACTIVE, CHECKED, ENDED, FINISHED, HELD, REFUSED, RELEASED, RUNNING, SCHEDULED, Order,
-                    OrderError, requested)
+from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, REFUSED, RELEASED, RUNNING,
+                    SCHEDULED, Order, OrderError, requested)
+from .planning import line_environments
 
 
 class Manager:
-    def __init__(self, folder: Path | str, backend: Backend, aas=None, base: str = f"{BASE_URL}/aas"):
-        self.folder, self.backend, self.aas, self.base = Path(folder), backend, aas, base.rstrip("/")
-        self.folder.mkdir(parents=True, exist_ok=True)
+    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas"):
+        self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
         self.lock = threading.RLock()
         self.orders: dict[int, Order] = {}
-        for file in sorted(self.folder.glob("Order*.json")):
-            order = Order.load(json.loads(file.read_text(encoding="utf-8")))
-            self.orders[order.number] = order
+        submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
+        for shell in aas.listing("shells"):
+            held = [submodels[k] for ref in shell.get("submodels") or []
+                    if (k := (ref.get("keys") or [{}])[0].get("value")) in submodels]
+            order = read_order(shell, held)
+            if order is not None and order.id.startswith(f"{self.base}/Order"):
+                self.orders[order.number] = order
 
-    # Keeping and publishing.
     def _keep(self, order: Order) -> None:
-        (self.folder / f"{order.id_short}.json").write_text(json.dumps(order.body(), indent=2), encoding="utf-8")
-        if self.aas is not None:
-            try:
-                self.aas.publish(order_environment(order))
-            except RuntimeError as e:          # the AAS server is the order's mirror; the folder keeps it
-                if f"publish: {e}" not in order.warnings:
-                    order.warnings.append(f"publish: {e}")
+        """Write the order to its AAS; the AAS server is where it is kept."""
+        try:
+            self.aas.publish(order_environment(order))
+        except RuntimeError as e:
+            raise OrderError(503, [f"the AAS server did not take {order.id_short}: {e}"]) from e
 
     def get(self, number: int) -> Order:
         order = self.orders.get(number)
@@ -53,21 +54,52 @@ class Manager:
     def listing(self) -> list[dict]:
         return [o.body() for o in sorted(self.orders.values(), key=lambda o: o.number)]
 
+    def process_id(self, order: Order) -> str:
+        return f"{self.base}/{order.id_short}ProcessAAS"
+
     # The life of an order.
     def submit(self, request: dict) -> Order:
-        """Take an order from the GUI and check it; Refused with its reasons where the backend cannot run it."""
+        """Take an order from the GUI: Created, kept in its AAS; ``check`` plans it."""
         with self.lock:
             number = max(self.orders, default=0) + 1
             order = requested(number, f"{self.base}/Order{number:04d}", request)
-            found = self.backend.check(order)
-            order.warnings += found.warnings
-            if found.reasons:
-                order.reasons = found.reasons
-                order.move(REFUSED, f"{self.backend.name} cannot run it")
-            else:
-                order.process, order.revision = found.process, found.revision
-                order.move(CHECKED, f"{self.backend.name}; {order.process} pinned at revision {order.revision}")
+            self._keep(order)
             self.orders[number] = order
+            return order
+
+    def check(self, number: int) -> Order:
+        """Plan the order's Process AAS (or take the one it names) and ask the backend: Checked, or Refused with why."""
+        with self.lock:
+            order = self.get(number)
+            if order.state != CREATED:
+                raise OrderError(409, [f"{order.id_short} is {order.state}; only a Created order is checked"])
+            order.move(PLANNING, "the order's own Process AAS" if order.process else (self.planner.name if self.planner else ""))
+            self._keep(order)
+        reasons, warnings = [], []
+        if not order.process:
+            if self.planner is None:
+                reasons.append("no planner, and the order names no Process AAS")
+            else:
+                planned = self.planner.plan(order, line_environments(self.aas), self.process_id(order))
+                reasons += planned.reasons
+                warnings += planned.warnings
+                if planned.environment is not None:
+                    try:
+                        self.aas.publish(planned.environment)
+                        order.process, order.revision = planned.process, "0"
+                    except RuntimeError as e:
+                        reasons.append(f"the AAS server did not take the Process AAS: {e}")
+        if not reasons:
+            found = self.backend.check(order)
+            reasons += found.reasons
+            warnings += found.warnings
+        with self.lock:
+            order.warnings += warnings
+            if reasons:
+                order.reasons = reasons
+                order.move(REFUSED, "cannot be run as asked")
+            else:
+                order.move(CHECKED, f"{order.process} for {self.backend.name}")
             self._keep(order)
             return order
 
@@ -102,6 +134,7 @@ class Manager:
                     note = f"progress: {e}"
                     if not order.warnings or order.warnings[-1] != note:
                         order.warnings.append(note)
+                        self._keep(order)
                         changed.append(order)
                     continue
                 progress = {k: found[k] for k in ("admitted", "running", "finished", "failed")}

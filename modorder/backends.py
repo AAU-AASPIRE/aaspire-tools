@@ -1,9 +1,11 @@
 """The backends an order runs on (plan D56 (2)): one contract, check, submit, progress, hold and abort.
 
 ``BtController`` runs an order on bt-controller (its REST API, ``docs/ARCHITECTURE.md`` there): the order's Process
-AAS, found and pinned when the order is checked, is started as one batch of ``quantity`` units. The scheduler (CP-SAT,
-plan step 8) is not between them yet, so Scheduled passes straight on; bt-controller's batch admits the units in
-turn. An adapter for AAS-MAS's agents (its manager's ``POST /orders``) is to come, without changing AAS-MAS.
+AAS, the precedence graph planned for it (``modorder.planning``), is started as one batch of ``quantity`` units. The
+scheduler (CP-SAT, plan step 8) is not between them yet, so Scheduled passes straight on; bt-controller's batch admits
+the units in turn and compiles each unit's tree from the graph, once it does (plan 4.14 step 7: today it still reads a
+tree from a Policy submodel). An adapter for AAS-MAS's agents (its manager's ``POST /orders``) is to come, without
+changing AAS-MAS.
 """
 from __future__ import annotations
 
@@ -49,61 +51,23 @@ def elements(submodel: dict) -> dict[str, dict]:
     return {e["idShort"]: e for e in submodel.get("submodelElements") or []}
 
 
-class Processes:
-    """The Process AASs on an AAS server, by the product and line their ProcessInformation names."""
-
-    def __init__(self, aas: AasServer):
-        self.aas = aas
-
-    def candidates(self, product: str, line: str | None) -> list[dict]:
-        owner = {ref["keys"][0]["value"]: shell["id"] for shell in self.aas.listing("shells")
-                 for ref in shell.get("submodels") or [] if ref.get("keys")}
-        found = []
-        for sm in self.aas.listing("submodels"):
-            if ((sm.get("semanticId") or {}).get("keys") or [{}])[0].get("value") != PROCESS_INFORMATION:
-                continue
-            info = elements(sm)
-            if reference_value(info.get("Product")) != product:
-                continue
-            if line and reference_value(info.get("Line")) != line:
-                continue
-            if sm["id"] in owner:
-                found.append({"process": owner[sm["id"]], "line": reference_value(info.get("Line")),
-                              "revision": (info.get("RecipeRevision") or {}).get("value"),
-                              "status": (info.get("Status") or {}).get("value")})
-        return found
-
-    def info(self, process: str) -> dict | None:
-        shell = self.aas.get(f"shells/{b64(process)}")
-        if shell is None:
-            return None
-        for ref in shell.get("submodels") or []:
-            sm = self.aas.get(f"submodels/{b64(ref['keys'][0]['value'])}")
-            if sm and ((sm.get("semanticId") or {}).get("keys") or [{}])[0].get("value") == PROCESS_INFORMATION:
-                info = elements(sm)
-                return {"process": process, "product": reference_value(info.get("Product")),
-                        "line": reference_value(info.get("Line")),
-                        "revision": (info.get("RecipeRevision") or {}).get("value"),
-                        "status": (info.get("Status") or {}).get("value"), "shell": shell}
-        return {"process": process, "shell": shell}
+PROCESS_STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/2/0/Submodel"
 
 
-def has_tree(aas: AasServer, shell: dict) -> bool:
-    """Whether the Process AAS holds a behaviour tree bt-controller can run (its Policy submodel, D28)."""
+def submodel_of(aas: AasServer, shell: dict, semantic_id: str) -> dict | None:
     for ref in shell.get("submodels") or []:
         sm = aas.get(f"submodels/{b64(ref['keys'][0]['value'])}")
-        if sm and sm.get("idShort") == "Policy" and "BehaviourTree" in elements(sm):
-            return True
-    return False
+        if sm and ((sm.get("semanticId") or {}).get("keys") or [{}])[0].get("value") == semantic_id:
+            return sm
+    return None
 
 
 class BtController:
     """bt-controller as an order's backend: one order at a time, as one batch."""
     name = "bt-controller"
 
-    def __init__(self, url: str, aas: AasServer, allow_draft: bool = False, timeout: float = 10):
-        self.url, self.aas, self.allow_draft, self.timeout = url.rstrip("/"), aas, allow_draft, timeout
-        self.processes = Processes(aas)
+    def __init__(self, url: str, aas: AasServer, timeout: float = 10):
+        self.url, self.aas, self.timeout = url.rstrip("/"), aas, timeout
 
     # The controller's REST API.
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -122,45 +86,22 @@ class BtController:
         return self._call("GET", "health")
 
     def check(self, order: Order) -> Checked:
-        found = Checked()
-        if self.aas.get(f"shells/{b64(order.product)}") is None:
-            found.reasons.append(f"the AAS server has no product AAS {order.product}")
-        for name in ("source", "good", "reject"):
-            nest = getattr(order, name)
-            if nest and self.aas.get(f"shells/{b64(nest)}") is None:
-                found.reasons.append(f"{name}: the AAS server has no AAS {nest}")
+        """Whether bt-controller can run the order: its Process AAS holds a precedence graph (a ProcessStructure) of the
+        order's product, and the order asks for nothing the controller cannot take."""
+        found = Checked(process=order.process)
+        shell = self.aas.get(f"shells/{b64(order.process)}") if order.process else None
+        if shell is None:
+            found.reasons.append(f"the AAS server has no Process AAS {order.process}")
+            return found
+        info = submodel_of(self.aas, shell, PROCESS_INFORMATION)
+        product = reference_value(elements(info).get("Product")) if info else None
+        if product not in (None, order.product):
+            found.reasons.append(f"{order.process} is the process of {product}, not of {order.product}")
+        if submodel_of(self.aas, shell, PROCESS_STRUCTURE) is None:
+            found.reasons.append(f"{order.process} holds no precedence graph (ProcessStructure 2.0)")
         if order.sampling.kind != "All":
             # bt-controller admits units it mints itself; it cannot yet take facts per unit (plan 4.16, gap 5).
             found.reasons.append("bt-controller cannot take sampled units yet (plan 4.16, gap 5): sampling All only")
-        if order.process:
-            info = self.processes.info(order.process)
-            if info is None:
-                found.reasons.append(f"the AAS server has no Process AAS {order.process}")
-                return found
-            if info.get("product") not in (None, order.product):
-                found.reasons.append(f"{order.process} is the process of {info['product']}, not of {order.product}")
-            chosen = info
-        else:
-            candidates = self.processes.candidates(order.product, order.line)
-            usable = [c for c in candidates if c["status"] == "Approved" or (self.allow_draft and c["status"] == "Draft")]
-            if not usable:
-                where = f" on {order.line}" if order.line else ""
-                seen = ", ".join(f"{c['process']} ({c['status']})" for c in candidates) or "none"
-                found.reasons.append(f"no {'approved or draft' if self.allow_draft else 'approved'} Process AAS for "
-                                     f"{order.product}{where} (found: {seen}); the planner makes one")
-                return found
-            usable.sort(key=lambda c: (c["status"] == "Approved", int(c["revision"] or 0)), reverse=True)
-            if len({c["process"] for c in usable}) > 1:
-                found.warnings.append("several Process AASs fit; pinned " + usable[0]["process"])
-            chosen = self.processes.info(usable[0]["process"]) or {}
-        status = chosen.get("status")
-        if status == "Withdrawn" or (status == "Draft" and not self.allow_draft):
-            found.reasons.append(f"{chosen['process']} is {status}, not Approved")
-        elif status == "Draft":
-            found.warnings.append(f"{chosen['process']} is a Draft (allowed on this manager)")
-        if chosen.get("shell") and not has_tree(self.aas, chosen["shell"]):
-            found.reasons.append(f"{chosen['process']} has no behaviour tree (Policy/BehaviourTree) for bt-controller")
-        found.process, found.revision = chosen.get("process"), chosen.get("revision")
         return found
 
     def submit(self, order: Order, units: list[dict]) -> None:
