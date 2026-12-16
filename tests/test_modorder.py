@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
 from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked
 from modorder.manager import Manager
@@ -302,27 +303,39 @@ def test_a_backend_that_will_not_start_leaves_the_order_checked(aas):
 
 
 # The Order AAS (D56 (1); 4.16 gap 1).
-def test_the_order_aas_is_a_batch_with_its_management():
+def test_the_order_aas_is_aas_models_order():
     o = order(due="2026-12-20T12:00:00+00:00", priority=2,
               sampling={"kind": "Rate", "rate": 0.5})
     o.process, o.revision = PROCESS, "2"
     env = order_environment(o)
     subs = {sm["idShort"]: sm for sm in env["submodels"]}
-    assert set(subs) == {"BatchInformation", "OrderManagement"}
+    assert set(subs) == {"OrderInformation", "OrderStatus"}
     assert all(sm["id"] == f"{o.id}/submodels/{name}" for name, sm in subs.items())
     shell = env["assetAdministrationShells"][0]
     assert shell["id"] == o.id and len(shell["submodels"]) == 2
-    info = {e["idShort"]: e for e in subs["BatchInformation"]["submodelElements"]}
-    assert info["ProductType"]["value"]["keys"][0]["value"] == PRODUCT and info["Quantity"]["value"] == "3"
-    assert set(info) == {"ProductType", "Quantity"}                             # no nests: the stations' (D57)
-    management = {e["idShort"]: e for e in subs["OrderManagement"]["submodelElements"]}
-    assert management["State"]["value"] == "Created" and management["Process"]["value"]["keys"][0]["value"] == PROCESS
-    sampling = {e["idShort"]: e.get("value") for e in management["Sampling"]["value"]}
-    assert (sampling["Kind"], sampling["Rate"], sampling["Sampled"]) == ("Rate", "0.5", "1")
+    assert shell["assetInformation"]["assetType"] == ORDER_ASSET_TYPE
+    info = {e["idShort"]: e for e in subs["OrderInformation"]["submodelElements"]}
+    assert info["OrderNumber"]["value"] == "0001" and info["DueDate"]["value"] == "2026-12-20T12:00:00+00:00"
+    (line,) = info["OrderLines"]["value"]
+    fields = {e["idShort"]: e for e in line["value"]}
+    assert fields["ProductType"]["value"]["keys"][0]["value"] == PRODUCT and fields["Quantity"]["value"] == "3"
+    assert set(fields) == {"ProductType", "Quantity", "Process", "RecipeRevision", "Sampling"}   # no nests (D57)
+    assert fields["Process"]["value"]["keys"][0]["value"] == PROCESS
+    sampling = {e["idShort"]: e.get("value") for e in fields["Sampling"]["value"]}
+    assert (sampling["Kind"], sampling["Rate"]) == ("Rate", "0.5")
+    status = {e["idShort"]: e for e in subs["OrderStatus"]["submodelElements"]}
+    assert status["State"]["value"] == "Created"
     o.move("Checked", "a note")
     o.reasons, o.warnings, o.progress = ["r"], ["w"], {"admitted": 1, "running": 1, "finished": 0, "failed": 0}
     env = order_environment(o)
     assert read_order(env["assetAdministrationShells"][0], env["submodels"]) == o
+
+
+def test_an_order_aas_not_written_by_the_manager_is_left_alone():
+    from aas_model.order_instances import vial_2ml_order
+    from modreg import model
+    example = model.environment(vial_2ml_order())
+    assert read_order(example["assetAdministrationShells"][0], example["submodels"]) is None     # Order0001AAS
 
 
 # The HTTP API.

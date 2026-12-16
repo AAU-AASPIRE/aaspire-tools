@@ -1,87 +1,61 @@
-"""The Order AAS the manager writes (plan D56 (1), 4.16 gap 1).
+"""The Order AAS the manager writes (plan D56 (1), 4.16 gap 1): aas-model's ``Order``.
 
-What exists in aas-model is used as it is: the Batch AAS with its BatchInformation (the product type and the quantity;
-no nests, the stations own theirs, D57), without a Goal (the unit's is generated from the product's steps, D51 (3)).
-What the order adds (the line, the Process AAS it runs, its sampling, due date, priority, state, progress and history)
-is a draft submodel, ``OrderManagement``, written here until aas-model's Order template takes it (4.16 gap 1). The AAS
-is where an order is kept: ``read_order`` reads it back, so the manager starts again from the AAS server.
+``OrderInformation`` what is asked: the order number, the line, the due date, the priority, how many units at once, and
+its order lines (the first version runs one: the product type, the quantity, the Process AAS it runs and its sampling);
+``OrderStatus`` where it stands: the state, the progress, the reasons, the warnings and the history. No nests (D57), no
+Goal (the unit's is generated from the product's steps, D51 (3)). The AAS is where an order is kept: ``read_order`` reads
+it back, so the manager starts again from the AAS server.
 """
 from __future__ import annotations
 
-from aas_model.batch_template import Batch
-from aas_model.submodel_templates.batch import BatchInformation, BatchProductType, BatchQuantity
+import re
+
+from aas_model.constants import ORDER_ASSET_TYPE
 from aas_model.id_injector import inject_ids
-from aas_pydantic import Key, ModelReference
+from aas_model.order_template import Order as OrderAas
+from aas_model.submodel_templates import order as t
+from aas_pydantic import Key, ModelReference, Property
 
 from modreg.model import environment
 
 from .order import Order, Sampling
-
-DRAFT = "https://smartproductionlab.aau.dk/OrderManagement"     # draft semantic ids, until aas-model has them
 
 
 def _shell(aas_id: str) -> ModelReference:
     return ModelReference(key=(Key(type_="AssetAdministrationShell", value=aas_id),))
 
 
-def _ref(aas_id: str) -> dict:
-    return {"type": "ModelReference", "keys": [{"type": "AssetAdministrationShell", "value": aas_id}]}
+def _sampling(s: Sampling) -> t.Sampling:
+    return t.Sampling(Kind=t.SamplingKind(value=s.kind), Every=t.SamplingEvery(value=str(s.every)),
+                      Offset=t.SamplingOffset(value=str(s.offset)), Rate=t.SamplingRate(value=str(s.rate)),
+                      Method=t.SamplingMethod(value=s.method), Seed=t.SamplingSeed(value=str(s.seed)))
 
 
-def _semantic(name: str) -> dict:
-    return {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": f"{DRAFT}/{name}/1/0"}]}
-
-
-def _prop(name: str, value, kind: str = "xs:string") -> dict:
-    return {"idShort": name, "modelType": "Property", "semanticId": _semantic(name), "valueType": kind,
-            **({"value": str(value).lower() if isinstance(value, bool) else str(value)} if value is not None else {})}
-
-
-def _collection(name: str, items: list[dict]) -> dict:
-    return {"idShort": name, "modelType": "SubmodelElementCollection", "semanticId": _semantic(name), "value": items}
-
-
-def _list(name: str, items: list[dict], kind: str = "Property") -> dict:
-    return {"idShort": name, "modelType": "SubmodelElementList", "semanticId": _semantic(name),
-            "typeValueListElement": kind, **({"valueTypeListElement": "xs:string"} if kind == "Property" else {}),
-            "orderRelevant": True, "value": items}
-
-
-def _text(value: str) -> dict:
-    return {"modelType": "Property", "valueType": "xs:string", "value": value}
-
-
-def management(order: Order) -> dict:
-    """The draft submodel: what the order adds to a batch, and where it stands."""
-    s, p = order.sampling, order.progress
-    items = [
-        _prop("State", order.state),
-        *([{"idShort": "Line", "modelType": "ReferenceElement", "semanticId": _semantic("Line"),
-            "value": _ref(order.line)}] if order.line else []),
-        *([{"idShort": "Process", "modelType": "ReferenceElement", "semanticId": _semantic("Process"),
-            "value": _ref(order.process)}] if order.process else []),
-        *([_prop("RecipeRevision", order.revision)] if order.revision is not None else []),
-        *([_prop("DueDate", order.due, "xs:dateTime")] if order.due else []),
-        _prop("Priority", order.priority, "xs:int"),
-        _prop("Instances", order.instances, "xs:int"),
-        _collection("Sampling", [_prop("Kind", s.kind), _prop("Every", s.every, "xs:int"),
-                                 _prop("Offset", s.offset, "xs:int"), _prop("Rate", s.rate, "xs:double"),
-                                 _prop("Method", s.method), _prop("Seed", s.seed, "xs:int"),
-                                 _prop("Sampled", sum(s.plan(order.quantity)), "xs:int")]),
-        _collection("Progress", [_prop(name.capitalize(), p.get(name, 0), "xs:int")
-                                 for name in ("admitted", "running", "finished", "failed")]),
-        _list("Reasons", [_text(r) for r in order.reasons]),
-        _list("Warnings", [_text(w) for w in order.warnings]),
-        _list("History", [{"modelType": "SubmodelElementCollection", "value": [
-            _prop("State", h["state"]), _prop("At", h["at"], "xs:dateTime"), *([_prop("Note", h["note"])] if h.get("note") else [])]}
-            for h in order.history], "SubmodelElementCollection"),
-    ]
-    return {"idShort": "OrderManagement", "id": f"{order.id}/submodels/OrderManagement", "modelType": "Submodel",
-            "kind": "Instance", "semanticId": _semantic("Submodel"),
-            "description": [{"language": "en", "text": "Draft (plan 4.16 gap 1): what the order adds to a batch, its "
-                             "line, Process AAS, sampling, due date, priority, state, progress and history; written by "
-                             "modorder."}],
-            "submodelElements": items}
+def order_aas(order: Order) -> OrderAas:
+    """The order as aas-model's Order AAS."""
+    line = t.OrderLine(ProductType=t.OrderLineProductType(value=_shell(order.product)),
+                       Quantity=t.OrderLineQuantity(value=str(order.quantity)),
+                       Process=t.OrderLineProcess(value=_shell(order.process)) if order.process else None,
+                       RecipeRevision=t.OrderLineRecipeRevision(value=order.revision) if order.revision else None,
+                       Sampling=_sampling(order.sampling))
+    information = t.OrderInformation(
+        OrderNumber=t.OrderNumber(value=f"{order.number:04d}"),
+        Line=t.OrderProductionLine(value=_shell(order.line)) if order.line else None,
+        DueDate=t.OrderDueDate(value=order.due) if order.due else None,
+        Priority=t.OrderPriority(value=str(order.priority)), Instances=t.OrderInstances(value=str(order.instances)),
+        OrderLines=t.OrderLines(value=[line]))
+    p = order.progress
+    status = t.OrderStatus(
+        State=t.OrderState(value=order.state),
+        Progress=t.OrderProgress(**{name.capitalize(): getattr(t, f"Progress{name.capitalize()}")(value=str(p.get(name, 0)))
+                                    for name in ("admitted", "running", "finished", "failed")}),
+        Reasons=t.OrderReasons(value=[Property(value=r) for r in order.reasons]) if order.reasons else None,
+        Warnings=t.OrderWarnings(value=[Property(value=w) for w in order.warnings]) if order.warnings else None,
+        History=t.OrderHistory(value=[t.HistoryEntry(State=t.HistoryState(value=h["state"]), At=t.HistoryAt(value=h["at"]),
+                                                     Note=t.HistoryNote(value=h["note"]) if h.get("note") else None)
+                                      for h in order.history]) if order.history else None)
+    return OrderAas(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
+                    order_information=information, order_status=status)
 
 
 def _by_name(elements: list[dict] | None) -> dict[str, dict]:
@@ -94,45 +68,45 @@ def _target(element: dict | None) -> str | None:
 
 
 def read_order(shell: dict, submodels: list[dict]) -> Order | None:
-    """The order an Order AAS holds (None if the shell is no order modorder wrote)."""
+    """The order an Order AAS holds (None if the shell is no order modorder wrote). The first version runs one order line;
+    an order with more is read with its first and a warning."""
     by_name = {sm.get("idShort"): sm for sm in submodels}
-    info, kept = by_name.get("BatchInformation"), by_name.get("OrderManagement")
-    if info is None or kept is None or not shell.get("idShort", "").startswith("Order"):
+    info, kept = by_name.get("OrderInformation"), by_name.get("OrderStatus")
+    named = re.fullmatch(r"Order(\d+)", shell.get("idShort", ""))      # modorder's own (Order0001), not an example's
+    if (info is None or kept is None or named is None
+            or (shell.get("assetInformation") or {}).get("assetType", ORDER_ASSET_TYPE) != ORDER_ASSET_TYPE):
         return None
     i, m = _by_name(info.get("submodelElements")), _by_name(kept.get("submodelElements"))
+    lines = (i.get("OrderLines") or {}).get("value") or []
+    first = _by_name((lines[0] if lines else {}).get("value"))
 
     def value(element, cast=str, default=None):
         found = (element or {}).get("value")
         return default if found in (None, "") else cast(found)
-    sampling = {e["idShort"]: e.get("value") for e in (m.get("Sampling") or {}).get("value") or []}
+    sampling = {e["idShort"]: e.get("value") for e in (first.get("Sampling") or {}).get("value") or []}
     progress = {e["idShort"].lower(): int(e.get("value") or 0) for e in (m.get("Progress") or {}).get("value") or []}
     history = []
     for item in (m.get("History") or {}).get("value") or []:
         h = {e["idShort"]: e.get("value") for e in item.get("value") or []}
         history.append({"state": h.get("State"), "at": h.get("At"), **({"note": h["Note"]} if h.get("Note") else {})})
+    warnings = [e.get("value") for e in (m.get("Warnings") or {}).get("value") or []]
+    if len(lines) > 1:
+        warnings.append(f"{len(lines)} order lines: only the first is run (plan D56 (4))")
     return Order(
-        number=int(shell["idShort"].removeprefix("Order")), id=shell["id"], product=_target(i.get("ProductType")),
-        quantity=value(i.get("Quantity"), int, 0), line=_target(m.get("Line")), process=_target(m.get("Process")),
-        revision=value(m.get("RecipeRevision")), due=value(m.get("DueDate")), priority=value(m.get("Priority"), int, 0),
-        instances=value(m.get("Instances"), int, 0),
+        number=int(named.group(1)), id=shell["id"], product=_target(first.get("ProductType")),
+        quantity=value(first.get("Quantity"), int, 0), line=_target(i.get("Line")), process=_target(first.get("Process")),
+        revision=value(first.get("RecipeRevision")), due=value(i.get("DueDate")), priority=value(i.get("Priority"), int, 0),
+        instances=value(i.get("Instances"), int, 0),
         sampling=Sampling(kind=sampling.get("Kind") or "All", every=int(sampling.get("Every") or 1),
                           offset=int(sampling.get("Offset") or 0), rate=float(sampling.get("Rate") or 1.0),
                           method=sampling.get("Method") or "Systematic", seed=int(sampling.get("Seed") or 0)),
         state=value(m.get("State")), progress=progress,
         reasons=[e.get("value") for e in (m.get("Reasons") or {}).get("value") or []],
-        warnings=[e.get("value") for e in (m.get("Warnings") or {}).get("value") or []], history=history)
+        warnings=warnings, history=history)
 
 
 def order_environment(order: Order) -> dict:
-    """The Order AAS as an AAS JSON environment: the Batch AAS, and the draft OrderManagement submodel."""
-    information = BatchInformation(
-        ProductType=BatchProductType(value=_shell(order.product)), Quantity=BatchQuantity(value=str(order.quantity)))
-    batch = Batch(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
-                  batch_information=information)
-    inject_ids(batch)
-    env = environment(batch)
-    sm = management(order)
-    env["submodels"].append(sm)
-    env["assetAdministrationShells"][0].setdefault("submodels", []).append(
-        {"type": "ModelReference", "keys": [{"type": "Submodel", "value": sm["id"]}]})
-    return env
+    """The Order AAS as an AAS JSON environment."""
+    made = order_aas(order)
+    inject_ids(made)
+    return environment(made)

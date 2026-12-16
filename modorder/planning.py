@@ -18,7 +18,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
+from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE
 
 from .aas import order_environment
 from .order import Order
@@ -42,7 +42,7 @@ def line_environments(aas) -> list[dict]:
     submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
     envs = []
     for shell in aas.listing("shells"):
-        if (shell.get("assetInformation") or {}).get("assetType") in (BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE):
+        if (shell.get("assetInformation") or {}).get("assetType") in (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE):
             continue
         held = [submodels[k] for ref in shell.get("submodels") or []
                 if (k := (ref.get("keys") or [{}])[0].get("value")) in submodels]
