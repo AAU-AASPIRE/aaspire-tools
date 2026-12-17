@@ -175,7 +175,8 @@ class BtController:
         if state != "IDLE":
             raise RuntimeError(f"bt-controller is {state}, not IDLE: it runs another batch")
         self._call("POST", "operations/Start", {"Process": order.process, "Quantity": order.quantity,
-                                                "Instances": order.instances, "TaskKind": "production",
+                                                "Instances": order.instances or order.quantity,     # 0: all at once
+                                                "TaskKind": "production",
                                                 "Batch": order.id})
 
     def progress(self, order: Order) -> dict:

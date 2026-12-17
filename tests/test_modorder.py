@@ -251,6 +251,11 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
     FakeController.state.update(state="COMPLETE", batch={"admitted": 3, "running": 0, "succeeded": 2, "failed": 1})
     assert backend.progress(o) | {} == {"state": "COMPLETE", "admitted": 3, "running": 0, "finished": 2, "failed": 1,
                                         "done": True, "aborted": False}
+    unlimited = order()                       # instances 0: all at once, the whole quantity to bt-controller
+    unlimited.process = PROCESS
+    FakeController.state.update(state="IDLE")
+    backend.submit(unlimited, unlimited.units())
+    assert FakeController.calls[-1][1]["Instances"] == 3
     FakeController.state.update(state="EXECUTE")
     with pytest.raises(RuntimeError, match="not IDLE"):
         backend.submit(o, o.units())
