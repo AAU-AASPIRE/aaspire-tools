@@ -1,0 +1,49 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="MOD_ModeLatch" Comment="Keeps the last unit mode heard on the mode channel. Technical: Local channel IDs of the PackML unit mode and its refresh query; types and forwards the received PackML unit mode">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="INIT" Type="EInit" Comment="Initialise, once at start-up (the INIT chain); takes the values given with it">
+        <With Var="Module" />
+      </Event>
+      <Event Name="REQ" Type="Event" Comment="The value arrived on the local channel">
+        <With Var="Received" />
+      </Event>
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="INITO" Type="EInit" Comment="Initialised: the next block of the INIT chain goes on">
+        <With Var="IdSub" />
+        <With Var="IdQuery" />
+      </Event>
+      <Event Name="CNF" Type="Event" Comment="Confirmation of REQ">
+        <With Var="Mode" />
+      </Event>
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="Module" Type="WSTRING" Comment="The module's name; its local channels are named after it (loc[&lt;Module&gt;/...])" />
+      <VarDeclaration Name="Received" Type="USINT" Comment="The value as it arrived" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="IdSub" Type="WSTRING" Comment="Local channel the value arrives on" />
+      <VarDeclaration Name="IdQuery" Type="WSTRING" Comment="Local channel that asks for the current value (a block that starts later)" />
+      <VarDeclaration Name="Mode" Type="USINT" Comment="PackML unit mode: 1 Production, 2 Maintenance, 3 Manual" />
+    </OutputVars>
+  </InterfaceList>
+  <SimpleFB>
+    <ECState Name="INIT">
+      <ECAction Algorithm="INIT" Output="INITO" />
+    </ECState>
+    <ECState Name="REQ">
+      <ECAction Algorithm="REQ" Output="CNF" />
+    </ECState>
+    <Algorithm Name="INIT">
+      <ST>IdSub := CONCAT(CONCAT("loc[", Module), "/mode]");
+IdQuery := CONCAT(CONCAT("loc[", Module), "/mode/query]");</ST>
+    </Algorithm>
+    <Algorithm Name="REQ">
+      <ST>Mode := Received;</ST>
+    </Algorithm>
+  </SimpleFB>
+</FBType>

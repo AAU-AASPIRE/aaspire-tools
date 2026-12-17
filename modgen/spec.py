@@ -30,13 +30,30 @@ Ident = Field(pattern=IDENT)
 ST_WORDS = {"AND", "OR", "XOR", "NOT", "TRUE", "FALSE", "MOD", "ABS"}
 NUMERIC = {"LREAL", "REAL", "INT", "DINT", "UINT", "UDINT", "USINT"}
 DURATION = r"^\d+(ms|s)$"
+# PackML unit modes a client may start a skill in (``modes``): every one unless the spec says fewer, e.g. a
+# cleaning or calibration skill only in Maintenance, a jog only in Manual (modgen.library.UNIT_MODES).
+MODE = Literal["Production", "Maintenance", "Manual"]
+MODES = ("Production", "Maintenance", "Manual")
+
+
+def mode_mask(modes) -> int:
+    """A skill's ``modes`` as the mask SKILL_Gate checks: Production 1, Maintenance 2, Manual 4."""
+    return sum(1 << MODES.index(m) for m in set(modes))
+
+
+def modes_of(mask: int) -> list[str]:
+    """The modes a mask (``mode_mask``) names, in the order of ``MODES``."""
+    return [m for i, m in enumerate(MODES) if int(mask) >> i & 1]
+
+
 # Procedures the module state manager runs (the acting states of PackML it uses).
 PROCEDURES = Literal["Resetting", "Stopping"]
 # Blocks and pins of a module level skill's subapp (IEC names are case-insensitive).
 RESERVED = {"CONTROL", "UASTART", "PUBPARAMS", "PUBRESULTS", "RELEASE", "EXECUTE", "STOP", "INIT", "INITO"}
 # The names of a skill primitive's contract (SC_<Skill>) and its block's own inputs: no parameter may take one.
 CONTRACT = {"PRE", "POST", "INV", "TIMED", "RUNTIME", "COMMAND", "ARG", "STOPCOMMAND", "TIMEOUT", "UAROOT", "UAPATH",
-            "IDPARAMS", "IDRESULTS", "MODULE", "UAENABLE", "METHODS", "HOLDER", "RELEASEAFTER", "STATE", "ERRORID"}
+            "IDPARAMS", "IDRESULTS", "MODULE", "UAENABLE", "METHODS", "HOLDER", "RELEASEAFTER", "STATE", "ERRORID",
+            "MODES"}
 # What an equipment item with a position adds itself: where it is, whether that is known (it has
 # been at its home switch) and whether a move is under way; and the command that moves it to its argument.
 ACTUAL, HOMED, MOVING, MOVE = "ActualPosition", "Homed", "Moving", "MoveTo"
@@ -387,6 +404,7 @@ class Skill(Model):
     timeout: str = Field(default="10s", pattern=DURATION)
     results: dict[str, str] = Field(default_factory=dict)   # result name -> equipment input
     offered: bool = True                       # OPC UA methods for the orchestrator
+    modes: list[MODE] = Field(default_factory=lambda: list(MODES), min_length=1)   # the unit modes a client may start it in
     # What holds on this module of the capability the primitive realizes (the planner reads it).
     capability: CapabilityUse | None = None
 
@@ -547,6 +565,7 @@ class Composite(Model):
     stop: list[Node] = Field(default_factory=list)
     results: dict[str, str] = Field(default_factory=dict)   # result name -> <step>.<result>
     offered: bool = True
+    modes: list[MODE] = Field(default_factory=lambda: list(MODES), min_length=1)   # the unit modes a client may start it in
     # The capability class (the lab's vocabulary) it is written for, when narrower than what its
     # steps contribute: BottomUpFilling, where its Dispense step alone contributes Filling.
     capability: str | None = Field(default=None, pattern=IDENT)

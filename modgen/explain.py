@@ -26,8 +26,11 @@ LIBRARY = {
                            "owner, and answer Accepted or an error code.",
     "MOD_StateManager": "The module's PackML state: Stopped, Resetting, Idle, Execute, Stopping, Aborted. The owner "
                         "changes it with the OPC UA methods Reset, Start, Stop, Abort and Clear. It runs the "
-                        "Resetting and Stopping procedures and publishes the state for clients and for every block.",
-    "MOD_StateIds": "Builds the OPC UA addresses (Module/Reset ... Module/State) and the local channel names of the "
+                        "Resetting and Stopping procedures and publishes the state for clients and for every block. "
+                        "It also keeps the unit mode (Production, Maintenance, Manual), which the owner changes with "
+                        "SetMode while the module is Stopped.",
+    "MOD_StateIds": "Builds the OPC UA addresses (Module/Reset ... Module/State, Module/SetMode, Module/Mode) and the "
+                    "local channel names of the "
                     "state manager.",
     "MOD_StateLogic": "The PackML state machine itself: Reset, Start, Stop, Abort and Clear take it from state to "
                       "state (MOD_StateGate has already checked who sent them, and that PackML allows them now); "
@@ -37,17 +40,20 @@ LIBRARY = {
     "MOD_OwnerLatch": "Keeps the last owner heard on the owner channel.",
     "MOD_StateView": "Tells the block it sits in the module's PackML state, and asks for it once at start.",
     "MOD_StateLatch": "Keeps the last module state heard on the state channel.",
+    "MOD_ModeView": "Tells the block it sits in the module's unit mode, and asks for it once at start.",
+    "MOD_ModeLatch": "Keeps the last unit mode heard on the mode channel.",
     "SKILL_Core": "The part every skill shares: its state machine (Idle, Running, Stopping, Succeeded, Failed, "
                   "Aborted), the OPC UA methods Stop, Abort and Reset, and the State and ErrorID it publishes. It "
-                  "checks a client's Start (the caller holds the occupation, the module is in Execute, the skill is "
-                  "not running, the values are in range, the equipment is free) and then starts the skill's own "
+                  "checks a client's Start (the caller holds the occupation, the module is in Execute, in a unit mode "
+                  "the skill allows, the skill is not running, the values are in range, the equipment is free) and then starts the skill's own "
                   "logic.",
     "SKILL_Control": "The skill's state machine inside SKILL_Core: what Start, Stop, Abort and Reset do in each state. "
                      "A client's command reaches it only once SKILL_Gate has accepted it, so here a command is the "
                      "same from a client or from a parent.",
     "MOD_StateGate": "The module's front desk inside MOD_StateManager: answers Reset, Start, Stop, Abort or Clear at "
                      "once (only from the module's owner, only in a state PackML allows it in) and passes an accepted "
-                     "command on to MOD_StateLogic.",
+                     "command on to MOD_StateLogic. It keeps the unit mode: SetMode only from the owner and only while "
+                     "the module is Stopped.",
     "SKILL_Run": "One run of a skill primitive, the same for every primitive: waits until the equipment is free, checks "
                  "the precondition, sends the command, then watches the conditions (or a timer) until the skill is "
                  "done, has failed or has timed out, and sends the closing command. What the skill is comes in from its "
@@ -180,6 +186,7 @@ INSIDE = {
         "Stop": "The OPC UA method Module/Stop(Session).",
         "Abort": "The OPC UA method Module/Abort(Session).",
         "Clear": "The OPC UA method Module/Clear(Session).",
+        "SetMode": "The OPC UA method Module/SetMode(Session, Mode): 1 Production, 2 Maintenance, 3 Manual.",
         "Gate": "Decides the commands: only from the owner, only in a state PackML allows them in; answers at once.",
         "Logic": "The PackML state machine.",
         "PubUa": "Writes Module/State to OPC UA.",
@@ -188,6 +195,9 @@ INSIDE = {
         "SubAct": "Hears the skills say +1 when they start and -1 when they end.",
         "Count": "Counts the running skills: Stopping waits until none runs.",
         "Wd": "Gives up waiting for the skills to stop after StopTimeout: the module then aborts.",
+        "PubModeUa": "Writes Module/Mode to OPC UA.",
+        "PubMode": "Tells every block the unit mode, on the mode channel.",
+        "SubModeQuery": "Answers a block that asks for the unit mode (at its start).",
     },
     "SKILL_Core": {
         "Gate": "Decides a client's Start, Stop, Abort and Reset and answers it; passes accepted ones, and the "
@@ -196,6 +206,7 @@ INSIDE = {
         "Owner": "Knows who occupies the module: only the owner may command the skill over OPC UA.",
         "Mode": "Knows the module's state: a client may start the skill only in Execute; the skill stops when the "
                 "module stops.",
+        "UnitMode": "Knows the module's unit mode: a client may start the skill only in a mode its Modes allow.",
         "UaStop": "The OPC UA method Stop(Session).",
         "UaAbort": "The OPC UA method Abort(Session).",
         "UaReset": "The OPC UA method Reset(Session).",
@@ -208,6 +219,8 @@ INSIDE = {
                       "Query": "Asks for the owner once at start."},
     "MOD_StateView": {"Latch": "Keeps the last module state heard.", "Listen": "Listens to the module's state channel.",
                       "Query": "Asks for the state once at start."},
+    "MOD_ModeView": {"Latch": "Keeps the last unit mode heard.", "Listen": "Listens to the module's mode channel.",
+                     "Query": "Asks for the unit mode once at start."},
     "IO_": {"Route": "Picks the way to the signal from the Address and passes values that way.",
             "Line": "Sets up a Raspberry Pi line (GPIO) or PWM channel when the Address names one.",
             "Local": "Reads or writes a FORTE IO handle (IX, QX, IW, QW).",
@@ -278,7 +291,9 @@ def top_level(block, spec, root: str, module: str) -> str:
     if typ == "MOD_StateManager":
         return (f"The module's PackML state. The owner calls Reset, Start, Stop, Abort or Clear at {root}/Module; "
                 f"State is at {root}/Module/State and on loc[{module}/state]. Reset runs the Resetting procedure, Stop "
-                "the Stopping procedure; skills may be started only in Execute.")
+                "the Stopping procedure; skills may be started only in Execute. The unit mode (1 Production, 2 "
+                f"Maintenance, 3 Manual) is at {root}/Module/Mode and on loc[{module}/mode]; the owner changes it with "
+                "SetMode while the module is Stopped, and a skill starts only in the modes it allows.")
     if typ.startswith("EQ_"):
         eq = spec.equipment.get(name)
         pins = ", ".join(f"{k[:-len('_Address')]} = {v}" for k, v in given.items() if k.endswith("_Address")) or "no pins"

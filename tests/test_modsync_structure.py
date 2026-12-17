@@ -30,6 +30,19 @@ def test_the_program_tells_what_the_spec_states(path):
     assert read(spec) == stated(spec)
 
 
+def test_the_unit_modes_a_client_may_start_a_skill_in_are_read_back():
+    """A skill's ``modes`` become its Modes input (Production 1, Maintenance 2, Manual 4); all of them
+    leave it at its default, 7."""
+    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data["skills"]["Tare"]["modes"] = ["Maintenance", "Manual"]
+    data["composites"]["Dispensing"]["modes"] = ["Production"]
+    spec = ModuleSpec.model_validate(data)
+    assert expected(spec, "pi").parameters["Tare.Modes"] == "6"
+    found = read(spec)
+    assert found == stated(spec)
+    assert (found["skills"]["Tare"]["modes"], found["skills"]["Weigh"]["modes"], found["composites"]["Dispensing"]["modes"]) == (6, 7, 1)
+
+
 def test_what_a_module_is_made_of():
     found = read(load(FILLING))
     assert (found["module"], found["package"], found["opcua_root"]) == ("Filling", "filling", "/Objects/Filling")

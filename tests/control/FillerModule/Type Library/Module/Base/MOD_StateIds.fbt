@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<FBType Name="MOD_StateIds" Comment="Builds the OPC UA addresses (Module/Reset ... Module/State) and the local channel names of the state manager. Technical: OPC UA and local channel IDs of the module state manager">
+<FBType Name="MOD_StateIds" Comment="Builds the OPC UA addresses (Module/Reset ... Module/State, Module/SetMode, Module/Mode) and the local channel names of the state manager. Technical: OPC UA and local channel IDs of the module state manager">
   <Identification Standard="61499-2" />
   <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
   <CompilerInfo packageName="modlib" />
@@ -21,6 +21,10 @@
         <With Var="IdState" />
         <With Var="IdQuery" />
         <With Var="IdAct" />
+        <With Var="IdSetMode" />
+        <With Var="IdPubMode" />
+        <With Var="IdMode" />
+        <With Var="IdModeQuery" />
       </Event>
     </EventOutputs>
     <InputVars>
@@ -37,6 +41,10 @@
       <VarDeclaration Name="IdState" Type="WSTRING" Comment="Local channel of the module's state" />
       <VarDeclaration Name="IdQuery" Type="WSTRING" Comment="Local channel that asks for the current value (a block that starts later)" />
       <VarDeclaration Name="IdAct" Type="WSTRING" Comment="Local channel of the activity count" />
+      <VarDeclaration Name="IdSetMode" Type="WSTRING" Comment="OPC UA ID of the method SetMode" />
+      <VarDeclaration Name="IdPubMode" Type="WSTRING" Comment="OPC UA ID of the published unit mode (Module/Mode)" />
+      <VarDeclaration Name="IdMode" Type="WSTRING" Comment="Local channel of the module's unit mode" />
+      <VarDeclaration Name="IdModeQuery" Type="WSTRING" Comment="Local channel a block asks for the unit mode on (a block that starts later)" />
     </OutputVars>
   </InterfaceList>
   <SimpleFB>
@@ -52,7 +60,11 @@ IdClear := CONCAT(CONCAT(CONCAT("opc_ua[CREATE_METHOD;", CONCAT(UaRoot, "/Module
 IdPub := CONCAT(CONCAT(CONCAT("opc_ua[WRITE;", CONCAT(UaRoot, "/Module/")), "State"), "]");
 IdState := CONCAT(CONCAT("loc[", Module), "/state]");
 IdQuery := CONCAT(CONCAT("loc[", Module), "/state/query]");
-IdAct := CONCAT(CONCAT("loc[", Module), "/activity]");</ST>
+IdAct := CONCAT(CONCAT("loc[", Module), "/activity]");
+IdSetMode := CONCAT(CONCAT(CONCAT("opc_ua[CREATE_METHOD;", CONCAT(UaRoot, "/Module/")), "SetMode"), "]");
+IdPubMode := CONCAT(CONCAT(CONCAT("opc_ua[WRITE;", CONCAT(UaRoot, "/Module/")), "Mode"), "]");
+IdMode := CONCAT(CONCAT("loc[", Module), "/mode]");
+IdModeQuery := CONCAT(CONCAT("loc[", Module), "/mode/query]");</ST>
     </Algorithm>
   </SimpleFB>
 </FBType>

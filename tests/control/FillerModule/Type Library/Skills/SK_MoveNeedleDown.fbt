@@ -13,6 +13,7 @@
         <With Var="Methods" />
         <With Var="Holder" />
         <With Var="ReleaseAfter" />
+        <With Var="Modes" />
         <With Var="Timeout" />
         <With Var="Distance" />
       </Event>
@@ -38,12 +39,13 @@
       <VarDeclaration Name="Methods" Type="BOOL" Comment="Offer the OPC UA methods Start, Stop, Abort, Reset (FALSE: a step, run by its parent)" />
       <VarDeclaration Name="Holder" Type="WSTRING" Comment="The name the equipment is held under: the skill's own, or for a step the skill it belongs to" />
       <VarDeclaration Name="ReleaseAfter" Type="BOOL" InitialValue="TRUE" Comment="Give up the equipment when the run ends (FALSE: the next step keeps it)" />
+      <VarDeclaration Name="Modes" Type="USINT" InitialValue="7" Comment="The unit modes a client may start the skill in: a sum of 1 Production, 2 Maintenance, 4 Manual (7: every one)" />
       <VarDeclaration Name="Timeout" Type="TIME" InitialValue="T#5000ms" Comment="How long the run may take before it fails with Timeout (3)" />
       <VarDeclaration Name="Distance" Type="LREAL" InitialValue="50.0" Comment="Parameter Distance mm, 0.0 to 50.0: Target depth below the top position" />
     </InputVars>
     <OutputVars>
       <VarDeclaration Name="State" Type="USINT" Comment="Skill state: 0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted" />
-      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode" />
     </OutputVars>
   </InterfaceList>
   <FBNetwork>
@@ -197,6 +199,9 @@
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Methods" Destination="Control.Methods">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Modes" Destination="Control.Modes">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Methods" Destination="UaStart.QI">

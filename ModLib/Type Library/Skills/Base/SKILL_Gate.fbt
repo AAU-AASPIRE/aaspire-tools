@@ -1,14 +1,15 @@
 <?xml version='1.0' encoding='utf-8'?>
-<FBType Name="SKILL_Gate" Comment="The front desk of a skill, inside SKILL_Core: answers a client's Start, Stop, Abort or Reset at once (only the module's owner; Start only with the module in Execute, the skill not running, the values in range and the equipment free) and passes an accepted command on to SKILL_Control, as a parent's command is passed on. Technical: Decides a client's Start/Stop/Abort/Reset (owner only; Start only in module Execute, not running, parameters in range, equipment free) and passes accepted ones and a parent's on as GO_START, GO_HALT, GO_ABORT, GO_RESET to SKILL_Control">
+<FBType Name="SKILL_Gate" Comment="The front desk of a skill, inside SKILL_Core: answers a client's Start, Stop, Abort or Reset at once (only the module's owner; Start only with the module in Execute, the skill not running, the values in range and the equipment free) and passes an accepted command on to SKILL_Control, as a parent's command is passed on. Technical: Decides a client's Start/Stop/Abort/Reset (owner only; Start only in module Execute, in a unit mode the skill's Modes allow, not running, parameters in range, equipment free) and passes accepted ones and a parent's on as GO_START, GO_HALT, GO_ABORT, GO_RESET to SKILL_Control">
   <Identification Standard="61499-2" />
   <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
   <CompilerInfo packageName="modlib" />
   <InterfaceList>
     <EventInputs>
-      <Event Name="START_REQ" Type="Event" Comment="Start(Session, parameters) was called: check Session, ParamsInRange, EquipmentFree">
+      <Event Name="START_REQ" Type="Event" Comment="Start(Session, parameters) was called: check Session, ParamsInRange, EquipmentFree, Modes">
         <With Var="Session" />
         <With Var="ParamsInRange" />
         <With Var="EquipmentFree" />
+        <With Var="Modes" />
       </Event>
       <Event Name="STOP_REQ" Type="Event" Comment="Stop(Session) was called">
         <With Var="StopSession" />
@@ -24,6 +25,9 @@
       </Event>
       <Event Name="MOD_CHG" Type="Event" Comment="The module's state changed (its Stopping halts, its Aborting aborts the skill)">
         <With Var="ModuleState" />
+      </Event>
+      <Event Name="UMODE_CHG" Type="Event" Comment="The module's unit mode changed (UnitMode)">
+        <With Var="UnitMode" />
       </Event>
       <Event Name="SKILL_CHG" Type="Event" Comment="The skill's state changed (State, as SKILL_Control publishes it)">
         <With Var="State" />
@@ -67,6 +71,8 @@
       <VarDeclaration Name="Owner" Type="WSTRING" Comment="Session ID of the module's owner (empty: free)" />
       <VarDeclaration Name="ModuleState" Type="USINT" Comment="PackML state: 1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting" />
       <VarDeclaration Name="State" Type="USINT" Comment="Skill state: 0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted" />
+      <VarDeclaration Name="Modes" Type="USINT" InitialValue="7" Comment="The unit modes a client may start the skill in: a sum of 1 Production, 2 Maintenance, 4 Manual (7: every one)" />
+      <VarDeclaration Name="UnitMode" Type="USINT" InitialValue="1" Comment="PackML unit mode: 1 Production, 2 Maintenance, 3 Manual" />
     </InputVars>
     <OutputVars>
       <VarDeclaration Name="Accepted" Type="BOOL" Comment="The call was accepted" />
@@ -139,6 +145,8 @@ IF NOT Owned THEN
   ResponseError := 5;
 ELSIF ModuleState &lt;&gt; 6 THEN
   ResponseError := 4;
+ELSIF NOT (((UnitMode = 1) AND (((Modes / 1) MOD 2) = 1)) OR ((UnitMode = 2) AND (((Modes / 2) MOD 2) = 1)) OR ((UnitMode = 3) AND (((Modes / 4) MOD 2) = 1))) THEN
+  ResponseError := 9;
 ELSIF (State = 1) OR (State = 2) THEN
   ResponseError := 6;
 ELSIF State = 5 THEN

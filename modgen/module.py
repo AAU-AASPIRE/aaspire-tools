@@ -28,12 +28,12 @@ import xml.etree.ElementTree as ET
 
 from .fbxml import (STD, Basic, Composite, Project, Simple, SubNet, Wiring, arrange, connections, elem, fb,
                     hide_connections, publish, save, server, subapp, subscribe, wstr)
-from .library import cat, lit, q, ua
+from .library import ALL_MODES, cat, lit, q, ua
 from .layout import Sizer, networks, place_new, relayout
 from .explain import comment_application
 from .pins import domain
 from .spec import (ACTUAL, HOMED, MOVE, MOVING, AllOf, Comparison, Equipment, ModuleSpec, Parallel, Parameter, Skill, Step,
-                   ms, names, walk)
+                   ms, names, walk, mode_mask)
 
 IO_TYPE = {("in", "BOOL"): "DI", ("in", "LREAL"): "AI", ("out", "BOOL"): "DO", ("out", "LREAL"): "AO"}
 # GPIOChip BiasMode. FORTE 3.3.0 indexes {as is, disable, pull-up, pull-down} with an enum
@@ -698,7 +698,7 @@ def make_skill(p: Project, pkg: str, name: str, skill: Skill, eq: Equipment | No
     make_skill_contract(p, pkg, name, skill, eq)
     sensor = skill.postcondition is not None
     iv = {"Module": "WSTRING", "UaRoot": "WSTRING", "UaPath": "WSTRING", "UaEnable": "BOOL", "Methods": "BOOL",
-          "Holder": "WSTRING", "ReleaseAfter": ("BOOL", "TRUE"),
+          "Holder": "WSTRING", "ReleaseAfter": ("BOOL", "TRUE"), "Modes": ("USINT", str(ALL_MODES)),
           **({"Timeout": ("TIME", tlit(skill.timeout))} if sensor else {}),
           **{n: (pr.type, pr.literal()) for n, pr in params.items()}}
     ins = eq.inputs if eq else {}
@@ -720,7 +720,7 @@ def make_skill(p: Project, pkg: str, name: str, skill: Skill, eq: Equipment | No
     # The contract names the OPC UA variables before PubParams and PubResults initialise.
     c.chain("INIT", ["Control", "Contract", *start, *(["PubResults"] if results else []), "Run",
                      *(["Port"] if eq else [])], "INITO")
-    for v in ["Module", "UaRoot", "UaPath", "UaEnable", "Methods"]:
+    for v in ["Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Modes"]:
         c.da(v, f"Control.{v}")
     c.da("Methods", "UaStart.QI")
     for ev in ["START", "HALT", "ABORT", "RESET"]:
@@ -795,6 +795,8 @@ def skill_instance(net, spec: ModuleSpec, step: Step, x, y, ua_path: str, token:
     skill = spec.skills[step.skill]
     params = {"Module": wstr(spec.module), "UaRoot": ua_root, "UaPath": wstr(ua_path), "UaEnable": "TRUE",
               "Methods": "TRUE" if methods else "FALSE", "Holder": wstr(token), "ReleaseAfter": "TRUE" if top else "FALSE"}
+    if methods and mode_mask(skill.modes) != ALL_MODES:      # a step is started by its parent: no mode asked
+        params["Modes"] = str(mode_mask(skill.modes))
     for n, v in step.bind.items():
         if not isinstance(v, str):
             params[n] = value_lit(v, skill.parameters[n].type)
@@ -956,7 +958,8 @@ def module_skill(net, spec: ModuleSpec, name: str, x, y):
     root, path = spec.opcua_root, f"/Skills/{name}"
     methods = "TRUE" if comp.offered else "FALSE"
     n.fb("Control", q("SKILL_Core"), Module=wstr(spec.module), UaRoot=wstr(root), UaPath=wstr(path),
-         UaEnable="TRUE", Methods=methods, Holder=wstr(name), ReleaseAll="TRUE" if spec.uses(name) else "FALSE")
+         UaEnable="TRUE", Methods=methods, Holder=wstr(name), ReleaseAll="TRUE" if spec.uses(name) else "FALSE",
+         **({"Modes": str(mode_mask(comp.modes))} if mode_mask(comp.modes) != ALL_MODES else {}))
     params_id = ua_literal("WRITE", [f"{root}{path}/Parameters/{p}" for p in comp.parameters])
     start, go = start_method(n, comp.parameters, {p: p for p in comp.parameters}, {"QI": methods},
                              {"QI": "TRUE", "ID": params_id}, defaults=True)

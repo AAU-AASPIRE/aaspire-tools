@@ -338,6 +338,29 @@ def test_who_may_command_a_skill_is_decided_in_front_of_its_state_machine():
             ("Control.PUB", "Gate.SKILL_CHG"), ("Gate.STOP_RSP", "UaStop.RSP")} <= wired
 
 
+def test_the_unit_mode_is_set_only_while_stopped_and_gates_a_clients_start(tmp_path):
+    """SetMode (PackML unit modes: 1 Production, 2 Maintenance, 3 Manual) is answered by MOD_StateGate:
+    the occupant only, a mode there is, only while Stopped. SKILL_Gate refuses a client's Start with
+    WrongMode (9) outside the skill's modes, a bit each; a skill allowed in all of them names none."""
+    gate, code = st(LIBRARY_PROJECT, "Module/Base", "MOD_StateGate")
+    transitions = {(t.get("Source"), t.get("Destination"), t.get("Condition")) for t in gate.iter("ECTransition")}
+    assert {("Wait", "ChkSetMode", "SETMODE_REQ"), ("ChkSetMode", "GoSetMode", "[Accepted]")} <= transitions
+    assert "ELSIF (RequestedMode < 1) OR (RequestedMode > 3) THEN\n  ErrorID := 8;" in code
+    assert "ELSIF NOT ((State = 2)) THEN\n  ErrorID := 4;" in code and "Mode := RequestedMode;" in code
+    manager, _ = st(LIBRARY_PROJECT, "Module", "MOD_StateManager")
+    wired = {(c.get("Source"), c.get("Destination")) for c in manager.iter("Connection")}
+    assert {("SetMode.IND", "Gate.SETMODE_REQ"), ("Gate.SETMODE_RSP", "SetMode.RSP")} <= wired
+    _, code = st(LIBRARY_PROJECT, "Skills/Base", "SKILL_Gate")
+    assert "((UnitMode = 3) AND (((Modes / 4) MOD 2) = 1))) THEN\n  ResponseError := 9;" in code
+    data = raw()
+    data["composites"]["Fill"]["modes"] = ["Maintenance", "Manual"]
+    spec = ModuleSpec.model_validate(data)
+    generate(spec, tmp_path / spec.project)
+    found = [f.read_text(encoding="utf-8") for f in (tmp_path / spec.project).rglob("*") if f.suffix in (".sys", ".fbt")]
+    assert any('Name="Modes" Value="6"' in text for text in found)
+    assert not any('Name="Modes" Value="7"' in text for text in found)
+
+
 def test_a_primitives_own_part_is_its_contract_the_run_is_the_same_for_all():
     """SC_<Skill> says what the skill is (conditions, command, time); SKILL_Run, the same for every
     primitive, runs it: the lock, the end condition, the closing command."""

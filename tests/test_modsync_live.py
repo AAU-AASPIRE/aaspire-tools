@@ -160,6 +160,41 @@ def test_push_leaves_an_occupied_module_alone(module):
     assert check(module).drift.empty
 
 
+def test_the_unit_mode_is_set_while_stopped_and_gates_a_clients_start(module):
+    """PackML unit modes on FORTE: SetMode (the mode a Byte) by the occupant only while Stopped,
+    shown at Module/Mode; a client's Start outside a skill's Modes is refused WrongMode."""
+    ua, a = module.ua, "orchestrator-1"
+    T = ua.ua.VariantType
+
+    def set_mode(session, mode):
+        return list(ua.node("Module").call_method("1:SetMode", ua.ua.Variant(session, T.String), ua.ua.Variant(mode, T.Byte)))
+
+    assert ua.value("Module/Mode") == 1                                     # Production at start
+    assert set_mode(a, 3) == [False, ERRORS["NotPermitted"]]
+    assert ua.call("Occupation/Occupy", a) == [True, 0]
+    try:
+        assert set_mode(a, 4) == [False, ERRORS["OutOfRange"]]
+        assert set_mode(a, 3) == [True, 0]
+        ua.expect("Module/Mode", 3)
+        assert ua.call("Module/Reset", a) == [True, 0]
+        assert set_mode(a, 1) == [False, ERRORS["NotReady"]]                # not Stopped
+        ua.expect("Module/State", STATES["Idle"], timeout=30)
+        assert ua.call("Module/Start", a) == [True, 0]
+        ua.expect("Module/State", STATES["Execute"], timeout=10)
+        # Tare in Production only: what its spec's modes: [Production] makes it (its gate reads Modes).
+        module.client.execute(Command(op="write", resource="RES", destination="Tare.Control.Modes", value="1")
+                              .inside(module.cand.container))
+        assert ua.call("Skills/Tare/Start", a) == [False, ERRORS["WrongMode"]]
+        assert ua.call("Skills/Weigh/Start", a) == [True, 0]                # every mode
+        ua.expect("Skills/Weigh/State", SKILL_STATES["Succeeded"], timeout=10)
+        assert ua.call("Module/Stop", a) == [True, 0]
+        ua.expect("Module/State", STATES["Stopped"], timeout=30)
+        assert set_mode(a, 1) == [True, 0]
+        ua.expect("Module/Mode", 1)
+    finally:
+        ua.call("Occupation/Release", a)
+
+
 def test_a_new_module_level_skill_is_created_online_while_another_runs(module, tmp_path):
     """The composition change (S1): a module level skill composed of the module's primitives is
     created by management commands while the module runs another skill; FORTE is neither rebuilt
