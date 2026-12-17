@@ -403,6 +403,7 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
     data = fields(env)
     assert {"PackMLState", "PackMLMode", "OccupationState", "Procedure_Resetting_RetractPiston_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
     assert {data["PackMLState"]["series"], data["Procedure_Stopping_Home_ErrorID"]["series"]} == {"State/Module", "State/Procedures"}
+    assert data["PackMLMode"]["series"] == "State/Module"
     values = expected_values(spec, expected(spec, "pi"))
     assert values["Resetting.RetractPiston.UaPath"].strip('"') == "/Procedures/Resetting/RetractPiston"
     instance = at(record(spec), "Instances", "Resetting_RetractPiston")
@@ -582,7 +583,10 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     assert {"PackMLState", "OccupationState", *inputs} <= set(points)
     assert {points[name]["series"] for name in inputs} == {f"Measurements/{item}" for item, eq in spec.equipment.items() if eq.inputs}
     # A field is a decimal and the concept it stands for (its supplemental id).
-    assert all(d["valueType"] == "xs:decimal" and ids(d)[0] == RECORD_FIELD and len(ids(d)) == 2 for d in points.values())
+    # A field is a decimal, but the module's PackML state and unit mode, written by name (as the stations' are).
+    named = {"PackMLState", "PackMLMode"}
+    assert all(d["valueType"] == ("xs:string" if n in named else "xs:decimal") and ids(d)[0] == RECORD_FIELD
+               and len(ids(d)) == 2 for n, d in points.items())
     # A series says where its rows are: a measurement of the database, tagged with the module.
     series = at(data, "Measurements", "LinearAxis")
     target = at(series, "Segments", "Live", "InfluxDb2Target")
@@ -613,7 +617,10 @@ def test_the_dmp_reads_the_mappings_as_written(stoppering_all):
     module = next(c for c in children(mappings)
                   if [k["value"] for k in at(children(at(c, "Sinks"))[0], "Sink")["value"]["keys"]][1:3] == ["State", "Module"])
     lua = base64.b64decode(at(module, "Transformation")["value"]).decode("utf-8")
-    assert "OccupationState = number(sources.OccupationState)," in lua and "PackMLState = sources.PackMLState," in lua
+    assert "OccupationState = number(sources.OccupationState)," in lua
+    # The module's state and mode by name, in capitals, as the stations write theirs.
+    assert 'PackMLState = named("PackMLState", sources.PackMLState),' in lua and '[6] = "EXECUTE"' in lua
+    assert 'PackMLMode = named("PackMLMode", sources.PackMLMode),' in lua and '[3] = "MANUAL"' in lua
 
 
 def test_every_reference_resolves(stoppering_all):

@@ -99,6 +99,15 @@ OCCUPIED = "https://w3id.org/2026/apex/semantic/state/occupied"
 # The PackML unit mode the module is in (ISA-TR88.00.02): a client's Start is refused outside a skill's modes.
 UNIT_MODE = "https://w3id.org/2026/apex/semantic/state/mode"
 UNIT_MODES = "1 Production, 2 Maintenance, 3 Manual"
+# The module's state and unit mode are written to their series by name, in capitals, as the stations of
+# aas-model write theirs ("EXECUTE"): readable in the series, and the same for every resource (the BT's
+# Operational is "execute"). The module itself publishes the number (PackTags' StateCurrent and
+# UnitModeCurrent numbering); the mapping names it, an unknown number written as it is.
+PACKML_STATE_NAMES = {0: "UNDEFINED", 1: "CLEARING", 2: "STOPPED", 3: "STARTING", 4: "IDLE", 5: "SUSPENDED",
+                      6: "EXECUTE", 7: "STOPPING", 8: "ABORTING", 9: "ABORTED", 10: "HOLDING", 11: "HELD",
+                      12: "UNHOLDING", 13: "SUSPENDING", 14: "UNSUSPENDING", 15: "RESETTING", 16: "COMPLETING",
+                      17: "COMPLETE"}
+UNIT_MODE_NAMES = {0: "INVALID", 1: "PRODUCTION", 2: "MAINTENANCE", 3: "MANUAL"}
 # What a skill can be told: a command means the same on every skill (ontology/Vocabulary/commands.ttl).
 COMMAND = f"{BASE_URL}/skill"
 # The variables of the skill protocol (the session, the answer), not parameters of the skill: the
@@ -153,14 +162,14 @@ def meaning(name: str, given: str | None = None) -> str:
 
 COORDINATES = ((SMC, "Measurements"), (SMC, "Coordinates"))
 # The module's own state, a series of its own.
-MODULE_STATE_POINTS = ("PackMLState", "OccupationState")
+MODULE_STATE_POINTS = ("PackMLState", "PackMLMode", "OccupationState")
 # How the DMP writes a group's rows (the segment's WriteMode): a measurement is sampled while the
 # equipment moves, so its points are batched and a lost one does not hold up the next; a state
 # change (a skill's run, the module's state) waits for InfluxDB to acknowledge it.
 WRITE_MODE = {"Measurements": "Asynchronous"}
 # What a series holds, by its name, else by its group.
 SERIES_ABOUT = {
-    "Module": "The module's PackML state and its occupation, as they change",
+    "Module": "The module's PackML state, its unit mode and its occupation, as they change",
     "Procedures": "The steps of the module's procedures (resetting, stopping): their state and error, as they run",
     "State": "A run of the skill {series}: its state, error, parameters and results, and those of its steps",
     "Measurements": "The inputs of {series}, as they change",
@@ -169,7 +178,7 @@ SERIES_ABOUT = {
 
 def series_of(spec: ModuleSpec, name: str) -> tuple[str, str]:
     """Where the value a module publishes as ``name`` is kept: the group of its Variables and the time
-    series in it. A series holds what changes together: the module's state and occupation (State/Module),
+    series in it. A series holds what changes together: the module's state, mode and occupation (State/Module),
     one skill's run with its steps (State/<Skill>), the procedures' (State/Procedures), and one item of
     equipment's inputs (Measurements/<Item>)."""
     if name in MODULE_STATE_POINTS:
@@ -350,6 +359,7 @@ class Describer:
         self.actions: dict[str, OpcuaAction] = {}
         self.properties: dict[str, DmpProperty] = {}
         self.datapoints: dict[str, tuple[str, str, str]] = {}    # data point -> (interface property, concept, title)
+        self.named: dict[str, dict[int, str]] = {}                # data point -> the names its numbers are written as
         # Action of the interface -> (the Operation that invokes it, its arguments in call order)
         self.operations: dict[str, tuple[ModelReference, list[str]]] = {}
         # Block of the program -> (its type as the module's rules name it, the skill or step it is)
@@ -410,9 +420,12 @@ class Describer:
         self.properties[key] = p
         return key
 
-    def observe(self, name: str, key: str, concept: str, title: str):
-        """A data point of the AAS fed from a property of the interface."""
+    def observe(self, name: str, key: str, concept: str, title: str, names: dict[int, str] | None = None):
+        """A data point of the AAS fed from a property of the interface; ``names``: written by name (a
+        string field), the number the interface gives looked up."""
         self.datapoints[name] = (key, concept, title)
+        if names:
+            self.named[name] = names
 
     # Skills ----------------------------------------------------------------------------------
 
@@ -725,14 +738,16 @@ class Describer:
             control(m, f"{MODULE_STATE}/{m}", f"{m} the module (PackML); the answer says whether it was accepted.",
                     f"Module_{m}", f"/Module/{m}", procedures.get(m))
         state = self.property("Module_State", "/Module/State", "USINT", f"PackML state: {MODULE_STATES}")
-        self.observe("PackMLState", state, MODULE_STATE, f"PackML state of the module: {MODULE_STATES}")
+        self.observe("PackMLState", state, MODULE_STATE, "PackML state of the module, by name (STOPPED, IDLE, EXECUTE, "
+                     "ABORTED, ...)", names=PACKML_STATE_NAMES)
         # The unit mode: changed by the occupant while the module is Stopped.
         wanted = Parameter(type="UINT", minimum=1, maximum=3, default=1, description=f"The unit mode: {UNIT_MODES}")
         control("SetMode", f"{UNIT_MODE}/SetMode", "Set the PackML unit mode of the module; only while it is Stopped.",
                 "Module_SetMode", "/Module/SetMode", parameters={"Mode": wanted},
                 inputs=[self.variable("Mode", "xs:unsignedByte", f"The unit mode: {UNIT_MODES}", pr=wanted)])
         mode = self.property("Module_Mode", "/Module/Mode", "USINT", f"PackML unit mode: {UNIT_MODES}")
-        self.observe("PackMLMode", mode, UNIT_MODE, f"PackML unit mode of the module: {UNIT_MODES}")
+        self.observe("PackMLMode", mode, UNIT_MODE, "PackML unit mode of the module, by name (PRODUCTION, "
+                     "MAINTENANCE, MANUAL)", names=UNIT_MODE_NAMES)
         return made
 
     # Submodels -------------------------------------------------------------------------------
@@ -771,12 +786,13 @@ class Describer:
             put(interface.InteractionMetadata.properties.property_name, key, p)
         # No value is kept in the AAS: each is a field of a time series, whose rows are in the time
         # series database; the series says where (aas-model's Variables, IDTA 02008 as SMCs). A field
-        # is a decimal (states and counts as their number, a Boolean as 0 or 1); what it shows is its
-        # supplemental semantic id.
+        # is a decimal (a skill's state and counts as their number, a Boolean as 0 or 1), the module's
+        # PackML state and unit mode a string (by name); what it shows is its supplemental semantic id.
         made = {group: {series: time_series(
                     name=f"{series} ({group})", measurement=f"{group}_{series}".lower(),
                     description=SERIES_ABOUT.get(series, SERIES_ABOUT[group]).format(series=series),
-                    fields={name: record_field("xs:decimal", concept=concept, description=title)
+                    fields={name: record_field("xs:string" if name in self.named else "xs:decimal", concept=concept,
+                                               description=title)
                             for name, (_, concept, title) in points.items()},
                     write_mode=WRITE_MODE.get(group))
                          for series, points in found.items()}
@@ -811,15 +827,24 @@ class Describer:
             for series, points in found.items():
                 # A field is a decimal: a Boolean is written as 0 or 1.
                 flags = {name for name, (key, _, _) in points.items() if self.properties[key].type.value == "boolean"}
-                lines = "\n".join(f"            {name} = {'number(' if name in flags else ''}sources.{name}{')' if name in flags else ''},"
+                named = {name: self.named[name] for name in points if name in self.named}
+                lines = "\n".join(f"            {name} = named(\"{name}\", sources.{name})," if name in named else
+                                  f"            {name} = {'number(' if name in flags else ''}sources.{name}{')' if name in flags else ''},"
                                   for name in points)
                 number = "local function number(flag)\n    if flag == nil then return nil end\n    return flag and 1 or 0\nend\n\n"
+                if named:
+                    tables = "\n".join(f"    {name} = {{ " + ", ".join(f'[{k}] = "{v}"' for k, v in names.items()) + " },"
+                                        for name, names in named.items())
+                    number += ("-- A state or mode by name, in capitals (an unknown number as it is)\n"
+                               f"local NAMES = {{\n{tables}\n}}\n"
+                               "local function named(field, value)\n    if value == nil then return nil end\n"
+                               "    return NAMES[field][value] or tostring(value)\nend\n\n")
                 mappings.append(mapping_configuration(
                     id_short=f"{group}_{series}",
                     sources=[source(name, affordance("properties", key)) for name, (key, _, _) in points.items()],
                     sinks=[sink("Live", series_segment_ref(group, series))],
                     transformation=(f"-- A row of {group}/{series}: each property of the interface is the field of its name\n"
-                                    f"{number if flags else ''}"
+                                    f"{number if flags or named else ''}"
                                     f"function aimc_main(sources)\n    return {{\n        Live = {{\n{lines}\n        }},\n    }}\nend\n")))
         for action, (at, arguments) in self.operations.items():
             fields = "\n".join(f"            {self.argument(i, a)} = op.{a}," for i, a in enumerate(arguments, 1))
