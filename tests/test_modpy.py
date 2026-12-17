@@ -155,6 +155,31 @@ def test_commands_are_gated_as_on_a_generated_module():
     assert robot.skills["Home"].stop("a") == (False, E["NotReady"])                   # not running
 
 
+def test_the_unit_mode_changes_only_while_stopped_and_a_client_starts_only_what_it_allows():
+    """As MOD_StateGate and SKILL_Gate: SetMode by the occupant while Stopped; a skill started by a
+    client outside its modes is refused WrongMode, a step its parent starts is not asked."""
+    robot = Robot("loading")
+    assert robot.module.mode == 1                                                     # Production
+    assert robot.module.set_mode("a", 3) == (False, E["NotPermitted"])               # not occupied
+    assert robot.module.occupation.occupy("a") == (True, 0)
+    assert robot.module.set_mode("a", 4) == (False, E["OutOfRange"])
+    assert robot.module.set_mode("a", 3) == (True, 0) and robot.module.mode == 3
+    robot.skills["Loading"].modes = 1                                                 # Production only
+    assert robot.module.command("Reset", "a") == (True, 0)
+    assert robot.module.set_mode("a", 2) == (False, E["NotReady"])                   # not Stopped
+    robot.run(3.0)
+    assert robot.module.command("Start", "a") == (True, 0)
+    assert robot.skills["Loading"].start("a", {}) == (False, E["WrongMode"])
+    assert robot.skills["Home"].start("a", {}) == (True, 0)                           # allowed in all
+    robot.run(3.0)
+    assert robot.module.command("Stop", "a") == (True, 0)
+    robot.run(3.0)
+    assert robot.module.state == M["Stopped"]
+    assert robot.module.set_mode("a", 1) == (True, 0)
+    robot.ready()
+    assert robot.skills["Loading"].start("a", {}) == (True, 0)
+
+
 # Over OPC UA --------------------------------------------------------------------------------------
 
 @contextmanager
@@ -209,6 +234,38 @@ def test_two_robot_modules_on_one_server_run_as_generated_modules():
                 ua.expect("Module/State", M["Stopped"], timeout=5)
             finally:
                 ua.close()
+
+
+def test_a_client_puts_the_module_in_a_unit_mode_over_opc_ua():
+    """modlink's Module: SetMode takes the mode as a Byte; Module/Mode shows it."""
+    pytest.importorskip("asyncua")
+    from modlink import Link, Module, Refused, discover
+    from modlink.codes import ErrorId, ModuleState, UnitMode
+
+    async def scenario(endpoint):
+        interface = await discover(endpoint, "Loading")
+        assert {"Module/SetMode"} <= set(interface.methods) and "Module/Mode" in interface.variables
+        link = Link(endpoint, [interface], sampling_ms=50)
+        await link.start()
+        assert await link.wait_connected(20)
+        module = Module(link, interface.root, session=str(uuid.uuid4()))
+        try:
+            await module.occupy()
+            assert module.mode == UnitMode.PRODUCTION
+            await module.set_mode(UnitMode.MANUAL)
+            await link.wait_for(interface.root, "Module/Mode", lambda v: v == UnitMode.MANUAL, 5)
+            await module.command("Reset")
+            await module.wait_state(ModuleState.IDLE, timeout=10)
+            with pytest.raises(Refused) as refused:
+                await module.set_mode(UnitMode.PRODUCTION)
+            assert refused.value.answer.error_id == ErrorId.NOT_READY
+            with pytest.raises(ValueError):
+                await module.set_mode(4)
+        finally:
+            await link.stop()
+
+    with serving("loading") as port:
+        asyncio.run(scenario(f"opc.tcp://127.0.0.1:{port}"))
 
 
 @pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])

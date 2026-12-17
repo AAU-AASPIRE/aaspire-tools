@@ -3,7 +3,9 @@ FORTE, so that whatever drives a FORTE module (the agents, the DMP, modlink, the
 same way and the module's AAS, made by modreg's Describer, describes them:
 
   /Objects/<Module>/Occupation       Occupy(RD_1 Session), Release(RD_1); Occupied (Boolean)
-  /Objects/<Module>/Module           Reset, Start, Stop, Abort, Clear (RD_1 Session); State (Byte)
+  /Objects/<Module>/Module           Reset, Start, Stop, Abort, Clear (RD_1 Session); State (Byte);
+                                     SetMode(RD_1 Session, RD_2 Mode: 1 Production, 2 Maintenance, 3 Manual);
+                                     Mode (Byte)
   /Objects/<Module>/Skills/<Skill>   Start(RD_1 Session, RD_2.. the parameters), Stop, Abort, Reset
                                      (RD_1); State (Byte), ErrorID (UInt16), Parameters/<p>, Results/<r>;
                                      a module level skill's steps below Execute/<step> and Stopping/<step>
@@ -51,7 +53,8 @@ def argument(name: str, type_id: int, description: str = "") -> ua.Argument:
 # As FORTE names them: after the data ports of the SERVER block that serves the method.
 SESSION = argument("RD_1", ua.ObjectIds.String, "Session: the occupation's session ID (a UUID the client chose)")
 ANSWER = [argument("SD_1", ua.ObjectIds.Boolean, "Accepted"),
-          argument("SD_2", ua.ObjectIds.UInt16, "ErrorID: 4 NotReady, 5 NotPermitted, 6 Busy, 8 OutOfRange, ...")]
+          argument("SD_2", ua.ObjectIds.UInt16, "ErrorID: 4 NotReady, 5 NotPermitted, 6 Busy, 8 OutOfRange, 9 WrongMode, ...")]
+MODE = argument("RD_2", ua.ObjectIds.Byte, "Mode: 1 Production, 2 Maintenance, 3 Manual")
 
 
 def result_types(spec: ModuleSpec) -> dict[str, str]:
@@ -115,6 +118,8 @@ class ModuleServer:
         for command in ("Reset", "Start", "Stop", "Abort", "Clear"):
             await self._method(rt, control, command, [SESSION], lambda s, c=command: module.command(c, s))
         await self._variable(rt, control, "State", lambda: module.state, ua.VariantType.Byte)
+        await self._method(rt, control, "SetMode", [SESSION, MODE], lambda s, m: module.set_mode(s or "", int(m or 0)))
+        await self._variable(rt, control, "Mode", lambda: module.mode, ua.VariantType.Byte)
 
         objects = {"": root}
 

@@ -1,6 +1,6 @@
 """The module rules' state machines in Python, answering as ModLib's blocks answer in the generated
 modules (modgen/library.py): the occupation (MOD_OccupationLogic), the module's PackML state manager
-(MOD_StateLogic) and the state machine every skill shares (SKILL_Control).
+(MOD_StateLogic, with the unit mode its gate keeps) and the state machine every skill shares (SKILL_Control).
 
 After the planar controller's ``planar/statemachines.py`` (MIT, Aalborg University Smart Lab). What
 differs is ModLib's: every command needs the occupation, Abort too; a module has no Hold; a Resetting
@@ -16,12 +16,13 @@ from __future__ import annotations
 import logging
 from typing import Callable, Protocol
 
-from modgen.library import ERRORS, SKILL_STATES, STATES
+from modgen.library import ALL_MODES, ERRORS, MODE_BITS, MODE_CHANGE_STATES, SKILL_STATES, STATES, UNIT_MODES
 from modgen.spec import Parameter
 
 log = logging.getLogger(__name__)
 
 E, S, M = ERRORS, SKILL_STATES, STATES
+BITS = {UNIT_MODES[m]: bit for m, bit in MODE_BITS.items()}      # unit mode -> its bit in a skill's Modes
 SUCCEEDED_FOR = 1.5                  # s a skill shows Succeeded before it is Idle again (SUCCEEDED_FOR)
 READY = (S["Idle"], S["Succeeded"], S["Failed"])
 ACTIVE = (S["Running"], S["Stopping"])
@@ -88,8 +89,10 @@ class Skill:
     or of a procedure (started by its parent). Idle 0, Running 1, Stopping 2, Succeeded 3, Failed 4,
     Aborted 5; ErrorID why it failed."""
 
-    def __init__(self, runtime, path: str, parameters: dict[str, Parameter], results: list[str], body: Body):
+    def __init__(self, runtime, path: str, parameters: dict[str, Parameter], results: list[str], body: Body,
+                 modes: int = ALL_MODES):
         self.runtime, self.path, self.parameters, self.body = runtime, path, parameters, body
+        self.modes = modes                       # the unit modes a client may start it in (SKILL_Gate's Modes)
         self.state, self.error = S["Idle"], 0
         self.values = {p: pr.default for p, pr in parameters.items()}
         self.result_names = list(results)
@@ -110,6 +113,8 @@ class Skill:
             return refuse("NotPermitted")
         if self.runtime.module.state != M["Execute"]:
             return refuse("NotReady")
+        if not self.modes & BITS.get(self.runtime.module.mode, 0):
+            return refuse("WrongMode")
         if self.active:
             return refuse("Busy")
         if self.state == S["Aborted"]:
@@ -235,7 +240,8 @@ class Module:
     Execute; Stop -> Stopping (the skills the occupant started stop; when none is active the
     Stopping procedure runs, unless stop_timeout passes first) -> Stopped; Abort -> Aborting (skills
     and equipment off) -> Aborted -Clear-> Clearing -> Stopped. Commands only from the occupant, and
-    only where PackML has them."""
+    only where PackML has them. The unit mode (Production at start, Maintenance, Manual) is changed by
+    SetMode only while Stopped; a client starts only the skills that allow it."""
 
     VALID = {"Reset": ("Stopped",), "Start": ("Idle",), "Stop": ("Resetting", "Idle", "Execute"),
              "Abort": ("Stopped", "Resetting", "Idle", "Execute", "Stopping"), "Clear": ("Aborted",)}
@@ -243,6 +249,7 @@ class Module:
     def __init__(self, runtime, stop_timeout: float):
         self.runtime, self.stop_timeout = runtime, stop_timeout
         self.state = M["Stopped"]
+        self.mode = UNIT_MODES["Production"]
         self.occupation = Occupation(lambda: None)
         self._procedure = 0                  # the run of the procedure running now
         self._stop_by = None                 # Stopping: when it gives up waiting for the skills
@@ -254,6 +261,20 @@ class Module:
         if self.state not in (M[s] for s in self.VALID[name]):
             return refuse("NotReady")
         getattr(self, f"_{name.lower()}")()
+        return OK
+
+    def set_mode(self, session: str, mode: int) -> Answer:
+        """SetMode(Session, Mode): only the occupant, only a mode there is, only while Stopped (MOD_StateGate)."""
+        if not self.occupation.owns(session):
+            return refuse("NotPermitted")
+        if mode not in UNIT_MODES.values():
+            return refuse("OutOfRange")
+        if self.state not in (M[s] for s in MODE_CHANGE_STATES):
+            return refuse("NotReady")
+        if mode != self.mode:
+            log.info("%s: mode %s -> %s", self.runtime.spec.module, name_of(UNIT_MODES, self.mode),
+                     name_of(UNIT_MODES, mode))
+        self.mode = mode
         return OK
 
     def tick(self, now: float) -> None:

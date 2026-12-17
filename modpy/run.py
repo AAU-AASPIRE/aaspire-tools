@@ -27,7 +27,8 @@ import threading
 import time
 from typing import Callable
 
-from modgen.spec import Equipment, ModuleSpec, Skill as SkillSpec, Step, linear, ms
+from modgen.library import ALL_MODES
+from modgen.spec import Equipment, ModuleSpec, Skill as SkillSpec, Step, linear, mode_mask, ms
 
 from .machines import E, Ended, Module, Skill
 from .points import Points
@@ -290,12 +291,12 @@ class Runtime:
             if decl.offered:
                 path = f"Skills/{name}"
                 self.offered[name] = self._skill(path, decl.parameters, list(decl.results),
-                                                 Primitive(self, decl, path, release=True))
+                                                 Primitive(self, decl, path, release=True), mode_mask(decl.modes))
         for name, comp in spec.composites.items():
             path = f"Skills/{name}"
             stop = Flow(self, f"{path}/Stopping", comp.stop, path) if comp.stop else None
             flow = Flow(self, f"{path}/Execute", comp.execute, path, comp.results, stop)
-            skill = self._skill(path, comp.parameters, list(comp.results), flow)
+            skill = self._skill(path, comp.parameters, list(comp.results), flow, mode_mask(comp.modes))
             if comp.offered:
                 self.offered[name] = skill
         self.procedures = {name: Flow(self, f"Procedures/{name}", steps, f"Procedures/{name}")
@@ -337,8 +338,8 @@ class Runtime:
                 log.exception("%s: tick", self.spec.module)
             stop.wait(period)
 
-    def _skill(self, path: str, parameters, results, body) -> Skill:
-        skill = Skill(self, path, parameters, results, body)
+    def _skill(self, path: str, parameters, results, body, modes: int = ALL_MODES) -> Skill:
+        skill = Skill(self, path, parameters, results, body, modes)
         self.skills[path] = skill
         return skill
 
