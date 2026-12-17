@@ -267,6 +267,15 @@ def test_a_client_puts_the_module_in_a_unit_mode_over_opc_ua():
             await module.bring_to_execute(timeout=10)
             await module.bring_to_stopped(timeout=10)
             assert (module.state, module.mode) == (ModuleState.STOPPED, UnitMode.PRODUCTION)
+            # An abort while it is brought up is not cleared: Aborted it stays (the line's abort wins).
+            bringing = asyncio.ensure_future(module.bring_to_execute(timeout=10))
+            await module.wait_state(ModuleState.RESETTING, timeout=10)
+            await module.command("Abort")
+            with pytest.raises(RuntimeError, match="aborted while"):
+                await bringing
+            assert module.state == ModuleState.ABORTED
+            await module.bring_to_stopped(timeout=10)                            # Aborted before: cleared
+            assert module.state == ModuleState.STOPPED
         finally:
             await link.stop()
 

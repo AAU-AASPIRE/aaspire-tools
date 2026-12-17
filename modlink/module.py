@@ -164,15 +164,18 @@ class Module:
                                                timeout))
 
     async def bring_to_execute(self, timeout: float = 120.0) -> None:
-        """Clear, reset and start the module, from wherever it is, to Execute."""
+        """Clear, reset and start the module, from wherever it is, to Execute. An abort that comes while it
+        is brought up is not cleared: it stops here (RuntimeError), as Aborted it stays."""
         async def settle() -> int:
             return await self.wait_state(ModuleState.STOPPED, ModuleState.IDLE, ModuleState.EXECUTE,
                                          ModuleState.ABORTED, timeout=timeout)
 
-        for _ in range(4):
+        for step in range(4):
             state = await settle()
             if state == ModuleState.EXECUTE:
                 return
+            if state == ModuleState.ABORTED and step > 0:
+                raise RuntimeError(f"{self.root} was aborted while it was brought to Execute")
             command = {ModuleState.ABORTED: "Clear", ModuleState.STOPPED: "Reset", ModuleState.IDLE: "Start"}[state]
             await self.command(command)
             await self.link.wait_for(self.root, self.paths.module_state(), lambda v, s=state: as_int(v) != s, timeout)
@@ -180,12 +183,15 @@ class Module:
             raise RuntimeError(f"{self.root} did not reach Execute (state {self.state})")
 
     async def bring_to_stopped(self, timeout: float = 120.0) -> None:
-        """Stop the module (its Stopping procedure runs), or clear it from Aborted, to Stopped."""
-        for _ in range(3):
+        """Stop the module (its Stopping procedure runs), or clear it from Aborted, to Stopped. An abort that
+        comes while it is stopped is not cleared: it stops here (RuntimeError), as Aborted it stays."""
+        for step in range(3):
             state = await self.wait_state(ModuleState.STOPPED, ModuleState.IDLE, ModuleState.EXECUTE,
                                           ModuleState.ABORTED, timeout=timeout)
             if state == ModuleState.STOPPED:
                 return
+            if state == ModuleState.ABORTED and step > 0:
+                raise RuntimeError(f"{self.root} was aborted while it was stopped")
             await self.command("Clear" if state == ModuleState.ABORTED else "Stop")
             await self.link.wait_for(self.root, self.paths.module_state(), lambda v, s=state: as_int(v) != s, timeout)
         if self.state != ModuleState.STOPPED:
