@@ -1,4 +1,4 @@
-"""modorder, the order manager (plan D56): sampling, the life of an order, its Process AAS planned from the product's Bill
+"""modorder, the order manager (plan D56): sampling, the order's goal and its judgement, the life of an order, its Process AAS planned from the product's Bill
 of Process and the order's nests, the bt-controller adapter, the Order AAS and the HTTP API, against an AAS server and a
 controller faked here."""
 from __future__ import annotations
@@ -13,9 +13,10 @@ import pytest
 
 from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
-from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked
+from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked, StoreUnits
 from modorder.manager import Manager
-from modorder.order import CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, OrderError, Sampling, requested
+from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, Goal, OrderError, Sampling,
+                            requested)
 from modorder.planning import BESIDE, Planned, Planner
 from modorder.service import serve
 from modreg.service import b64
@@ -120,6 +121,37 @@ def order(**given):
     return requested(1, "https://smartproductionlab.aau.dk/aas/Order0001", {"product": PRODUCT, "quantity": 3, **given})
 
 
+# The order's goal and its judgement (4.16 gap 6).
+def test_an_orders_goal_is_every_unit_ended_unless_it_says_otherwise():
+    assert order().goal == Goal("AllUnitsEnded", None, None)
+    assert order(goal={"target": "GoodUnits", "max_reject_rate": 0.25, "objective": "Tardiness"}).goal == \
+        Goal("GoodUnits", 0.25, "Tardiness")
+    with pytest.raises(OrderError) as refused:
+        order(goal={"target": "Most", "max_reject_rate": 2, "objective": "Cost", "other": 1})
+    assert len(refused.value.reasons) == 4
+
+
+def ended(o, **progress):
+    o.state, o.progress = FINISHED, {"admitted": 3, "running": 0, "finished": 3, "failed": 0, **progress}
+    return o
+
+
+def test_an_ended_order_is_judged_against_its_goal():
+    o = ended(order(due="2026-12-20T12:00:00"), delivered=2, rejected=1)
+    o.judge("2026-12-20T11:00:00+00:00")
+    assert (o.outcome, o.late, o.reasons) == ("Fulfilled", False, [])             # rejects count (D51 (6))
+    o = ended(order(goal={"max_reject_rate": 0.2}, due="2026-12-20T12:00:00+00:00"), delivered=2, rejected=1)
+    o.judge("2026-12-21T00:00:00+00:00")
+    assert (o.outcome, o.late) == ("NotFulfilled", True) and "1 of 3 units rejected" in o.reasons[0]
+    o = ended(order(goal={"target": "GoodUnits"}), failed=1, finished=2, delivered=1, rejected=1)
+    o.judge()
+    assert o.outcome == "NotFulfilled" and o.late is None
+    assert o.reasons == ["1 unit(s) failed: their trees did not end", "1 of 3 units delivered"]
+    o = ended(order(goal={"max_reject_rate": 0.1}))                                # no store: the rate is not judged
+    o.judge()
+    assert o.outcome == "Fulfilled" and "the reject rate is not judged" in o.warnings[0]
+
+
 # The bt-controller adapter's check (D56 (1) Checked): a precedence graph of the order's product.
 def test_bt_controller_runs_a_process_aas_that_holds_the_products_graph(aas):
     o = order(process=PROCESS)
@@ -132,6 +164,9 @@ def test_what_stops_an_order_on_bt_controller_is_said(aas):
         order(process=f"{PROCESS}NoGraph", sampling={"kind": "Every", "every": 5})).reasons)
     for part in ("is the process of https://example/Other", "holds no precedence graph", "sampling All only"):
         assert part in reasons
+    found = BtController("http://bt.test", aas).check(order(process=PROCESS, goal={"target": "GoodUnits",
+                                                                                   "max_reject_rate": 0.1}))
+    assert "goal AllUnitsEnded only" in found.reasons[0] and "no state store" in found.warnings[0]
     assert "no Process AAS" in BtController("http://bt.test", aas).check(order(process="https://example/P")).reasons[0]
 
 
@@ -188,6 +223,51 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
     FakeController.state.update(state="EXECUTE")
     with pytest.raises(RuntimeError, match="not IDLE"):
         backend.submit(o, o.units())
+
+
+# What each unit became, from the state store (4.16 gap 8): the journal and the state, faked here.
+class FakeStore(BaseHTTPRequestHandler):
+    asked: list = []
+    rows: list = []
+
+    def do_POST(self):         # noqa: N802
+        from urllib.parse import parse_qs
+        self.asked.append(parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())["query"][0])
+        data = json.dumps({"head": {}, "results": {"bindings": [
+            {k: {"type": "literal", "value": v} for k, v in row.items()} for row in self.rows]}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def store():
+    FakeStore.asked, FakeStore.rows = [], []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeStore)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_what_each_unit_became_is_read_from_the_store(aas, controller, store):
+    FakeStore.rows = [{"unit": "urn:uuid:a", "task": f"{PROCESS}/tasks/1", "result": "SUCCESS", "delivered": "true"},
+                      {"unit": "urn:uuid:b", "result": "SUCCESS", "delivered": "false", "rejected": "true"},
+                      {"unit": "urn:uuid:c", "result": "FAILURE"}, {"unit": "urn:uuid:d"}]
+    backend = BtController(controller, aas, store=StoreUnits(store))
+    o = order(process=PROCESS)
+    assert "units" not in backend.progress(o)                          # not scheduled yet: no units are its own
+    o.move("Scheduled")
+    units = backend.progress(o)["units"]
+    assert [(u["unit"][-1], u["status"]) for u in units] == [("a", "Delivered"), ("b", "Rejected"), ("c", "Failed"),
+                                                              ("d", "Running")]
+    assert units[0]["task"] == f"{PROCESS}/tasks/1"
+    query = FakeStore.asked[-1]
+    assert f"<{PROCESS}>" in query and f'"{o.history[-1]["at"]}"' in query and "ORDER BY ?admitted" in query
+    assert "units_error" in BtController(controller, aas, store=StoreUnits("http://127.0.0.1:9")).progress(o)
 
 
 # The manager's life of an order, on a backend and a planner faked here.
@@ -261,9 +341,17 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     assert m.poll() == [o] and o.progress == {"admitted": 2, "running": 1, "finished": 1, "failed": 0}
     assert m.poll() == []                                # nothing changed, nothing written
     assert m.hold(1).state == HELD and m.unhold(1).state == RUNNING and backend.calls == ["hold", "unhold"]
-    backend.now.update(admitted=3, running=0, finished=3, done=True)
+    # What each unit became, from the store (4.16 gap 8), onto the control recipe; the order judged at its end (gap 6).
+    backend.now.update(admitted=3, running=0, finished=3, done=True,
+                       units=[{"unit": "urn:uuid:a", "task": "t:a", "status": "Delivered"},
+                              {"unit": "urn:uuid:b", "task": "t:b", "status": "Rejected"},
+                              {"unit": "urn:uuid:c", "task": "t:c", "status": "Delivered"}])
     m.poll()
-    assert o.state == FINISHED
+    assert o.state == FINISHED and (o.outcome, o.late) == ("Fulfilled", None)
+    assert [(t["unit"], t["status"]) for t in o.tasks] == [("urn:uuid:a", "Delivered"), ("urn:uuid:b", "Rejected"),
+                                                            ("urn:uuid:c", "Delivered")]
+    assert (o.progress["delivered"], o.progress["rejected"]) == (2, 1)
+    assert o.history[-1]["note"] == "Fulfilled: 2 delivered, 1 rejected, 0 failed"
     # Kept in its AAS only, and read back from the AAS server as it was.
     again = Manager(aas, backend, planner).get(1)
     assert again == o
@@ -305,7 +393,9 @@ def test_one_order_runs_at_a_time_and_a_refused_one_never_does(aas):
         m.release(3)
     with pytest.raises(OrderError, match="only a Created order"):
         m.check(1)
-    assert m.abort(1).state == "Aborted" and backend.calls == ["abort"]
+    aborted = m.abort(1)
+    assert aborted.state == ABORTED and backend.calls == ["abort"] and aborted.outcome == "NotFulfilled"
+    assert {t["status"] for t in aborted.tasks} == {"Aborted"}
     assert m.release(2).state == RUNNING
 
 
@@ -320,6 +410,10 @@ def test_a_backend_that_will_not_start_leaves_the_order_checked(aas):
 
 
 # The Order AAS (D56 (1); 4.16 gap 1).
+def _parts(env):
+    return env["assetAdministrationShells"][0], env["submodels"]
+
+
 def test_the_order_aas_is_aas_models_order():
     o = order(due="2026-12-20T12:00:00+00:00", priority=2,
               sampling={"kind": "Rate", "rate": 0.5})
@@ -344,6 +438,10 @@ def test_the_order_aas_is_aas_models_order():
     assert status["State"]["value"] == "Created"
     o.move("Checked", "a note")
     o.reasons, o.warnings, o.progress = ["r"], ["w"], {"admitted": 1, "running": 1, "finished": 0, "failed": 0}
+    assert read_order(*_parts(order_environment(o))) == o
+    o.goal = Goal("AllUnitsEnded", 0.2, "Makespan")
+    o.progress.update(delivered=1, rejected=0)
+    o.outcome, o.late = "Fulfilled", True
     env = order_environment(o)
     assert read_order(env["assetAdministrationShells"][0], env["submodels"]) == o
 

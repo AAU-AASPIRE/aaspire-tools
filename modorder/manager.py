@@ -6,7 +6,8 @@
     Checked   the backend can run it (else Refused, with why)
     Scheduled the backend's schedule (none yet: bt-controller admits the units in turn)
     Released  the units handed to the backend, each with its index and whether it is sampled
-    Running   progress from the backend, until every unit has ended: Finished; or Aborted
+    Running   progress from the backend, and from the store what each unit became, until every unit has ended:
+              Finished; or Aborted. Then judged against its goal: Fulfilled or NotFulfilled, and late or not
     Held      on request, from Running, and back
 
 The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
@@ -151,20 +152,37 @@ class Manager:
                         self._keep(order)
                         changed.append(order)
                     continue
-                progress = {k: found[k] for k in ("admitted", "running", "finished", "failed")}
-                moved = progress != order.progress
-                order.progress = progress
+                before = (dict(order.progress), [dict(t) for t in order.tasks])
+                order.progress = {k: found[k] for k in ("admitted", "running", "finished", "failed")}
+                if found.get("units") is not None:
+                    order.follow(found["units"])          # what each unit became (4.16 gap 8)
+                elif found.get("units_error") and found["units_error"] not in order.warnings:
+                    order.warnings.append(found["units_error"])
+                moved = before != (order.progress, order.tasks)
                 if found.get("done"):
-                    order.move(FINISHED, f"{progress['finished']} finished, {progress['failed']} failed")
+                    if not order.progress["failed"]:      # where the store did not say how each ended: all did well
+                        order.mark("Finished", only=("Released", "Running"))
+                    order.move(FINISHED, self._ended(order))
                     moved = True
                 elif found.get("aborted"):
                     order.reasons.append(f"{self.backend.name} is {found.get('state')}")
+                    order.mark("Aborted", only=("Scheduled", "Released", "Running"))
                     order.move(ABORTED)
+                    order.judge()
                     moved = True
                 if moved:
                     self._keep(order)
                     changed.append(order)
         return changed
+
+    @staticmethod
+    def _ended(order: Order) -> str:
+        """Judge the order now ended (4.16 gap 6); the note its last state carries."""
+        order.judge()
+        p = order.progress
+        counts = (f"{p['delivered']} delivered, {p['rejected']} rejected" if "delivered" in p
+                  else f"{p['finished']} finished")
+        return f"{order.outcome}: {counts}, {p['failed']} failed" + (", late" if order.late else "")
 
     def hold(self, number: int) -> Order:
         return self._command(number, RUNNING, HELD, self.backend.hold)
@@ -180,7 +198,9 @@ class Manager:
             if order.state in ACTIVE:
                 self.backend.abort(order)
             order.reasons.append("aborted on request")
+            order.mark("Aborted", only=("Scheduled", "Released", "Running"))
             order.move(ABORTED, "on request")
+            order.judge()
             self._keep(order)
             return order
 

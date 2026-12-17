@@ -6,11 +6,18 @@ scheduler (CP-SAT, plan step 8) is not between them yet, so Scheduled passes str
 the units in turn and compiles each unit's tree from the graph, once it does (plan 4.14 step 7: today it still reads a
 tree from a Policy submodel). An adapter for AAS-MAS's agents (its manager's ``POST /orders``) is to come, without
 changing AAS-MAS.
+
+What each unit became (4.16 gap 8) bt-controller does not report: its counts do not tell delivered from rejected, nor
+which unit ended how. The state store does (``StoreUnits``): bt-controller's journal holds each unit it admitted, its
+process, when, and how its tree ended; the state, the task that served it (lab:Serves) and whether it was delivered or
+rejected (D57). bt-controller runs one batch at a time, so the units of the order's Process AAS admitted since the order
+was scheduled are the order's, in the order they were admitted.
 """
 from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -20,6 +27,10 @@ from modreg.service import AasServer, b64
 from .order import Order
 
 PROCESS_INFORMATION = "https://smartproductionlab.aau.dk/ProcessInformation/1/0/Submodel"
+JOURNAL = "https://smartproductionlab.aau.dk/state/journal"
+J = "https://smartproductionlab.aau.dk/execution/journal#"
+STATE = "https://smartproductionlab.aau.dk/state"
+LAB = "https://smartproductionlab.aau.dk/semantics/"
 
 
 @dataclass
@@ -36,7 +47,7 @@ class Backend(Protocol):
 
     def check(self, order: Order) -> Checked: ...
     def submit(self, order: Order, units: list[dict]) -> None: ...
-    def progress(self, order: Order) -> dict: ...        # admitted, running, finished, failed, done, state
+    def progress(self, order: Order) -> dict: ...        # admitted, running, finished, failed, done, state; units
     def hold(self, order: Order) -> None: ...
     def unhold(self, order: Order) -> None: ...
     def abort(self, order: Order) -> None: ...
@@ -62,12 +73,58 @@ def submodel_of(aas: AasServer, shell: dict, semantic_id: str) -> dict | None:
     return None
 
 
+def _unit_status(row: dict) -> str:
+    result = row.get("result")
+    if result is None:
+        return "Running"
+    if result != "SUCCESS":
+        return "Failed"
+    if row.get("delivered") == "true":
+        return "Delivered"
+    return "Rejected" if row.get("rejected") == "true" else "Finished"
+
+
+class StoreUnits:
+    """The units a process's run admitted and how each ended, from the state store (SPARQL 1.1, Oxigraph's ``/query``)."""
+
+    def __init__(self, url: str, timeout: float = 10):
+        self.endpoint, self.timeout = f"{url.rstrip('/')}/query", timeout
+
+    def select(self, query: str) -> list[dict]:
+        request = urllib.request.Request(self.endpoint, data=urllib.parse.urlencode({"query": query}).encode(),
+                                         headers={"Accept": "application/sparql-results+json",
+                                                  "Content-Type": "application/x-www-form-urlencoded"})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                rows = json.loads(response.read())["results"]["bindings"]
+        except (OSError, ValueError, KeyError) as e:
+            raise RuntimeError(f"the state store {self.endpoint}: {e}") from e
+        return [{k: v["value"] for k, v in row.items()} for row in rows]
+
+    def units(self, process: str, since: str) -> list[dict]:
+        """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status."""
+        rows = self.select(f"""SELECT ?unit ?admitted ?result ?task ?delivered ?rejected WHERE {{
+  GRAPH <{JOURNAL}> {{ ?unit <{J}process> <{process}> ; <{J}admittedAt> ?admitted .
+    OPTIONAL {{ ?unit <{J}result> ?result }} }}
+  FILTER(?admitted >= "{since}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)
+  OPTIONAL {{ GRAPH <{STATE}> {{ ?task <{LAB}Serves> ?unit }} }}
+  OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}Delivered> ?delivered }} }}
+  OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}Rejected> ?rejected }} }}
+}} ORDER BY ?admitted ?unit""")
+        units, seen = [], set()
+        for row in rows:
+            if row["unit"] not in seen:
+                seen.add(row["unit"])
+                units.append({"unit": row["unit"], "task": row.get("task"), "status": _unit_status(row)})
+        return units
+
+
 class BtController:
     """bt-controller as an order's backend: one order at a time, as one batch."""
     name = "bt-controller"
 
-    def __init__(self, url: str, aas: AasServer, timeout: float = 10):
-        self.url, self.aas, self.timeout = url.rstrip("/"), aas, timeout
+    def __init__(self, url: str, aas: AasServer, timeout: float = 10, store: StoreUnits | None = None):
+        self.url, self.aas, self.timeout, self.store = url.rstrip("/"), aas, timeout, store
 
     # The controller's REST API.
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -102,6 +159,11 @@ class BtController:
         if order.sampling.kind != "All":
             # bt-controller admits units it mints itself; it cannot yet take facts per unit (plan 4.16, gap 5).
             found.reasons.append("bt-controller cannot take sampled units yet (plan 4.16, gap 5): sampling All only")
+        if order.goal.target == "GoodUnits":
+            # its batch replaces failed units, not rejected ones (a loop at the order's level, D51 (6))
+            found.reasons.append("bt-controller cannot start more units for the rejected ones yet: goal AllUnitsEnded only")
+        if self.store is None and order.goal.max_reject_rate is not None:
+            found.warnings.append("no state store: the rejects are not counted, so the reject rate is not judged")
         return found
 
     def submit(self, order: Order, units: list[dict]) -> None:
@@ -120,9 +182,16 @@ class BtController:
         batch, state = health.get("batch") or {}, health.get("state")
         # A unit that ended rejected succeeded too (its goal allows it): good and rejected apart need the store.
         finished, failed = batch.get("succeeded", 0), batch.get("failed", 0)
-        return {"state": state, "admitted": batch.get("admitted", 0), "running": batch.get("running", 0),
-                "finished": finished, "failed": failed,
-                "done": state == "COMPLETE", "aborted": state in ("ABORTED", "STOPPED")}
+        found = {"state": state, "admitted": batch.get("admitted", 0), "running": batch.get("running", 0),
+                 "finished": finished, "failed": failed,
+                 "done": state == "COMPLETE", "aborted": state in ("ABORTED", "STOPPED")}
+        since = next((h["at"] for h in order.history if h["state"] == "Scheduled"), None)
+        if self.store is not None and order.process and since:
+            try:
+                found["units"] = self.store.units(order.process, since)
+            except RuntimeError as e:
+                found["units_error"] = str(e)
+        return found
 
     def hold(self, order: Order) -> None:
         self._call("POST", "operations/Hold")

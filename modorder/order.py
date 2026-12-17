@@ -1,4 +1,4 @@
-"""An order, its sampling and its life (plan D56)."""
+"""An order, its sampling, its goal and its life (plan D56, 4.16 gaps 6 and 8)."""
 from __future__ import annotations
 
 import math
@@ -12,10 +12,17 @@ SCHEDULED, RELEASED, RUNNING = "Scheduled", "Released", "Running"
 FINISHED, REFUSED, ABORTED, HELD = "Finished", "Refused", "Aborted", "Held"
 ENDED = (FINISHED, REFUSED, ABORTED)
 ACTIVE = (RELEASED, RUNNING, HELD)
+FULFILLED, NOT_FULFILLED = "Fulfilled", "NotFulfilled"
 
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def instant(text: str) -> datetime:
+    """An ISO 8601 time; one without a zone is UTC."""
+    t = datetime.fromisoformat(text)
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 class OrderError(Exception):
@@ -77,6 +84,38 @@ class Sampling:
 
 
 @dataclass
+class Goal:
+    """When the order is done and when it is fulfilled (4.16 gap 6), above each unit's goal (the product's steps, then
+    delivered; or rejected: D57). AllUnitsEnded (the default, D51 (6)): every unit it started ended, rejects count;
+    GoodUnits: as many delivered as the quantity, more started for the rejects. ``max_reject_rate``: the share of
+    rejected units above which it is not fulfilled. ``objective``: what the scheduler minimizes (Makespan, Tardiness)."""
+    target: str = "AllUnitsEnded"
+    max_reject_rate: float | None = None
+    objective: str | None = None
+
+    @classmethod
+    def read(cls, data: dict | None) -> "Goal":
+        data = data or {}
+        if not isinstance(data, dict):
+            raise OrderError(400, ["goal: a JSON object"])
+        problems = [f"goal: unknown field {k}" for k in sorted(set(data) - {"target", "max_reject_rate", "objective"})]
+        goal = cls(target=data.get("target") or "AllUnitsEnded", objective=data.get("objective") or None)
+        if goal.target not in ("AllUnitsEnded", "GoodUnits"):
+            problems.append(f"goal: target is AllUnitsEnded or GoodUnits, not {goal.target}")
+        if goal.objective not in (None, "Makespan", "Tardiness"):
+            problems.append(f"goal: objective is Makespan or Tardiness, not {goal.objective}")
+        rate = data.get("max_reject_rate")
+        if rate is not None:
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 <= rate <= 1:
+                problems.append("goal: max_reject_rate is a share, from 0 to 1")
+            else:
+                goal.max_reject_rate = float(rate)
+        if problems:
+            raise OrderError(400, problems)
+        return goal
+
+
+@dataclass
 class Order:
     """What the GUI asked for, what the manager found, and where the order stands."""
     number: int
@@ -90,14 +129,17 @@ class Order:
     priority: int = 0
     instances: int = 0                    # units at once (bt-controller's horizon; 0: all, each in its turn)
     sampling: Sampling = field(default_factory=Sampling)
+    goal: Goal = field(default_factory=Goal)
     state: str = CREATED
     reasons: list[str] = field(default_factory=list)      # why it was refused or aborted
     warnings: list[str] = field(default_factory=list)
-    progress: dict = field(default_factory=dict)          # admitted, running, finished, failed
+    progress: dict = field(default_factory=dict)          # admitted, running, finished, failed; delivered, rejected
     history: list[dict] = field(default_factory=list)     # every change of state, with its time
     # The control recipe (4.16 gaps 4 and 9): a task per unit, from Scheduled on: index, line, sampled, status, and
     # once a backend reports them task, unit.
     tasks: list[dict] = field(default_factory=list)
+    outcome: str | None = None            # once ended: Fulfilled or NotFulfilled against its goal (4.16 gap 6)
+    late: bool | None = None              # once ended: whether after its due date
 
     @property
     def id_short(self) -> str:
@@ -124,6 +166,38 @@ class Order:
             if task["status"] in only:
                 task["status"] = status
 
+    def follow(self, units: list[dict]) -> None:
+        """What each unit became, from the store (4.16 gap 8): the backend's units in the order it admitted them, each
+        with its unit and task IRIs and its status (Running, or how it ended), onto the control recipe's tasks in turn;
+        and of the ended ones, how many were delivered and how many rejected."""
+        for task, unit in zip(self.tasks, units):
+            task.update({k: unit[k] for k in ("unit", "task") if unit.get(k)}, status=unit["status"])
+        ended = [u["status"] for u in units]
+        self.progress = {**self.progress, "delivered": ended.count("Delivered"), "rejected": ended.count("Rejected")}
+
+    def judge(self, at: str | None = None) -> None:
+        """Whether the order, now ended, fulfilled its goal (4.16 gap 6), why not (into its reasons), and whether it was
+        late. The delivered and rejected counts come from the store; without them the reject rate is not judged."""
+        p, at = self.progress, at or now()
+        why = []                          # an aborted order says why where it was aborted
+        if p.get("failed"):
+            why.append(f"{p['failed']} unit(s) failed: their trees did not end")
+        known = "delivered" in p
+        if self.goal.target == "GoodUnits":
+            if not known:
+                why.append("how many units were delivered is not known (no state store)")
+            elif p["delivered"] < self.quantity:
+                why.append(f"{p['delivered']} of {self.quantity} units delivered")
+        if self.goal.max_reject_rate is not None:
+            if not known:
+                self.warnings.append("the reject rate is not judged: the rejects are not known (no state store)")
+            elif p.get("finished") and p["rejected"] / p["finished"] > self.goal.max_reject_rate:
+                why.append(f"{p['rejected']} of {p['finished']} units rejected, above the {self.goal.max_reject_rate:g} "
+                           "the goal allows")
+        self.outcome = NOT_FULFILLED if why or self.state == ABORTED else FULFILLED
+        self.reasons += why
+        self.late = instant(at) > instant(self.due) if self.due else None
+
     def body(self) -> dict:
         data = asdict(self)
         data["idShort"] = self.id_short
@@ -134,10 +208,11 @@ class Order:
     def load(cls, data: dict) -> "Order":
         data = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         data["sampling"] = Sampling(**data.get("sampling", {}))
+        data["goal"] = Goal(**data.get("goal", {}))
         return cls(**data)
 
 
-REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling"}   # no nests (D57)
+REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal"}   # no nests (D57)
 
 
 def requested(number: int, order_id: str, request: dict) -> Order:
@@ -167,9 +242,14 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     except OrderError as e:
         problems += e.reasons
         sampling = Sampling()
+    try:
+        goal = Goal.read(request.get("goal"))
+    except OrderError as e:
+        problems += e.reasons
+        goal = Goal()
     if problems:
         raise OrderError(400, problems)
-    order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling,
+    order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling, goal=goal,
                   **{k: request.get(k) for k in ("line", "process", "due")},
                   priority=request.get("priority", 0), instances=request.get("instances", 0))
     order.move(CREATED)
