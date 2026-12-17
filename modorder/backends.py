@@ -63,6 +63,9 @@ def elements(submodel: dict) -> dict[str, dict]:
 
 
 PROCESS_STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/2/0/Submodel"
+# Until bt-controller compiles each unit's tree from the graph (plan 4.14 step 7) it reads the tree from this submodel
+# (its AASClient::fetchBehaviourTree); a Process AAS holds the graph only (D41), so a planned order waits for step 7.
+POLICY = "https://smartproductionlab.aau.dk/submodels/Policy/1/0"
 
 
 def submodel_of(aas: AasServer, shell: dict, semantic_id: str) -> dict | None:
@@ -156,6 +159,9 @@ class BtController:
             found.reasons.append(f"{order.process} is the process of {product}, not of {order.product}")
         if submodel_of(self.aas, shell, PROCESS_STRUCTURE) is None:
             found.reasons.append(f"{order.process} holds no precedence graph (ProcessStructure 2.0)")
+        elif submodel_of(self.aas, shell, POLICY) is None:
+            found.reasons.append("bt-controller still reads each unit's tree from a Policy submodel, which a Process AAS "
+                                 "does not hold: it runs the graph once it compiles trees from it (plan 4.14 step 7)")
         if order.sampling.kind != "All":
             # bt-controller admits units it mints itself; it cannot yet take facts per unit (plan 4.16, gap 5).
             found.reasons.append("bt-controller cannot take sampled units yet (plan 4.16, gap 5): sampling All only")

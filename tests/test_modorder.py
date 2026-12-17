@@ -13,7 +13,7 @@ import pytest
 
 from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
-from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked, StoreUnits
+from modorder.backends import POLICY, PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked, StoreUnits
 from modorder.manager import Manager
 from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, Goal, OrderError, Sampling,
                             requested)
@@ -98,14 +98,16 @@ def ref(value: str) -> dict:
 
 
 def process(aas: FakeAas, process_id: str = PROCESS, status: str = "Draft", revision: str = "0", graph: bool = True,
-            product: str = PRODUCT):
+            product: str = PRODUCT, policy: bool = True):
     info = {"id": f"{process_id}/submodels/ProcessInformation", "idShort": "ProcessInformation",
             "semanticId": {"keys": [{"value": PROCESS_INFORMATION}]}, "submodelElements": [
                 {"idShort": "Product", "value": ref(product)}, {"idShort": "Line", "value": ref(LINE)},
                 {"idShort": "RecipeRevision", "value": revision}, {"idShort": "Status", "value": status}]}
     structure = {"id": f"{process_id}/submodels/ProcessStructure", "idShort": "ProcessStructure",
                  "semanticId": {"keys": [{"value": PROCESS_STRUCTURE}]}, "submodelElements": []}
-    aas.add(process_id, *([info, structure] if graph else [info]))
+    tree = {"id": f"{process_id}/submodels/Policy", "idShort": "Policy", "semanticId": {"keys": [{"value": POLICY}]},
+            "submodelElements": []}
+    aas.add(process_id, info, *([structure] if graph else []), *([tree] if graph and policy else []))
     aas.shells[process_id]["assetInformation"] = {"assetType": "https://smartproductionlab.aau.dk/Process"}
 
 
@@ -168,6 +170,9 @@ def test_what_stops_an_order_on_bt_controller_is_said(aas):
                                                                                    "max_reject_rate": 0.1}))
     assert "goal AllUnitsEnded only" in found.reasons[0] and "no state store" in found.warnings[0]
     assert "no Process AAS" in BtController("http://bt.test", aas).check(order(process="https://example/P")).reasons[0]
+    # The graph alone: bt-controller reads a tree until it compiles one from the graph (plan 4.14 step 7).
+    process(aas, f"{PROCESS}GraphOnly", policy=False)
+    assert "plan 4.14 step 7" in BtController("http://bt.test", aas).check(order(process=f"{PROCESS}GraphOnly")).reasons[0]
 
 
 # The adapter against a controller faked over HTTP: Start, health, Reset.
@@ -527,7 +532,8 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
         pytest.skip("another test imported the installed unified_planning; PR2 needs pddl-planner's (run this file alone)")
     m = Manager(server, BtController("http://bt.test", server), Planner())
     o = m.check(m.submit({"product": PRODUCT, "quantity": 2}).number)      # no nests: the stations' (D57)
-    assert (o.state, o.reasons) == (CHECKED, [])
+    # Planned and published; refused for bt-controller only because it does not compile trees from the graph yet.
+    assert o.state == REFUSED and len(o.reasons) == 1 and "plan 4.14 step 7" in o.reasons[0]
     shell = server.shells[o.process]
     held = [server.submodels[r["keys"][0]["value"]] for r in shell["submodels"]]
     graph = read_graph({"assetAdministrationShells": [shell], "submodels": held}).graphs[0]
