@@ -18,7 +18,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE
+from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
 
 from .aas import order_environment
 from .order import Order
@@ -48,6 +48,67 @@ def line_environments(aas) -> list[dict]:
                 if (k := (ref.get("keys") or [{}])[0].get("value")) in submodels]
         envs.append({"assetAdministrationShells": [shell], "submodels": held, "conceptDescriptions": []})
     return envs
+
+
+CATALOG = f"{BASE_URL}/aas/types/"          # the type AASs (D39)
+
+
+def _linked(env: dict) -> set[str]:
+    """The assets an AAS's HierarchicalStructures names besides itself: its parts (OneDown) or what it is part of (OneUp)."""
+    shell = env["assetAdministrationShells"][0]
+    own = {shell["id"], (shell.get("assetInformation") or {}).get("globalAssetId")}
+    found = set()
+
+    def walk(elements):
+        for e in elements or []:
+            if e.get("modelType") == "Entity":
+                if e.get("globalAssetId") and e["globalAssetId"] not in own:
+                    found.add(e["globalAssetId"])
+                walk(e.get("statements"))
+            elif isinstance(e.get("value"), list):
+                walk(e["value"])
+    for sm in env.get("submodels", []):
+        if sm.get("idShort") == "HierarchicalStructures":
+            walk(sm.get("submodelElements"))
+    return found
+
+
+def on_line(envs: list[dict], line: str) -> list[dict]:
+    """What an order on ``line`` is planned on: no resource type nor any AAS of the type catalog (``/aas/types/``, D39:
+    what instances conform to; a product type AAS, what is ordered, stays),
+    and of the AASs in a hierarchy only those in the line's (its parts and theirs, whichever side names the link), so
+    that another system on the same server, or an older description of the line's equipment, is not planned on; an AAS
+    in no hierarchy (a nest, a part such as the stoppering press) is kept, and every AAS that is no resource (a product,
+    whose bill of material links its parts). Without the line on the server, only the types are left out."""
+    def resource(e):
+        return ((e["assetAdministrationShells"][0].get("assetInformation") or {}).get("assetType") or "").startswith(
+            RESOURCE_TYPE)
+
+    def catalog(e):
+        shell = e["assetAdministrationShells"][0]
+        return CATALOG in shell["id"] or ((shell.get("assetInformation") or {}).get("assetKind") == "Type" and resource(e))
+    envs = [e for e in envs if not catalog(e)]
+    ids = {e["assetAdministrationShells"][0]["id"] for e in envs}
+    if line not in ids:
+        return envs
+    by_asset = {(e["assetAdministrationShells"][0].get("assetInformation") or {}).get("globalAssetId"):
+                e["assetAdministrationShells"][0]["id"] for e in envs}
+    edges: dict[str, set[str]] = {i: set() for i in ids}
+    for e in envs:
+        here = e["assetAdministrationShells"][0]["id"]
+        for asset in _linked(e):
+            there = by_asset.get(asset, asset)
+            if there in ids and there != here:
+                edges[here].add(there)
+                edges[there].add(here)
+    reached, todo = set(), [line]
+    while todo:
+        i = todo.pop()
+        if i not in reached:
+            reached.add(i)
+            todo.extend(edges[i])
+    return [e for e in envs if (i := e["assetAdministrationShells"][0]["id"]) in reached or not edges[i]
+            or not resource(e)]
 
 
 def merged(envs: list[dict]) -> dict:

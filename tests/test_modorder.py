@@ -17,7 +17,7 @@ from modorder.backends import POLICY, PROCESS_INFORMATION, PROCESS_STRUCTURE, Bt
 from modorder.manager import Manager
 from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, Goal, OrderError, Sampling,
                             requested)
-from modorder.planning import BESIDE, Planned, Planner
+from modorder.planning import BESIDE, Planned, Planner, on_line
 from modorder.service import serve
 from modreg.service import b64
 
@@ -152,6 +152,34 @@ def test_an_ended_order_is_judged_against_its_goal():
     o = ended(order(goal={"max_reject_rate": 0.1}))                                # no store: the rate is not judged
     o.judge()
     assert o.outcome == "Fulfilled" and "the reject rate is not judged" in o.warnings[0]
+
+
+# What an order is planned on: its line (its hierarchy, either side naming the link), no types, every product.
+def test_an_order_is_planned_on_its_lines_resources_its_products_and_free_parts():
+    B = "https://smartproductionlab.aau.dk"
+
+    def env(name, asset_type, kind="Instance", parts=(), aas_id=None):
+        aas_id = aas_id or f"{B}/aas/{name}"
+        entities = [{"modelType": "Entity", "idShort": p, "globalAssetId": f"{B}/aas/{p}"} for p in parts]
+        hierarchy = {"idShort": "HierarchicalStructures", "submodelElements": [
+            {"modelType": "Entity", "idShort": "EntryNode", "globalAssetId": aas_id, "statements": entities}]}
+        return {"assetAdministrationShells": [{"id": aas_id, "idShort": name, "assetInformation": {
+            "assetKind": kind, "assetType": f"{B}/{asset_type}", "globalAssetId": aas_id}}],
+            "submodels": [hierarchy] if parts else []}
+    envs = [env("Line", "Resource/System/FillingLine", parts=("Station", "Table")),
+            env("Station", "Resource/Module/Station", parts=("Line",)),          # names its line (OneUp)
+            env("Table", "Resource/System/PlanarTable", parts=("Shuttle",)),
+            env("Shuttle", "Resource/Component/Shuttle"),
+            env("OldTable", "Resource/Module", parts=("OldShuttle",)),            # another description, not the line's
+            env("OldShuttle", "Resource/Module"),
+            env("Nest", "Resource/Nest"),                                         # in no hierarchy
+            env("Vial", "Product/VialProduct", kind="Type", parts=("Glass",)),    # what is ordered
+            env("Glass", "Product/Part", kind="Type", parts=("Vial",)),
+            env("Module", "Resource/Module", kind="Type"),                        # a resource type
+            env("ProductType", "Product", kind="Type", aas_id=f"{B}/aas/types/Product")]
+    kept = {e["assetAdministrationShells"][0]["idShort"] for e in on_line(envs, f"{B}/aas/Line")}
+    assert kept == {"Line", "Station", "Table", "Shuttle", "Nest", "Vial", "Glass"}
+    assert len(on_line(envs, f"{B}/aas/Elsewhere")) == len(envs) - 2         # no such line: only the types go
 
 
 # The bt-controller adapter's check (D56 (1) Checked): a precedence graph of the order's product.

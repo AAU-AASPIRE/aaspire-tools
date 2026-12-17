@@ -23,7 +23,7 @@ from .aas import order_environment, read_order
 from .backends import Backend
 from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, REFUSED, RELEASED, RUNNING,
                     SCHEDULED, Order, OrderError, requested)
-from .planning import line_environments
+from .planning import CATALOG, line_environments, on_line
 
 
 class Manager:
@@ -60,7 +60,7 @@ class Manager:
         found = []
         for shell in self.aas.listing("shells"):
             info = shell.get("assetInformation") or {}
-            if (info.get("assetType") or "").startswith(PRODUCT_ASSET_TYPE):
+            if (info.get("assetType") or "").startswith(PRODUCT_ASSET_TYPE) and CATALOG not in shell["id"]:
                 names = {n.get("language"): n.get("text") for n in shell.get("displayName") or []}
                 found.append({"id": shell["id"], "idShort": shell.get("idShort"),
                               "name": names.get("en") or next(iter(names.values()), None) or shell.get("idShort")})
@@ -92,7 +92,9 @@ class Manager:
             if self.planner is None:
                 reasons.append("no planner, and the order names no Process AAS")
             else:
-                planned = self.planner.plan(order, line_environments(self.aas), self.process_id(order))
+                line = order.line or getattr(self.planner, "line", None)
+                envs = line_environments(self.aas)
+                planned = self.planner.plan(order, on_line(envs, line) if line else envs, self.process_id(order))
                 reasons += planned.reasons
                 warnings += planned.warnings
                 if planned.environment is not None:
