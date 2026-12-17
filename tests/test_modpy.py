@@ -261,6 +261,12 @@ def test_a_client_puts_the_module_in_a_unit_mode_over_opc_ua():
             assert refused.value.answer.error_id == ErrorId.NOT_READY
             with pytest.raises(ValueError):
                 await module.set_mode(4)
+            await module.put_in_mode(UnitMode.MAINTENANCE, timeout=10)       # stopped first, then set
+            assert (module.state, module.mode) == (ModuleState.STOPPED, UnitMode.MAINTENANCE)
+            await module.put_in_mode(UnitMode.PRODUCTION, timeout=10)
+            await module.bring_to_execute(timeout=10)
+            await module.bring_to_stopped(timeout=10)
+            assert (module.state, module.mode) == (ModuleState.STOPPED, UnitMode.PRODUCTION)
         finally:
             await link.stop()
 

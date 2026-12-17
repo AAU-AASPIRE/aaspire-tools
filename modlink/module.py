@@ -179,6 +179,27 @@ class Module:
         if self.state != ModuleState.EXECUTE:
             raise RuntimeError(f"{self.root} did not reach Execute (state {self.state})")
 
+    async def bring_to_stopped(self, timeout: float = 120.0) -> None:
+        """Stop the module (its Stopping procedure runs), or clear it from Aborted, to Stopped."""
+        for _ in range(3):
+            state = await self.wait_state(ModuleState.STOPPED, ModuleState.IDLE, ModuleState.EXECUTE,
+                                          ModuleState.ABORTED, timeout=timeout)
+            if state == ModuleState.STOPPED:
+                return
+            await self.command("Clear" if state == ModuleState.ABORTED else "Stop")
+            await self.link.wait_for(self.root, self.paths.module_state(), lambda v, s=state: as_int(v) != s, timeout)
+        if self.state != ModuleState.STOPPED:
+            raise RuntimeError(f"{self.root} did not reach Stopped (state {self.state})")
+
+    async def put_in_mode(self, mode: int, timeout: float = 120.0) -> None:
+        """The module in the unit mode ``mode``: stopped first unless it is in that mode already (it is
+        changed only while Stopped), and left Stopped."""
+        if self.mode == int(mode):
+            return
+        await self.bring_to_stopped(timeout)
+        await self.set_mode(mode)
+        await self.link.wait_for(self.root, self.paths.module_mode(), lambda v: as_int(v) == int(mode), timeout)
+
     async def run(self, skill: str, *params: float, timeout: float | None = 120.0) -> Run:
         """Start a skill and wait until it has succeeded, failed or been aborted.
 
