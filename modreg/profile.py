@@ -89,13 +89,16 @@ JSON = {"BOOL": "boolean", "LREAL": "number", "WSTRING": "string"}       # every
 SKILL_STATES = "0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted"
 MODULE_STATES = "1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting"
 ERROR_CODES = {"PreconditionViolated": 1, "InvariantViolated": 2, "Timeout": 3, "NotReady": 4, "NotPermitted": 5,
-               "Busy": 6, "Interrupted": 7, "OutOfRange": 8}
+               "Busy": 6, "Interrupted": 7, "OutOfRange": 8, "WrongMode": 9}
 ERRORS = "0 none, " + ", ".join(f"{code} {name}" for name, code in ERROR_CODES.items())
 # The concepts of the two values every resource of the lab has.
 MODULE_STATE = "https://w3id.org/2026/apex/semantic/state/operational"
 # The rules a generated module is built by (docs/module-rules.md); 2 adds parallel blocks and decisions to 1.
 RULES = f"{BASE_URL}/rules/module/2"
 OCCUPIED = "https://w3id.org/2026/apex/semantic/state/occupied"
+# The PackML unit mode the module is in (ISA-TR88.00.02): a client's Start is refused outside a skill's modes.
+UNIT_MODE = "https://w3id.org/2026/apex/semantic/state/mode"
+UNIT_MODES = "1 Production, 2 Maintenance, 3 Manual"
 # What a skill can be told: a command means the same on every skill (ontology/Vocabulary/commands.ttl).
 COMMAND = f"{BASE_URL}/skill"
 # The variables of the skill protocol (the session, the answer), not parameters of the skill: the
@@ -698,12 +701,13 @@ class Describer:
         occupation are data points."""
         spec, made = self.spec, {}
 
-        def control(name: str, meaning: str, about: str, key: str, node: str, procedure: str | None = None):
+        def control(name: str, meaning: str, about: str, key: str, node: str, procedure: str | None = None,
+                    parameters: dict[str, Parameter] | None = None, inputs=()):
             here = ((SMC, name),)
             skill = model.ModuleSkill(description=about)
             skill.supplemental_semantic_ids = [f"{COMMAND}/ModuleControl", meaning]
             start = self.command(arso.Start(), "Start", SKILLS, (*here, (SMC, "Start")), f"{COMMAND}/Start", about, key,
-                                 node, says=[meaning])
+                                 node, parameters=parameters, inputs=inputs, says=[meaning])
             if procedure in spec.procedures:
                 start.Steps = self.steps(procedure, spec.procedures[procedure], f"/Procedures/{procedure}",
                                          f"Procedure_{procedure}", f"{BASE_URL}/procedures/{procedure}", SKILLS,
@@ -722,6 +726,13 @@ class Describer:
                     f"Module_{m}", f"/Module/{m}", procedures.get(m))
         state = self.property("Module_State", "/Module/State", "USINT", f"PackML state: {MODULE_STATES}")
         self.observe("PackMLState", state, MODULE_STATE, f"PackML state of the module: {MODULE_STATES}")
+        # The unit mode: changed by the occupant while the module is Stopped.
+        wanted = Parameter(type="UINT", minimum=1, maximum=3, default=1, description=f"The unit mode: {UNIT_MODES}")
+        control("SetMode", f"{UNIT_MODE}/SetMode", "Set the PackML unit mode of the module; only while it is Stopped.",
+                "Module_SetMode", "/Module/SetMode", parameters={"Mode": wanted},
+                inputs=[self.variable("Mode", "xs:unsignedByte", f"The unit mode: {UNIT_MODES}", pr=wanted)])
+        mode = self.property("Module_Mode", "/Module/Mode", "USINT", f"PackML unit mode: {UNIT_MODES}")
+        self.observe("PackMLMode", mode, UNIT_MODE, f"PackML unit mode of the module: {UNIT_MODES}")
         return made
 
     # Submodels -------------------------------------------------------------------------------

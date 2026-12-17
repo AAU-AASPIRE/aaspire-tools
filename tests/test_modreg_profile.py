@@ -36,7 +36,7 @@ def children(element: dict) -> list[dict]:
     return [c for c in held if isinstance(c, dict) and "modelType" in c] if isinstance(held, list) else []
 
 
-CONTROL = ["Occupy", "Release", "Reset", "Start", "Stop", "Abort", "Clear"]       # the module's own commands
+CONTROL = ["Occupy", "Release", "Reset", "Start", "Stop", "Abort", "Clear", "SetMode"]   # the module's own commands
 
 
 def submodel(env: dict, id_short: str) -> dict:
@@ -378,6 +378,12 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
         action = resolve(envs, at(held, "Start", "InterfaceReference")["value"])
         assert at(action, "forms", "href")["value"] == f"{root}/1:{node}"
         assert variables(at(held, "Start", "Start"), "outputVariables") == ["Accepted", "ErrorID"]
+    # SetMode takes the unit mode after the session, as the module's method takes it (RD_2, a Byte).
+    assert variables(at(skills, "SetMode", "Start", "Start"), "inputVariables") == ["Session", "Mode"]
+    action = resolve(envs, at(skills, "SetMode", "Start", "InterfaceReference")["value"])
+    arguments = children(at(action, "input", "properties"))
+    assert [(a["idShort"], at(a, "title")["value"]) for a in arguments] == [("RD_1", "Session"), ("RD_2", "Mode")]
+    assert ids(at(skills, "SetMode"))[2:] == ["https://w3id.org/2026/apex/semantic/state/mode/SetMode"]
     assert ids(at(skills, "Reset"))[2:] == ["https://w3id.org/2026/apex/semantic/state/operational/Reset"]
     assert ids(at(skills, "Occupy"))[2:] == [f"{BASE}/skills/Occupy"]
     # What the module runs itself while resetting and stopping are the steps of Reset and of Stop.
@@ -395,7 +401,7 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
         profiles.describe(ModuleSpec.model_validate(data), "pi")
     # Its state and its occupation are data points, as are the states of those steps.
     data = fields(env)
-    assert {"PackMLState", "OccupationState", "Procedure_Resetting_RetractPiston_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
+    assert {"PackMLState", "PackMLMode", "OccupationState", "Procedure_Resetting_RetractPiston_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
     assert {data["PackMLState"]["series"], data["Procedure_Stopping_Home_ErrorID"]["series"]} == {"State/Module", "State/Procedures"}
     values = expected_values(spec, expected(spec, "pi"))
     assert values["Resetting.RetractPiston.UaPath"].strip('"') == "/Procedures/Resetting/RetractPiston"
