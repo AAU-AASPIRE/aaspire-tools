@@ -1030,6 +1030,7 @@ def _collect(found: set, terms, mode: str) -> None:
 
 
 OCCUPYING = f"{c.LAB}Occupying"
+RELEASING = f"{c.LAB}Releasing"
 OCCUPIED_BY = f"{c.LAB}OccupiedBy"
 TASK = f"{c.LAB}Task"                             # what the occupant stands for (draft 16, D50)
 IMPLIED = "(implied)"
@@ -1055,11 +1056,12 @@ def _product_types() -> frozenset:
 def _implied_occupancy(aas: str, meaning: Optional[str], subjects: tuple, path: str
                        ) -> tuple[Optional[Condition], Optional[RuntimeSubject]]:
     """The occupancy rule (D45, section 17.4): whoever runs a skill on a resource has occupied it, so every capability but
-    Occupying has the Invariant ``OccupiedBy(this resource) = occupant``, the resource its subject that is its own AAS and
+    Occupying and Releasing has the Invariant ``OccupiedBy(this resource) = occupant`` (Releasing ends the occupancy, so it
+    cannot hold while Releasing runs; its Pre has the releaser hold it), the resource its subject that is its own AAS and
     the occupant its run-time subject standing for ``lab:Task`` (draft 16, D50: the task, not the unit). It is read as the
     last term of the Invariant, where the model has not written it. A capability with a unit subject but no occupant gets
     one, last, returned beside the term; a capability with neither has none."""
-    if meaning == OCCUPYING:
+    if meaning in (OCCUPYING, RELEASING):
         return None, None
     resource = next((i for i, s in enumerate(subjects) if isinstance(s, FixedSubject) and s.target == aas), None)
     if resource is None:
