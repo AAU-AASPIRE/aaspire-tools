@@ -584,8 +584,8 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     inputs = [f"{item}_{s}" for item, eq in spec.equipment.items() for s in eq.inputs]
     assert {"PackMLState", "OccupationState", *inputs} <= set(points)
     assert {points[name]["series"] for name in inputs} == {f"Measurements/{item}" for item, eq in spec.equipment.items() if eq.inputs}
-    # A field is a decimal and the concept it stands for (its supplemental id).
-    # A field is a decimal, but the module's PackML state and unit mode, written by name (as the stations' are).
+    # A field is a decimal, but the module's PackML state and unit mode, written by name (as the stations' are),
+    # and the concept it stands for (its supplemental id).
     named = {"PackMLState", "PackMLMode"}
     assert all(d["valueType"] == ("xs:string" if n in named else "xs:decimal") and ids(d)[0] == RECORD_FIELD
                and len(ids(d)) == 2 for n, d in points.items())
@@ -598,6 +598,8 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     # waits for the database to acknowledge it (no WriteMode: Synchronous, the default).
     assert at(target, "WriteMode")["value"] == "Asynchronous"
     assert "WriteMode" not in names(at(data, "State", "Module", "Segments", "Live", "InfluxDb2Target"))
+    # The module's own series, with strings, in a measurement of its own (not beside state_module's numbers).
+    assert at(data, "State", "Module", "Segments", "Live", "InfluxDb2Target", "Measurement")["value"] == "module_state"
     # Beside the series, where the module and its points are.
     assert names(at(data, "Measurements"))[-1] == "Coordinates"
     # Every field has a source: the property of the interface that publishes it.
@@ -623,6 +625,7 @@ def test_the_dmp_reads_the_mappings_as_written(stoppering_all):
     # The module's state and mode by name, in capitals, as the stations write theirs.
     assert 'PackMLState = named("PackMLState", sources.PackMLState),' in lua and '[6] = "EXECUTE"' in lua
     assert 'PackMLMode = named("PackMLMode", sources.PackMLMode),' in lua and '[3] = "MANUAL"' in lua
+    assert 'if type(value) ~= "number" then return nil end' in lua           # JSON null is no state
 
 
 def test_every_reference_resolves(stoppering_all):

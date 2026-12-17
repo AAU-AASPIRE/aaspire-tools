@@ -108,6 +108,11 @@ PACKML_STATE_NAMES = {0: "UNDEFINED", 1: "CLEARING", 2: "STOPPED", 3: "STARTING"
                       12: "UNHOLDING", 13: "SUSPENDING", 14: "UNSUSPENDING", 15: "RESETTING", 16: "COMPLETING",
                       17: "COMPLETE"}
 UNIT_MODE_NAMES = {0: "INVALID", 1: "PRODUCTION", 2: "MAINTENANCE", 3: "MANUAL"}
+# A series' InfluxDB measurement is its group and name (``state_<skill>``), but the module's own: its state
+# and mode are strings since 17 Dec, and InfluxDB keeps a field's type per measurement, so they are written
+# to a measurement of their own (as aas-model's stations write ``station_state``), not beside the numbers
+# of ``state_module`` that modules registered before still write.
+MEASUREMENTS = {("State", "Module"): "module_state"}
 # What a skill can be told: a command means the same on every skill (ontology/Vocabulary/commands.ttl).
 COMMAND = f"{BASE_URL}/skill"
 # The variables of the skill protocol (the session, the answer), not parameters of the skill: the
@@ -790,7 +795,7 @@ class Describer:
         # is a decimal (a skill's state and counts as their number, a Boolean as 0 or 1), the module's
         # PackML state and unit mode a string (by name); what it shows is its supplemental semantic id.
         made = {group: {series: time_series(
-                    name=f"{series} ({group})", measurement=f"{group}_{series}".lower(),
+                    name=f"{series} ({group})", measurement=MEASUREMENTS.get((group, series), f"{group}_{series}".lower()),
                     description=SERIES_ABOUT.get(series, SERIES_ABOUT[group]).format(series=series),
                     fields={name: record_field("xs:string" if name in self.named else "xs:decimal", concept=concept,
                                                description=title)
@@ -838,7 +843,9 @@ class Describer:
                                         for name, names in named.items())
                     number += ("-- A state or mode by name, in capitals (an unknown number as it is)\n"
                                f"local NAMES = {{\n{tables}\n}}\n"
-                               "local function named(field, value)\n    if value == nil then return nil end\n"
+                               "local function named(field, value)\n"
+                               "    if type(value) == \"string\" then return value end\n"
+                               "    if type(value) ~= \"number\" then return nil end      -- none, or JSON null\n"
                                "    return NAMES[field][value] or tostring(value)\nend\n\n")
                 mappings.append(mapping_configuration(
                     id_short=f"{group}_{series}",
