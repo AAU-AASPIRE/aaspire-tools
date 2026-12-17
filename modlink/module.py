@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .aas import Resource
-from .codes import MODULE_COMMANDS, SKILL_COMMANDS, SKILL_ENDS, ModuleState, SkillState, as_int
+from asyncua import ua
+
+from .codes import MODULE_COMMANDS, SKILL_COMMANDS, SKILL_ENDS, UNIT_MODE_NAMES, ModuleState, SkillState, as_int
 from .link import Answer, Change, Link
 
 ERROR_WAIT = 1.0
@@ -69,6 +71,9 @@ class Paths:
     def module_state(self) -> str:
         return (self.resource.module_state if self.resource else "") or "Module/State"
 
+    def module_mode(self) -> str:
+        return (self.resource.module_mode if self.resource else "") or "Module/Mode"
+
     def skill_command(self, skill: str, command: str) -> str:
         link = self.resource.skills.get(skill) if self.resource else None
         if self.resource and link is None:
@@ -101,6 +106,11 @@ class Module:
         return as_int(self.value(self.paths.module_state()))
 
     @property
+    def mode(self) -> int:
+        """The PackML unit mode (``UnitMode``); -1 if the module does not show one."""
+        return as_int(self.value(self.paths.module_mode()))
+
+    @property
     def occupied(self) -> bool:
         return bool(self.value(self.paths.occupation("Occupied")))
 
@@ -131,6 +141,14 @@ class Module:
         if command not in MODULE_COMMANDS:
             raise ValueError(f"unknown module command '{command}'")
         return await self.call(self.paths.module_command(command), check=check)
+
+    async def set_mode(self, mode: int, check: bool = True) -> Answer:
+        """Put the module in a unit mode (``UnitMode``): only its occupant, only while it is Stopped."""
+        if as_int(mode) not in UNIT_MODE_NAMES:
+            raise ValueError(f"unknown unit mode '{mode}'")
+        # The module takes the mode as a Byte (USINT).
+        return await self.call(self.paths.module_command("SetMode"), ua.Variant(int(mode), ua.VariantType.Byte),
+                               check=check)
 
     async def skill(self, skill: str, command: str, *params: float, check: bool = True) -> Answer:
         if command not in SKILL_COMMANDS:
