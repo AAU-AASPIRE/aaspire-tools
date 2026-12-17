@@ -9,7 +9,7 @@ one test suite, one version.
 
 | | Package | Pillar | What it does |
 | --- | --- | --- | --- |
-| <img src=".github/icons/modlib.png" alt="" width="40"> | `ModLib/` | Reconfiguration | The 4diac project of the module-independent IEC 61499 types (package `modlib`): the module's PackML state manager and occupation, the skill core and run, flow blocks, parameters, IO routing, adapters. `stdtypes/` holds the standard types every generated project declares |
+| <img src=".github/icons/modlib.png" alt="" width="40"> | `ModLib/` | Reconfiguration | The 4diac project of the module-independent IEC 61499 types (package `modlib`): the module's PackML state manager, unit mode and occupation, the skill core and run, flow blocks, parameters, IO routing, adapters. `stdtypes/` holds the standard types every generated project declares |
 | <img src=".github/icons/modgen.png" alt="" width="40"> | `modgen` | Reconfiguration | Generates a module's 4diac project (equipment IO, skill primitives, module level skills, system) from its spec |
 | <img src=".github/icons/modreg.png" alt="" width="40"> | `modreg` | Integration | Builds, checks, derives and publishes the AASs of modules, products and processes; the registration and skill service that matches required against offered capabilities |
 | <img src=".github/icons/modplan.png" alt="" width="40"> | `modplan` | Planning | Plans new skills for a module from its Capability Description: HTN planning with goal regression, parallel steps and a checker; PDDL and HDDL exported |
