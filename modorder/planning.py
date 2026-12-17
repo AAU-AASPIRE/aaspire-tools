@@ -2,15 +2,18 @@
 
 The product's Bill of Process and the order's high-level inputs are all it starts from: the Production Sequence gives
 one process per step, refining it (the Process AAS before planning, as aas-model's ``process_from_product`` makes it);
-pddl-planner plans one unit with PR2 (FOND) on the line's AASs to the goal the steps give, the unit starting in the
-supply nest that holds the material the product's bill of material names and ending delivered or rejected (D57: the
+pddl-planner plans one unit on the line's types to the goal the steps give (D58: PDDL 2.1, the cheapest plan by the
+capabilities' nominal durations, ENHSP's optimal search; interchangeable instances, a shuttle type's, as one, which
+instance runs a role being the scheduler's; the line at rest, not the store's state), the unit starting in the
+supply nest that holds the material the product's bill of material names and ending delivered, or rejected after an
+outcome the cheapest plan did not assume, each such continuation planned where it may happen (D57: the
 stations own their nests, the order names none; no such supply nest, and the order is refused); its exporter writes the
-policy as the flat precedence graph (D54) into that Process AAS: the processes that carry out the steps keep their
+plan as the flat precedence graph (D54) into that Process AAS: the processes that carry out the steps keep their
 ``Refines``, the others (loads, moves, Occupying, Releasing) are the line's. That graph is what the scheduler and the
 controller work from; a task's behaviour tree is compiled from it, not stored in the Process AAS.
 
 pddl-planner is found beside aaspire-tools (``../pddl-planner``, as the workspace clones it) with its vendored
-unified-planning and PR2: it depends on aaspire-tools, so aaspire-tools cannot depend on it.
+unified-planning and its engines: it depends on aaspire-tools, so aaspire-tools cannot depend on it.
 """
 from __future__ import annotations
 
@@ -130,9 +133,46 @@ def steps_of(product: dict) -> dict[str, str]:
     return {}
 
 
+def _capabilities(env: dict) -> frozenset[str]:
+    """The meanings of the capabilities an AAS offers (its Capability elements' semantic and supplemental ids)."""
+    found = set()
+
+    def walk(elements):
+        for e in elements or []:
+            if e.get("modelType") == "Capability":
+                found.update(k["value"] for ref in [e.get("semanticId"), *e.get("supplementalSemanticIds", [])] if ref
+                             for k in ref.get("keys", []))
+            if isinstance(e.get("value"), list):
+                walk(e["value"])
+    for submodel in env.get("submodels", []):
+        if submodel.get("idShort") == "CapabilityDescription":
+            walk(submodel.get("submodelElements"))
+    return frozenset(found)
+
+
+def representatives(envs: list[dict]) -> list[dict]:
+    """The line on types (D58): of instances that are interchangeable, the same type (derivedFrom) offering the same
+    capabilities (at least one), only the first by id; the others, and everything else, as they are. The plan's roles
+    are then filled per unit by the scheduler (D47), not by the planner. Nests share a type but offer nothing and play
+    different parts (supply, good, reject): all stay."""
+    seen, kept = set(), []
+    for env in sorted(envs, key=lambda e: e["assetAdministrationShells"][0]["id"]):
+        shell = env["assetAdministrationShells"][0]
+        offered = _capabilities(env)
+        derived = next((k["value"] for k in (shell.get("derivedFrom") or {}).get("keys", [])), None)
+        if shell.get("assetInformation", {}).get("assetKind") == "Instance" and derived and offered:
+            if (derived, offered) in seen:
+                continue
+            seen.add((derived, offered))
+        kept.append(env)
+    return kept
+
+
 class Planner:
-    """pddl-planner as the order manager's planner."""
-    name = "pddl-planner (PR2, FOND)"
+    """pddl-planner as the order manager's planner. ``store`` is kept for the callers; the plan is made on the line at
+    rest (D58), so it is not read."""
+    name = "pddl-planner (PDDL 2.1, ENHSP)"
+    engine = "enhsp-opt"
 
     def __init__(self, root: Path | str | None = None, store: str | None = None, line: str = LINE):
         self.root, self.store, self.line = Path(root) if root else BESIDE, store, line
@@ -194,19 +234,14 @@ class Planner:
         try:
             export, goal, problem = self._load()
             from modplan.execution import read
-            line = [*envs, order_environment(order)]
+            line = [*representatives(envs), order_environment(order)]
             reading = read(merged(line))
             source = goal.supply_nest(reading, product)          # the material check (D57)
             steps = goal.product_steps(reading, product, delivered=True)
-            initial = {}
-            if self.store:
-                from pddl_planner.execution.snapshot import http_select, snapshot
-                initial = snapshot(http_select(f"{self.store.rstrip('/')}/query"), line)
-            initial[(problem.UNIT_KEY, LAB + "HeldBy")] = source
-            compiled = problem.compile_problem(reading, line, product, initial, formalism=problem.FOND, steps=steps)
-            policy = problem.solve_policy(compiled)
-            exported = export.export_policy(compiled, policy, line, reading,
-                                            self.skeleton(order, process_id, product, steps))
+            initial = {(problem.UNIT_KEY, LAB + "HeldBy"): source}
+            segments = export.plan_branches(lambda assume: problem.compile_problem(
+                reading, line, product, initial, formalism=problem.PDDL21_NUMERIC, steps=steps, assume=assume), self.engine)
+            exported = export.export_branches(segments, line, reading, self.skeleton(order, process_id, product, steps))
         except Exception as e:          # the planner's refusals and failures: the order cannot be run as asked
             return Planned(reasons=[f"{self.name}: {type(e).__name__}: {e}"])
         found.process, found.environment = process_id, exported.environment

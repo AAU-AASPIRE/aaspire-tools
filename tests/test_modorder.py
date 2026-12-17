@@ -530,12 +530,29 @@ def test_the_http_api(aas):
         server.shutdown()
 
 
-# The order's Process AAS, planned with pddl-planner on the whole example line (beside aaspire-tools, PR2 built).
-def _pr2() -> bool:
-    return (BESIDE / "third_party/unified-planning/unified_planning/engines/up_pr2/pr2/builds/release64/bin/downward").is_file()
+# The order's Process AAS, planned with pddl-planner on the whole example line (beside aaspire-tools; ENHSP needs java).
+def _enhsp() -> bool:
+    import shutil
+    return (BESIDE / "pddl_planner").is_dir() and shutil.which("java") is not None
 
 
-@pytest.mark.skipif(not _pr2(), reason="pddl-planner with a built PR2 is not beside aaspire-tools")
+def test_interchangeable_instances_are_planned_on_as_one_and_nests_all_stay():
+    from modorder.planning import representatives
+    from aas_model.id_injector import inject_ids
+    from aas_model.resource_instances.nests import NESTS
+    from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1, planar_shuttle_2
+    from modreg import model
+
+    def built(make):
+        asset = make()
+        inject_ids(asset)
+        return model.environment(asset)
+    envs = [built(planar_shuttle_2), built(planar_shuttle_1), *(built(f) for f in NESTS)]
+    kept = sorted(e["assetAdministrationShells"][0]["idShort"] for e in representatives(envs))
+    assert kept == sorted(["planarTableShuttle1AAS", *(f().id_short for f in NESTS)])     # the first shuttle by id
+
+
+@pytest.mark.skipif(not _enhsp(), reason="pddl-planner is not beside aaspire-tools, or no java for ENHSP")
 def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests():
     from pathlib import Path
     from aas_model.constants import BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
@@ -562,7 +579,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
         server.publish(model.environment(asset))
     loaded = sys.modules.get("unified_planning")
     if loaded is not None and "third_party" not in loaded.__file__:
-        pytest.skip("another test imported the installed unified_planning; PR2 needs pddl-planner's (run this file alone)")
+        pytest.skip("another test imported the installed unified_planning; the planner needs pddl-planner's (run this file alone)")
     m = Manager(server, BtController("http://bt.test", server), Planner())
     o = m.check(m.submit({"product": PRODUCT, "quantity": 2}).number)      # no nests: the stations' (D57)
     # Planned and published, and bt-controller can run it: it compiles each unit's tree from the graph (4.14 step 7).
@@ -573,6 +590,9 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
     assert refines == {"Filling", "Stoppering", "Capping", "Capture"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
+    # The cheapest plan (D58): one move to each station, none there and back; a continuation's move to reject the unit.
+    moves = sorted(p.rsplit("/", 1)[-1] for p in graph.processes if p.rsplit("/", 1)[-1].startswith("MoveToPosition"))
+    assert len(moves) == 6 + 2
     assert not [s for s in server.shells.values()
                 if (s.get("assetInformation") or {}).get("assetType") == BATCH_ASSET_TYPE and s["id"] == o.process]
     assert (shell.get("assetInformation") or {}).get("assetType") == PROCESS_ASSET_TYPE
