@@ -744,7 +744,8 @@ class Describer:
         wanted = Parameter(type="UINT", minimum=1, maximum=3, default=1, description=f"The unit mode: {UNIT_MODES}")
         control("SetMode", f"{UNIT_MODE}/SetMode", "Set the PackML unit mode of the module; only while it is Stopped.",
                 "Module_SetMode", "/Module/SetMode", parameters={"Mode": wanted},
-                inputs=[self.variable("Mode", "xs:unsignedByte", f"The unit mode: {UNIT_MODES}", pr=wanted)])
+                inputs=[self.variable("Mode", "xs:unsignedByte", f"The unit mode: {UNIT_MODES}", UNIT_MODE, pr=wanted,
+                                      value=wanted.default)])
         mode = self.property("Module_Mode", "/Module/Mode", "USINT", f"PackML unit mode: {UNIT_MODES}")
         self.observe("PackMLMode", mode, UNIT_MODE, "PackML unit mode of the module, by name (PRODUCTION, "
                      "MAINTENANCE, MANUAL)", names=UNIT_MODE_NAMES)

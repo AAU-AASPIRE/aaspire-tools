@@ -380,6 +380,8 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
         assert variables(at(held, "Start", "Start"), "outputVariables") == ["Accepted", "ErrorID"]
     # SetMode takes the unit mode after the session, as the module's method takes it (RD_2, a Byte).
     assert variables(at(skills, "SetMode", "Start", "Start"), "inputVariables") == ["Session", "Mode"]
+    mode = at(skills, "SetMode", "Start", "Start")["inputVariables"][1]["value"]
+    assert mode["value"] == "1" and ids(mode)[0] == "https://w3id.org/2026/apex/semantic/state/mode"   # Production
     action = resolve(envs, at(skills, "SetMode", "Start", "InterfaceReference")["value"])
     arguments = children(at(action, "input", "properties"))
     assert [(a["idShort"], at(a, "title")["value"]) for a in arguments] == [("RD_1", "Session"), ("RD_2", "Mode")]
