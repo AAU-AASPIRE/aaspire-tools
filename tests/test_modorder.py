@@ -215,12 +215,14 @@ class FakeController(BaseHTTPRequestHandler):
 
     def do_GET(self):          # noqa: N802
         self._send({**self.state, "status": "ok"})
+        if self.state["state"] == "RESETTING":          # a Reset takes a moment, as bt-controller's does
+            self.state.update(state="IDLE")
 
     def do_POST(self):         # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         self.calls.append((self.path, body))
         if self.path == "/operations/Reset":
-            self.state.update(state="IDLE")
+            self.state.update(state="RESETTING")
         if self.path == "/operations/Start":
             self.state.update(state="EXECUTE", batch={"quantity": body["Quantity"], "admitted": 1, "running": 1,
                                                       "succeeded": 0, "failed": 0})

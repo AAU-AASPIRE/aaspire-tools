@@ -15,6 +15,7 @@ was scheduled are the order's, in the order they were admitted.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -120,6 +121,9 @@ class StoreUnits:
         return units
 
 
+RESET_POLLS = 50                    # 10 s for bt-controller to reset after a batch
+
+
 class BtController:
     """bt-controller as an order's backend: one order at a time, as one batch."""
     name = "bt-controller"
@@ -171,7 +175,11 @@ class BtController:
         state = self.health().get("state")
         if state in ("COMPLETE", "STOPPED"):
             self._call("POST", "operations/Reset")
-            state = self.health().get("state")
+            for _ in range(RESET_POLLS):             # it resets in a moment: until it is IDLE
+                state = self.health().get("state")
+                if state == "IDLE":
+                    break
+                time.sleep(0.2)
         if state != "IDLE":
             raise RuntimeError(f"bt-controller is {state}, not IDLE: it runs another batch")
         self._call("POST", "operations/Start", {"Process": order.process, "Quantity": order.quantity,
