@@ -16,7 +16,9 @@ describes a FORTE module, from a module spec made here:
   found by its asset id) and the flyways (co-managed, meaning Flyway). Its coordinates (ARSO 0.13)
   are the root of a line's: the table's base, and each flyway's centre relative to it (the layout a
   configurator draws); its Parameters the frame the flyways are in (Columns, Rows, FlywaySize), as
-  the PMC is set up. A shuttle's coordinate, its xbot, is relative to the table's base and follows
+  the PMC is set up, and how the shuttles move (Speed, Acceleration, TurnSpeed, TurnAcceleration) with the
+  formula a leg's expected time is quoted by (TravelTime, over the route graph's time ``Route``: the table's
+  transport agent reads them and quotes with them). A shuttle's coordinate, its xbot, is relative to the table's base and follows
   the pose the controller measures (Equipment/Xbot/X, Y, Rz).
 
 Nothing of it is FORTE's: no rule set and no record of a program. The errors are the module
@@ -55,6 +57,10 @@ FLYWAY = 240.0                     # mm, a flyway's side
 ERRORS = {"Blocked": 20, "XbotFault": 21, "PmcError": 22, "MotionTimeout": 23, "ProcedureFailed": 24,
           "NotOnTable": 25, "AngleNotAllowed": 26, "PmcNotConnected": 27, "XbotNotDetected": 28,
           "XbotCrooked": 29, "MotionDeviated": 30}
+# A leg's expected time: the route graph's time from dock to dock (``Route``: its moves at Speed and Acceleration,
+# its turns at TurnSpeed and TurnAcceleration) with slack (the transport agent's learned factor stands for
+# TravelSlack between two stations it has moved between).
+TRAVEL_TIME = "Route * TravelSlack + TravelOverhead"
 POSE = {"X": ("mm", 0.0, 10000.0, "Where to go along the table's X axis"),
         "Y": ("mm", 0.0, 10000.0, "Where to go along the table's Y axis"),
         "Rz": ("deg", -180.0, 180.0, "How the shuttle is to be turned about Z")}
@@ -71,6 +77,14 @@ class Table:
     endpoint: str = "opc.tcp://localhost:4840/"
     namespace: int = 2                     # the index of NAMESPACE on that server
     flyway: float = FLYWAY                 # mm, a flyway's side
+    # How the shuttles move, as the controller drives them (its defaults: 0.5 m/s, 2 m/s^2, 3 rad/s, 10 rad/s^2)
+    speed: float = 500.0                   # mm/s
+    accel: float = 2000.0                  # mm/s^2
+    turn_speed: float = 171.9              # deg/s
+    turn_accel: float = 573.0              # deg/s^2
+    slack: float = 1.3                     # a leg takes the route graph's time this many times (live, 7 Dec: 1.16-1.31)
+    overhead: float = 0.0                  # s more per leg
+    travel_time: str = TRAVEL_TIME         # a leg's expected time (s), over Route and the parameters
 
     @property
     def flyways(self) -> list[tuple[int, int]]:
@@ -199,13 +213,23 @@ def table_coordinates(table: Table) -> Coordinates:
 def table_parameters(table: Table) -> settings.Parameters:
     """The table's frame as its PMC is set up: columns by rows of flyway positions, and the flyways'
     size. Only Planar Motor's tool changes it; the AAS has it from the controller, and nothing writes
-    it back. Which positions hold a flyway, the flyways' coordinates say."""
+    it back. Which positions hold a flyway, the flyways' coordinates say. Then how the shuttles move and
+    the formula a leg's time is quoted by (the table's transport agent reads them)."""
     def entry(name: str, value, value_type: str, unit: str, description: str) -> settings.ParameterEntry:
         return settings.ParameterEntry(id_short=name, description=description, Unit=settings.Unit(value=unit) if unit else None,
                                        Value=settings.Value(value=text(value), value_type=value_type))
     entries = [entry("Columns", table.columns, "xs:int", "", "Flyway positions along the table's X axis (a position may hold none)"),
                entry("Rows", table.rows, "xs:int", "", "Flyway positions along the table's Y axis (a position may hold none)"),
-               entry("FlywaySize", table.flyway, "xs:double", "mm", "A flyway's side")]
+               entry("FlywaySize", table.flyway, "xs:double", "mm", "A flyway's side"),
+               entry("Speed", table.speed, "xs:double", "mm/s", "A shuttle's speed along a straight move"),
+               entry("Acceleration", table.accel, "xs:double", "mm/s^2", "A shuttle's acceleration and braking"),
+               entry("TurnSpeed", table.turn_speed, "xs:double", "deg/s", "A shuttle's speed turning about Z"),
+               entry("TurnAcceleration", table.turn_accel, "xs:double", "deg/s^2", "A shuttle's acceleration turning"),
+               entry("TravelSlack", table.slack, "xs:double", "", "A leg takes the route graph's time this many times "
+                     "(the transport agent learns it for each two stations from its legs)"),
+               entry("TravelOverhead", table.overhead, "xs:double", "s", "Seconds more per leg"),
+               entry("TravelTime", table.travel_time, "xs:string", "s", "A leg's expected time, a formula over Route "
+                     "(the route graph's seconds from dock to dock, its moves and turns) and these parameters")]
     return settings.Parameters(id_short="Parameters", ParameterEntry={e.id_short: e for e in entries})
 
 

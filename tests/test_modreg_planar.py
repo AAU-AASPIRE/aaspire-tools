@@ -37,7 +37,9 @@ def test_the_table_lists_its_shuttles_and_its_flyways_with_where_they_are():
     assert nodes["Flyway_0_0"]["supplementalSemanticIds"][0]["keys"][0]["value"].endswith("/semantics/Flyway")
     # The frame the flyways are in, as the PMC is set up: the hole is a position without a flyway.
     frame = {e["idShort"]: at(e, "Value")["value"] for e in children(submodel(envs["PlanarTableAAS"], "Parameters"))}
-    assert frame == {"Columns": "4", "Rows": "3", "FlywaySize": "240.0"}
+    assert frame == {"Columns": "4", "Rows": "3", "FlywaySize": "240.0", "Speed": "500.0", "Acceleration": "2000.0",
+                     "TurnSpeed": "171.9", "TurnAcceleration": "573.0", "TravelSlack": "1.3", "TravelOverhead": "0.0",
+                     "TravelTime": "Route * TravelSlack + TravelOverhead"}
     # The table's base is the root; a shuttle's xbot is relative to it and follows the controller's pose.
     assert chain(list(envs.values()), "PlanarShuttle1AAS", "Xbot") == [("PlanarShuttle1AAS", "Xbot"), ("PlanarTableAAS", "TableBase")]
     xbot = coordinates(envs["PlanarShuttle1AAS"])["Xbot"]
