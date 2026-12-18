@@ -73,6 +73,9 @@ def bounds(formula: Formula, known: dict[str, tuple[float | None, float | None]]
         if isinstance(node, grammar.Neg):
             low, high = of(node.operand)
             return -high, -low
+        if isinstance(node, grammar.Function) and node.name == "sqrt":
+            low, high = of(node.arguments[0])
+            return math.sqrt(max(low, 0.0)), (inf if math.isinf(high) else math.sqrt(max(high, 0.0)))
         if isinstance(node, grammar.Function):
             parts = [of(a) for a in node.arguments]
             pick = min if node.name == "min" else max

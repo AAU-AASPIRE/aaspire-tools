@@ -102,6 +102,9 @@ def _evaluate(node, values: list[float]) -> float:
         return values[node.index]
     if isinstance(node, grammar.Neg):
         return -_evaluate(node.operand, values)
+    if isinstance(node, grammar.Function) and node.name == "sqrt":
+        import math
+        return math.sqrt(_evaluate(node.arguments[0], values))
     if isinstance(node, grammar.Function):
         return (min if node.name == "min" else max)(_evaluate(a, values) for a in node.arguments)
     a, b = _evaluate(node.left, values), _evaluate(node.right, values)

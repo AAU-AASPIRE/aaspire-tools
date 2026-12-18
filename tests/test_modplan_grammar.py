@@ -65,6 +65,22 @@ def test_min_and_max_take_two_or_more_arguments_and_list_every_one():
     assert _ast("2 * max(1, 2) + 1") == {"+": [{"*": [n(2), {"max": [n(1), n(2)]}]}, n(1)]}
 
 
+def test_sqrt_takes_one_argument_and_is_not_linear_in_what_varies():
+    from modplan.grammar import degree, piecewise
+    distance = "sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / v + v / a"
+    assert _ast("sqrt(a + 1)") == {"sqrt": [{"+": [{"alias": "a"}, n(1)]}]}
+    assert _ast("sqrtx") == {"alias": "sqrtx"}
+    for text, position in (("sqrt(1, 2)", 9), ("sqrt()", 5), ("sqrt 4", 5)):
+        with pytest.raises(FormulaSyntaxError) as raised:
+            parse(text, named=True)
+        assert raised.value.position == position, text
+    node = parse(distance, named=True)
+    assert degree(node, {"v", "a"}) == 2                    # a division by them, as before
+    assert degree(node, set()) == 0                         # over places and constants: a number when it is read
+    assert degree(parse("sqrt(x0)", named=True), {"x0"}) == 2
+    assert not piecewise(parse("sqrt(x0)", named=True), {"x0"})
+
+
 def test_min_and_max_are_not_names_but_a_name_that_begins_with_them_is():
     assert _ast("minimum + max2") == {"+": [{"alias": "minimum"}, {"alias": "max2"}]}
 

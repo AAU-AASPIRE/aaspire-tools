@@ -77,6 +77,8 @@ class Formula:
                 return None
             if op == "neg":
                 return -values[0]
+            if op == "sqrt":
+                return values[0] ** 0.5 if values[0] >= 0 else None
             if op in grammar.FUNCTIONS:
                 return min(values) if op == "min" else max(values)
             a, b = values
@@ -96,6 +98,8 @@ class Formula:
             ds = [deg(p) for p in parts]
             if op == "neg":
                 return ds[0]
+            if op == "sqrt":
+                return 0 if ds[0] == 0 else 2                 # a root of what varies is not linear
             if op in grammar.FUNCTIONS or op in "+-":
                 return max(ds)
             if op == "*":
@@ -109,7 +113,7 @@ class Formula:
             if not isinstance(node, tuple):
                 return False
             op, *parts = node
-            if op in grammar.FUNCTIONS and any(self._depends(p, varying) for p in parts):
+            if op in grammar.FUNCTIONS and op != "sqrt" and any(self._depends(p, varying) for p in parts):
                 return True
             return any(pw(p) for p in parts)
         return pw(self.tree)

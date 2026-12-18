@@ -80,6 +80,14 @@ def test_min_and_max_are_formulas_and_evaluate():
             parse(text, "Post")
 
 
+def test_sqrt_is_a_formula_and_evaluates():
+    e = parse("= sqrt(Dx * Dx + Dy * Dy) / Speed", "Post")
+    assert e.names == ("Dx", "Dy", "Speed")
+    assert e.operand.value({"Dx": 300.0, "Dy": 400.0, "Speed": 500.0}.get) == 1.0
+    assert parse("= sqrt(Gap)", "Post").operand.value({"Gap": -1.0}.get) is None   # no root of a negative number
+    assert e.operand.degree({"Dx"}) == 2 and e.operand.degree(set()) == 0
+
+
 def test_a_min_or_max_over_what_changes_is_linear_but_refused_in_an_invariant_that_is_watched_over_time():
     content = Constraint("ContentVolume", CONTENT, parse("+= Volume"))
     limit = lambda where: Capability("Dosing", "Dosing", "Dispense", "Pump", post=[content], variables={"ContentVolume": CONTENT},   # noqa: E731

@@ -295,7 +295,7 @@ def ending(name: str, decl) -> dict:
             return {"Duration": ExecutionDuration(Value=seconds(float(after)))}
         except (TypeError, ValueError):
             pass
-        names = dict.fromkeys(n for n in FORMULA_NAME.findall(str(after)) if n not in ("pi", "min", "max"))
+        names = dict.fromkeys(n for n in FORMULA_NAME.findall(str(after)) if n not in ("pi", "min", "max", "sqrt"))
         start = (Key(type_="Submodel", value=SKILLS), Key(type_=SMC, value=name), Key(type_=SMC, value="Start"),
                  Key(type_="Operation", value="Start"))
         return {"Duration": ExecutionDuration(**formula_fields(FormulaOperand.of(str(after), **{

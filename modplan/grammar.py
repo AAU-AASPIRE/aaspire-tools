@@ -5,17 +5,18 @@ and the validator), a module specification's, and the vocabulary's constraints (
     Term    ::= Factor (("*" | "/") Factor)*
     Factor  ::= Number | "pi" | Alias | Function | "(" Formula ")" | "-" Factor
     Function ::= ("min" | "max") "(" Formula ("," Formula)+ ")"     two or more arguments
+               | "sqrt" "(" Formula ")"                             the square root (18 Dec: a distance)
     Number  ::= Digit+ ("." Digit+)? ([eE] [+-]? Digit+)?
     Alias   ::= "$" Digit+                        the 0-based index of an item of the formula's Arguments (draft 7)
 
 An AAS formula refers to its Arguments by index (``$0``, ``$1``). The texts of an authoring file (a module specification, the
 vocabulary's constraints) still name them: ``parse(text, named=True)`` reads a name `[A-Za-z_][A-Za-z0-9_]*` (not ``pi``, ``min``,
-``max``) in place of the index.
+``max``, ``sqrt``) in place of the index.
 
 Whitespace between tokens is ignored. ``parse`` gives the tree, operators left-associative as parsed (``Binary.bracketed`` marks a
 group the text put in brackets); a formula that does not parse raises a ``FormulaSyntaxError`` that says where. ``arguments`` are
-the indexes a formula uses (``aliases`` the names of a named one), ``degree`` its degree in some of them (what the validator's ``formula.linear`` asks) and ``piecewise`` whether a
-``min`` or ``max`` is over one.
+the indexes a formula uses (``aliases`` the names of a named one), ``degree`` its degree in some of them (what the validator's ``formula.linear`` asks: a ``sqrt`` over one is not linear) and
+``piecewise`` whether a ``min`` or ``max`` is over one.
 """
 
 from __future__ import annotations
@@ -87,15 +88,15 @@ class Binary:
 
 @dataclass(frozen=True)
 class Function:
-    """``min`` or ``max`` of two or more arguments (draft 2)."""
-    name: str                   # min max
+    """``min`` or ``max`` of two or more arguments (draft 2), ``sqrt`` of one (18 Dec)."""
+    name: str                   # min max sqrt
     arguments: tuple["Node", ...]
 
     def to_canonical(self) -> dict:
         return {self.name: [a.to_canonical() for a in self.arguments]}
 
 
-FUNCTIONS = ("min", "max")
+FUNCTIONS = ("min", "max", "sqrt")
 Node = Union[Number, Pi, Name, Argument, Neg, Binary, Function]
 
 
@@ -180,7 +181,9 @@ class _Parser:
             arguments.append(self.formula())
         if not self.is_symbol(")"):
             raise FormulaSyntaxError("a bracket is not closed", self.peek()[2])
-        if len(arguments) < 2:
+        if name == "sqrt" and len(arguments) != 1:
+            raise FormulaSyntaxError("'sqrt' takes one argument", self.peek()[2])
+        if name != "sqrt" and len(arguments) < 2:
             raise FormulaSyntaxError(f"{name!r} needs two or more arguments", self.peek()[2])
         self.take()
         return Function(name, tuple(arguments))
@@ -248,6 +251,8 @@ def degree(node: Node, varying: Iterable[str]) -> int:
             return int(n.index in varying)
         if isinstance(n, Neg):
             return deg(n.operand)
+        if isinstance(n, Function) and n.name == "sqrt":
+            return 0 if deg(n.arguments[0]) == 0 else 2     # a root of what varies is not linear
         if isinstance(n, Function):
             return max(deg(a) for a in n.arguments)         # piecewise linear: as linear as its arguments
         if isinstance(n, Binary):
@@ -266,8 +271,10 @@ def piecewise(node: Node, varying: Iterable[str]) -> bool:
     """Whether a ``min`` or ``max`` has an argument that depends on one of the names ``varying`` (a state that changes): linear
     pieces, but not a linear formula, where the condition is watched over time (section 5.5)."""
     varying = frozenset(varying)
-    if isinstance(node, Function):
+    if isinstance(node, Function) and node.name != "sqrt":
         return degree(node, varying) > 0 or any(piecewise(a, varying) for a in node.arguments)
+    if isinstance(node, Function):
+        return piecewise(node.arguments[0], varying)
     if isinstance(node, Neg):
         return piecewise(node.operand, varying)
     if isinstance(node, Binary):
