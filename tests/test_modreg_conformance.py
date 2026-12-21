@@ -45,3 +45,19 @@ def test_a_type_passed_by_the_caller_is_used():
     module = type_environment(type_id("Module"))
     env["assetAdministrationShells"][0]["derivedFrom"]["keys"][0]["value"] = "urn:registry:module-type"
     assert check(env, {"urn:registry:module-type": module}) == []
+
+
+def test_a_module_is_derived_from_the_station_type_its_spec_names_and_conforms_to_it():
+    """Each module's spec names its station's type (aas.derived_from): the AAS is derived from it, of its class."""
+    from aas_model.types import TYPES
+    from modgen import SPECS, load
+    from modreg import model, profile as profiles
+
+    for name, kind in (("filling.yaml", "FillingStation"), ("capping.yaml", "CappingStation"),
+                       ("stoppering.yaml", "StopperingStation")):
+        spec = load(SPECS / name)
+        env = model.build(profiles.describe(spec, next(iter(spec.targets))))
+        shell = env["assetAdministrationShells"][0]
+        assert shell["derivedFrom"]["keys"][0]["value"] == type_id(kind)
+        assert shell["assetInformation"]["assetType"] == TYPES[kind].kind
+        assert [str(f) for f in check(env)] == []

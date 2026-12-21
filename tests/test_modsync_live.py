@@ -49,7 +49,7 @@ def at(element: dict, *path: str) -> dict:
     for step in path:
         element = next(c for c in children(element) if c.get("idShort") == step)
     return element
-DWELL = "Dispensing.Execute.Dispense.FlowRate"
+DWELL = "Filling.Execute.Dispense.FlowRate"
 
 
 @pytest.fixture
@@ -138,7 +138,7 @@ def test_a_parameter_changed_online_is_reported_described_and_pushed_back(module
     profiles = pytest.importorskip("modreg.profile")           # the registration extra
     from modreg import model
     env = model.build(profiles.describe(st.candidate.spec, "pc", st.snapshot, st.drift))
-    dispense = at(submodel(env, "Skills"), "Dispensing", "Start", "Steps", "Step_0002")
+    dispense = at(submodel(env, "Skills"), "Filling", "Start", "Steps", "Step_0002")
     assert at(dispense, "NodeId")["value"] == "Dispense"
     assert float(at(dispense, "Bindings", "Binding_0001", "Value")["value"]) == 2.5
     done = push(module.client, module.host, module.port, module.cand, overrides=module.overrides)
@@ -168,9 +168,9 @@ def test_a_new_module_level_skill_is_created_online_while_another_runs(module, t
     ua.expect("Module/State", STATES["Idle"], timeout=15)
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
-    dispensing = ua.record("Skills/Dispensing/State")
-    assert ua.call("Skills/Dispensing/Start", a, 1.0) == [True, 0]
-    ua.expect("Skills/Dispensing/State", S["Running"], timeout=1)
+    dispensing = ua.record("Skills/Filling/State")
+    assert ua.call("Skills/Filling/Start", a, 1.0) == [True, 0]
+    ua.expect("Skills/Filling/State", S["Running"], timeout=1)
     new, deployer = composed("pc"), Recorder()
     done = push(module.client, module.host, module.port, new, deployer, overrides=module.overrides)
     assert done[0].startswith("create DoubleDose: ") and "verified by read-back" in done, done

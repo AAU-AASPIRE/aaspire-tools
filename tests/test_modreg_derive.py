@@ -24,7 +24,7 @@ BASE = "https://smartproductionlab.aau.dk"
 # What each module of the line offers, as its specs stated it by hand before 26 Oct: the capability,
 # the skill realizing it, and the properties a parameter of that skill sets (name, limits, unit).
 # (The filling module's RimHeight range went with its RimHeight input, 12-15: it is sent where the needle goes.)
-LINE = {"filling": ("Filling", "Dispensing", [("FillVolume", "0.5", "10.0", "mL", "Volume")]),
+LINE = {"filling": ("Filling", "Filling", [("FillVolume", "0.5", "10.0", "mL", "Volume")]),
         "stoppering": ("Stoppering", "Stoppering", []),
         "capping": ("Capping", "Capping", []),
         "planned/inspection": ("Inspection", "Inspection", [])}
@@ -56,8 +56,8 @@ def test_a_skill_described_but_not_built_is_offered_after_a_reconfiguration():
     double = next(s for s in skills["submodelElements"] if s["idShort"] == "DoubleDose")
     next(e for e in double["value"] if e["idShort"] == "Deployment")["value"] = "Described"
     found = {(o.skill_name, o.name): o for o in offers(project([module, *components], structure=False))}
-    assert set(found) == {("Dispensing", "Filling"), ("DoubleDose", "Filling")}
-    assert found["Dispensing", "Filling"].built and not found["DoubleDose", "Filling"].built
+    assert set(found) == {("Filling", "Filling"), ("DoubleDose", "Filling")}
+    assert found["Filling", "Filling"].built and not found["DoubleDose", "Filling"].built
     (volume,) = found["DoubleDose", "Filling"].properties
     assert (volume.meaning, volume.minimum, volume.maximum, volume.unit) == (f"{BASE}/semantics/FillVolume", "0.5", "10.0", "mL")
     assert volume.parameter.endswith("/Skills/DoubleDose/Start/Start/Dose")
@@ -99,7 +99,7 @@ def test_a_skill_described_in_the_aas_gets_a_capability_of_its_own(delivered):
     module["submodels"] = [next(s for s in delivered[0]["submodels"] if s["idShort"] == "CapabilityDescription")
                            if s["idShort"] == "CapabilityDescription" else s for s in module["submodels"]]
     found = capability_set(capabilities(module, components))
-    assert list(found) == ["Filling", "Filling_DoubleDose"]
+    assert set(found) == {"Filling", "Filling_DoubleDose"}
     assert found["Filling"] == capability_set(delivered[0])["Filling"]
     double = found["Filling_DoubleDose"]
     assert marks(double, "Capability") == {"CapabilityRoleQualifier/Offered": "true", "Derived": "true",

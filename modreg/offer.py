@@ -81,7 +81,7 @@ def offered(module: dict, spec: ModuleSpec, skills: list[str]) -> dict:
     describer.module_id = shell["id"]
     asset = Module(id_short=shell["idShort"], id=shell["id"],
                           asset_type=shell["assetInformation"].get("assetType") or f"{model.RESOURCE}/Module",
-                          derived_from=model.RESOURCE_TEMPLATE)
+                          derived_from=model.derived(shell))
     for name in skills:
         put(asset.skills.Skill, name, describer.skill(name))
     describer.interface_and_data(asset)
@@ -154,7 +154,7 @@ def described_skill(module: dict, components: list[dict], name: str, skill: Comp
     describer.module_id = shell["id"]
     asset = Module(id_short=shell["idShort"], id=shell["id"],
                           asset_type=shell["assetInformation"].get("assetType") or f"{model.RESOURCE}/Module",
-                          derived_from=model.RESOURCE_TEMPLATE)
+                          derived_from=model.derived(shell))
     made = describer.skill(name)
     made.Deployment = arso.Deployment(**prop("Described"))
     put(asset.skills.Skill, name, made)
@@ -356,7 +356,7 @@ def capabilities(module: dict, components: list[dict]) -> dict:
     shell = module["assetAdministrationShells"][0]
     asset = Module(id_short=shell["idShort"], id=shell["id"],
                           asset_type=shell["assetInformation"].get("assetType") or f"{model.RESOURCE}/Module",
-                          derived_from=model.RESOURCE_TEMPLATE)
+                          derived_from=model.derived(shell))
     if description is not None:
         asset.capability_description = description
     lean = asset.model_copy(update={f: None for f in type(asset).model_fields

@@ -13,6 +13,11 @@ from .aasjson import BASE, at, children, parts, submodel
 from .described import NotDescribed
 
 MODULE_TYPE = f"{BASE}/Resource/Module"
+
+
+def is_module(asset_type: str | None) -> bool:
+    """A module's asset type: Resource/Module or a class below it (Resource/Module/FillingModule, D39)."""
+    return bool(asset_type) and (asset_type == MODULE_TYPE or asset_type.startswith(f"{MODULE_TYPE}/"))
 CONFIGURATION = f"{BASE}/ARSO/ControlConfiguration/1/0/Submodel"
 
 
@@ -61,7 +66,7 @@ def load(source: str, shell: str | None = None) -> tuple[dict, list[dict]]:
     submodels), from ``source``: a folder of AAS files (one environment per ``.json``) or the
     address of an AAS server. ``shell``: the module's idShort, when the source holds several."""
     shells, environment = shells_of(source)
-    modules = [s for s in shells if s["assetInformation"].get("assetType") == MODULE_TYPE
+    modules = [s for s in shells if is_module(s["assetInformation"].get("assetType"))
                and shell in (None, s["idShort"], s["id"])]
     if len(modules) != 1:
         raise NotDescribed(f"{source} holds {len(modules)} module AASs" + (f" named {shell}" if shell else "")

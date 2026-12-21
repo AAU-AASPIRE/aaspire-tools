@@ -588,7 +588,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     held = [server.submodels[r["keys"][0]["value"]] for r in shell["submodels"]]
     graph = read_graph({"assetAdministrationShells": [shell], "submodels": held}).graphs[0]
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
-    assert refines == {"Filling", "Stoppering", "Capping", "Capture"}          # the Bill of Process's steps, kept
+    assert refines == {"Filling", "Stoppering", "Capping", "Inspection"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
     # The cheapest plan (D58): one move to each station, none there and back; a continuation's move to reject the unit.
     moves = sorted(p.rsplit("/", 1)[-1] for p in graph.processes if p.rsplit("/", 1)[-1].startswith("MoveToPosition"))

@@ -43,7 +43,7 @@ def test_what_a_module_is_made_of():
     assert move["offered"] and move["equipment"] == "LinearAxis" and move["timeout"] == 30000
     assert move["parameters"] == {"Position": {"type": "LREAL", "default": 0.0, "minimum": 0.0, "maximum": 60.0}}
     assert found["skills"]["Weigh"]["results"] == ["Weight"]
-    dispensing = found["composites"]["Dispensing"]
+    dispensing = found["composites"]["Filling"]
     assert dispensing["offered"] and dispensing["results"] == {"FillWeight": "Weigh.Weight"}
     assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
                                         "InsertPosition": {"type": "LREAL", "default": 40.0, "minimum": 0.0, "maximum": 60.0}}
@@ -69,7 +69,7 @@ def test_a_skill_added_to_the_program_is_read_like_the_others():
         "stop": ["Home"], "results": {"Weight": "Weigh.Weight"}}
     spec = ModuleSpec.model_validate(data)
     found = read(spec)
-    assert found == stated(spec) and list(found["composites"]) == ["Dispensing", "DoubleDose"]
+    assert found == stated(spec) and list(found["composites"]) == ["Filling", "DoubleDose"]
     doses = [s for s in found["composites"]["DoubleDose"]["execute"] if s["skill"] == "Dispense"]
     assert [s["name"] for s in doses] == ["Dispense", "Dispense_2"]
     assert all(s["bind"] == {"Volume": "Dose", "FlowRate": 1.0} for s in doses)

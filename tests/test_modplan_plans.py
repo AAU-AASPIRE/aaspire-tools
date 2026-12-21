@@ -98,7 +98,7 @@ EXPECTED = {'filling': {'plans': [('plan',
              'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "
                          "args={'Position': 40.0}, along=()), Planned(capability='Dosing', args={'FlowRate': 1.0, 'Volume': 0.5}, "
                          "along=()), Planned(capability='Referencing', args={}, along=())])]",
-             'checks': {'Dispensing': []}},
+             'checks': {'Filling': []}},
  'capping': {'plans': [('plan', [('Positioning', {'Position': 40.0}, []), ('Crimping', {'Duration': 1.5}, []), ('Referencing', {}, [])])],
              'reach': ([('Referencing', {})], None),
              'discover': "[Discovered(capability='Capping', ranges={}, steps=[Planned(capability='Positioning', args={'Position': 40.0}, "
@@ -156,7 +156,7 @@ EXPECTED = {'filling': {'plans': [('plan',
                'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "
                            "args={'Position': 40.0}, along=()), Planned(capability='Dosing', args={'FlowRate': 1.0, 'Volume': 0.5}, "
                            "along=()), Planned(capability='Referencing', args={}, along=())])]",
-               'checks': {'Dispensing': []}}}
+               'checks': {'Filling': []}}}
 
 
 @functools.cache

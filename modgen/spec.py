@@ -551,6 +551,9 @@ class Aas(Model):
     id: str | None = None                                       # default <base>/aas/<id_short>
     global_asset_id: str | None = None                          # default <base>/assets/<Module>Module
     asset_type: str | None = None
+    # The Type AAS (aas-model's, D39) the module's AAS is derived from, by name (FillingStation) or id; default
+    # Module. Its asset type is then the type's class or one below it (ontologies Vocabulary/types.ttl).
+    derived_from: str | None = None
     serial_number: str | None = None
     location: str | None = None
 

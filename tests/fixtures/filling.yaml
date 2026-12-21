@@ -1,4 +1,4 @@
-# Filling module ("Dispensing"). It began as a port of the ESP32 station
+# Filling module ("Filling"). It began as a port of the ESP32 station
 # (arduino_cpp_examples/Physical-Stations, FillingModule.cpp); since 8 Oct 2026 it is built from the
 # components every module of the line is built from: a linear axis (a stepper motor with a limit
 # switch, moved to a position), the filling pump, and a scale that is simulated.
@@ -124,7 +124,7 @@ skills:
       invariant: {LinearAxis.Position: unchanged}
 
 composites:
-  Dispensing:
+  Filling:
     description: Needle down, dispense the volume, needle up, weigh (runFillingCycle)
     parameters:
       Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
@@ -150,7 +150,7 @@ points:
 
 # What the module offers to a product's processes: its AAS's Capability Description (IDTA 02020,
 # role Offered). Which capability a skill offers and the properties its parameters set are derived
-# from the skills (modreg.derive: Dispensing runs Dispense, which contributes Filling; its Volume
+# from the skills (modreg.derive: Filling runs Dispense, which contributes Filling; its Volume
 # means FillVolume, so its limits are the offered range). Stated here are the facts of the machine
 # no skill sets. Meanings default to https://smartproductionlab.aau.dk/semantics/<Name>. The values
 # are illustrative (as the vial filling station of the process planner's pharma example) until the

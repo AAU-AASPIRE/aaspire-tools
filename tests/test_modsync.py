@@ -133,7 +133,7 @@ DOUBLE_DOSE = {"description": "Needle down, two doses, needle up, weigh",
 
 
 def composed(target="pi", first=False) -> Candidate:
-    """The filling module with DoubleDose added (``first``: before Dispensing, else after it)."""
+    """The filling module with DoubleDose added (``first``: before Filling, else after it)."""
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
     new = {"DoubleDose": DOUBLE_DOSE}
     data["composites"] = {**new, **data["composites"]} if first else {**data["composites"], **new}
@@ -186,13 +186,13 @@ def test_other_programs_are_not_taken_for_a_module():
 
 def test_a_changed_skill_parameter_is_drift_pushed_online_and_saved():
     forte = FakeForte(filling())
-    forte.values["Dispensing.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling.Execute.Dispense.FlowRate"] = "2.5"
     st = status(forte)
-    assert st.drift.values == {"Dispensing.Execute.Dispense.FlowRate": ("1.0", "2.5")}
+    assert st.drift.values == {"Filling.Execute.Dispense.FlowRate": ("1.0", "2.5")}
     assert not st.drift.restart
     deployer = Recorder()
     done = push(forte, "pi", 61499, filling(), deployer)
-    assert forte.writes == [("Dispensing.Execute.Dispense.FlowRate", "1.0")]
+    assert forte.writes == [("Filling.Execute.Dispense.FlowRate", "1.0")]
     assert deployer.saved == [booted(filling())] and not deployer.restarted
     assert "boot file saved" in done
     assert status(forte).drift.empty
@@ -202,10 +202,10 @@ def test_values_read_at_init_and_structure_need_a_restart():
     forte = FakeForte(filling())
     forte.values["MoveAxis.UaPath"] = "/Skills/Other"
     assert status(forte).drift.restart and not status(forte).drift.structural
-    forte.connections.discard(("Dispensing.Execute.Dispense.SUCCESS", "Dispensing.Execute.Home.START"))
+    forte.connections.discard(("Filling.Execute.Dispense.SUCCESS", "Filling.Execute.Home.START"))
     drift = status(forte).drift
     assert drift.structural
-    assert drift.missing_connections == [("Dispensing.Execute.Dispense.SUCCESS", "Dispensing.Execute.Home.START")]
+    assert drift.missing_connections == [("Filling.Execute.Dispense.SUCCESS", "Filling.Execute.Home.START")]
     with pytest.raises(Refused, match="deployer"):
         push(forte, "pi", 61499, filling())
     assert push(forte, "pi", 61499, filling(), dry_run=True)[0].startswith("redeploy: ")
@@ -217,7 +217,7 @@ def test_values_read_at_init_and_structure_need_a_restart():
 @pytest.mark.parametrize("state, occupied", [("Execute", False), ("Idle", True)])
 def test_push_leaves_a_busy_module_alone_unless_forced(state, occupied):
     forte = FakeForte(filling(), state=state, occupied=occupied)
-    forte.values["Dispensing.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling.Execute.Dispense.FlowRate"] = "2.5"
     with pytest.raises(Refused, match="stop and release"):
         push(forte, "pi", 61499, filling(), Recorder())
     assert not forte.writes
@@ -253,12 +253,12 @@ def test_a_new_module_level_skill_is_created_online_while_the_module_runs():
 
 def test_a_program_inside_its_applications_container_is_read_and_changed_inside_it():
     forte = inside(FakeForte(filling()), "Filling_pi")
-    forte.values["Filling_pi.Dispensing.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling_pi.Filling.Execute.Dispense.FlowRate"] = "2.5"
     st = inspect(forte, "pi", 61499, [filling()])
-    assert st.snapshot.container == "Filling_pi" and "Dispensing.Control" in st.snapshot.fbs
-    assert st.drift.values == {"Dispensing.Execute.Dispense.FlowRate": ("1.0", "2.5")} and not st.drift.restart
+    assert st.snapshot.container == "Filling_pi" and "Filling.Control" in st.snapshot.fbs
+    assert st.drift.values == {"Filling.Execute.Dispense.FlowRate": ("1.0", "2.5")} and not st.drift.restart
     push(forte, "pi", 61499, filling(), Recorder())                       # guarded: reads the state inside
-    assert forte.writes == [("Filling_pi.Dispensing.Execute.Dispense.FlowRate", "1.0")]
+    assert forte.writes == [("Filling_pi.Filling.Execute.Dispense.FlowRate", "1.0")]
     new = composed()
     push(forte, "pi", 61499, new, Recorder())
     assert set(forte.fbs) == {f"Filling_pi.{n}" for n in new.app.fbs}
@@ -299,7 +299,7 @@ def test_a_program_too_large_for_one_answer_is_read_part_by_part():
     snap = read_structure(forte, "pi", 61499)
     assert snap.connections == forte.connections
     assert forte.asked[0] is None and len(forte.asked) > 3          # the whole first, then by part
-    assert "Dispensing" in forte.asked and any(a and a.startswith("Dispensing.") for a in forte.asked)  # by its parts
+    assert "Filling" in forte.asked and any(a and a.startswith("Filling.") for a in forte.asked)  # by its parts
     # A FORTE that answers a part with every connection cannot read the program: said so.
     with pytest.raises(ProtocolError, match="by part"):
         read_structure(FramedForte(filling(), frame, by_part=False), "pi", 61499)
@@ -309,7 +309,7 @@ def test_a_skill_added_before_another_moves_the_init_chain_online():
     forte = FakeForte(filling())
     new = composed(first=True)
     drift = inspect(forte, "pi", 61499, [new]).drift
-    assert drift.additive and drift.unexpected_connections == [("Stopping.Home.INITO", "Dispensing.Control.INIT")]
+    assert drift.additive and drift.unexpected_connections == [("Stopping.Home.INITO", "Filling.Control.INIT")]
     done = push(forte, "pi", 61499, new, Recorder())
     assert "1 INIT links moved" in done[0] and forte.triggered == ["DoubleDose.Control.INIT"]
 
@@ -357,7 +357,7 @@ def test_watch_reports_a_module_when_it_comes_online_and_when_it_changes(monkeyp
 
     def changed(st):
         seen.append(st.drift.size())
-        forte.values["Dispensing.Execute.Dispense.FlowRate"] = "3.0"   # changed online after the first report
+        forte.values["Filling.Execute.Dispense.FlowRate"] = "3.0"   # changed online after the first report
     watch({("pi", 61499): candidates([FILLING])}, changed, interval=0, rounds=4, log=log.append)
     assert log == ["pi:61499: offline (ConnectionRefusedError)"]
     assert seen == [0, 1]                  # online in sync, then the change; the unchanged round is quiet

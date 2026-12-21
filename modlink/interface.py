@@ -1,7 +1,7 @@
 """What a client has to know of a module's address space, and how to find it.
 
 A module is one object below ``Objects`` (its root, e.g. ``Filling``). Every
-node is named by its path below the root (``Skills/Dispensing/State``); browse
+node is named by its path below the root (``Skills/Filling/State``); browse
 paths, because the controller renumbers its node ids at every start.
 
 The interface comes from a description of the module (the HMI's profiles, the

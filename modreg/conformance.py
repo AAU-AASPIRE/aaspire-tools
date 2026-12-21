@@ -5,8 +5,9 @@
 The rule is aas-model's (``aas_model.conformance``): the AAS holds every element its type marks mandatory, at the same
 idShortPath, of the same model type, with the same semanticId. The Type AASs are aas-model's (``aas_model.types``), or
 those a caller passes (a registry's), by id. An AAS derived from nothing has nothing to conform to; one derived from an
-AAS that is no known type is reported as a warning, not refused: modreg's own modules are still derived from the old
-``…/aas/templates/resource`` until its writer builds through the types (phase 13, the ports).
+AAS that is no known type is reported as a warning, not refused (a module written before the types, derived from the
+old ``…/aas/templates/resource``). modreg's writer derives a module from the type its spec names (``aas.derived_from``),
+else from Module.
 """
 from __future__ import annotations
 

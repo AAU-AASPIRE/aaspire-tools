@@ -34,7 +34,7 @@ def test_a_delivered_module_is_what_its_aas_describes(module):    # noqa: F811
 
 def test_a_skill_described_in_the_aas_is_created_while_another_runs(module, tmp_path):   # noqa: F811
     """The changeover to two doses: the AAS describes DoubleDose, the program does not have it. It
-    is created from the description while the module runs Dispensing; FORTE is neither rebuilt
+    is created from the description while the module runs Filling; FORTE is neither rebuilt
     nor restarted, and no module spec is read."""
     ua, a, S = module.ua, "orchestrator-1", SKILL_STATES
     delivered, _ = aas(module.cand.spec, "pc")
@@ -44,9 +44,9 @@ def test_a_skill_described_in_the_aas_is_created_while_another_runs(module, tmp_
     ua.expect("Module/State", STATES["Idle"], timeout=15)
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
-    dispensing = ua.record("Skills/Dispensing/State")
-    assert ua.call("Skills/Dispensing/Start", a, 1.0) == [True, 0]
-    ua.expect("Skills/Dispensing/State", S["Running"], timeout=1)
+    dispensing = ua.record("Skills/Filling/State")
+    assert ua.call("Skills/Filling/Start", a, 1.0) == [True, 0]
+    ua.expect("Skills/Filling/State", S["Running"], timeout=1)
 
     assert read(module.client, module.host, module.port, wanted, components).differences.create == ["DoubleDose"]
     saved = []
@@ -137,7 +137,7 @@ def test_a_limit_and_a_constant_changed_in_the_aas_hold_at_the_next_start(module
     """The largest volume is lowered to 8 mL and the dispensing step's flow rate doubled."""
     ua, a = module.ua, "orchestrator-1"
     wanted, components = copy.deepcopy(aas(module.cand.spec, "pc"))
-    dispensing = at(submodel(wanted, "Skills"), "Dispensing")
+    dispensing = at(submodel(wanted, "Skills"), "Filling")
     at(dispensing, "Start", "Steps", "Step_0002", "Bindings", "Binding_0001", "Value")["value"] = "2.0"
     volume = next(v["value"] for v in at(dispensing, "Start", "Start")["inputVariables"] if v["value"]["idShort"] == "Volume")
     next(q for q in volume["qualifiers"] if q["type"] == "Maximum")["value"] = "8.0"
@@ -147,8 +147,8 @@ def test_a_limit_and_a_constant_changed_in_the_aas_hold_at_the_next_start(module
         reconfigure(module.client, module.host, module.port, wanted, components)
     assert ua.call("Occupation/Release", a) == [True, 0]
     done, after = reconfigure(module.client, module.host, module.port, wanted, components)
-    assert done[:2] == ["write Dispensing.Execute.Dispense.FlowRate := 2.0 (was 1.0)",
-                        "write Dispensing.Volume.Upper := 8.0 (was 10.0)"]
+    assert done[:2] == ["write Filling.Execute.Dispense.FlowRate := 2.0 (was 1.0)",
+                        "write Filling.Volume.Upper := 8.0 (was 10.0)"]
     assert after.differences.empty
 
     assert ua.call("Occupation/Occupy", a) == [True, 0]
@@ -156,10 +156,10 @@ def test_a_limit_and_a_constant_changed_in_the_aas_hold_at_the_next_start(module
     ua.expect("Module/State", STATES["Idle"], timeout=15)
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
-    assert ua.call("Skills/Dispensing/Start", a, 9.0) == [False, ERRORS["OutOfRange"]]      # 9 mL was allowed
+    assert ua.call("Skills/Filling/Start", a, 9.0) == [False, ERRORS["OutOfRange"]]      # 9 mL was allowed
     started = time.monotonic()
-    assert ua.call("Skills/Dispensing/Start", a, 8.0) == [True, 0]
-    ua.expect("Skills/Dispensing/State", SKILL_STATES["Succeeded"], timeout=20)
+    assert ua.call("Skills/Filling/Start", a, 8.0) == [True, 0]
+    ua.expect("Skills/Filling/State", SKILL_STATES["Succeeded"], timeout=20)
     # 8 mL at 2 mL/s is 4 s of dispensing, 8 s at the old rate; the axis (40 mm down and up at 12.5 mm/s)
     # and the scale take about 7 s more.
     assert time.monotonic() - started < 13.0

@@ -501,7 +501,7 @@ def test_blocks_inside_equipment_skills_and_module_level_skills_are_grouped():
     assert list(groups(skill.find("FBNetwork"))) == ["SkillControl", "Execution", "Equipment"]
     system = ET.parse(system_file("FillingModule")).getroot()
     app = next(a for a in system.iter("Application") if a.get("Name") == "Filling").find("SubAppNetwork")
-    inner = next(s for s in app.findall("SubApp") if s.get("Name") == "Dispensing").find("SubAppNetwork")
+    inner = next(s for s in app.findall("SubApp") if s.get("Name") == "Filling").find("SubAppNetwork")
     assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "InsertPosition", "PubParams"],
                              "Sequences": ["Execute", "Stop"], "Results": ["PubResults"]}
     assert all(len(g) for g in groups(inner).values())
@@ -724,7 +724,7 @@ def test_application_is_grouped():
     assert groups == ["ModuleLevel", "ModuleLevelSkills", "Procedures", "SkillPrimitives", "EquipmentIO"]
     member = {el.get("Name"): el.find("Attribute[@Name='GroupName']").get("Value")
               for el in net if el.tag in ("FB", "SubApp")}
-    assert member["Dispensing"] == "ModuleLevelSkills" and member["MoveAxis"] == "SkillPrimitives"
+    assert member["Filling"] == "ModuleLevelSkills" and member["MoveAxis"] == "SkillPrimitives"
     assert member["LinearAxis"] == "EquipmentIO" and member["Resetting"] == "Procedures"
 
 
@@ -748,8 +748,8 @@ def test_stop_sequence_nodes_do_not_collide_with_the_stop_method():
     from modgen.module import application
     spec = load(SPECS / "filling.yaml")
     app = flatten(application(ET.Element("System"), spec, "pc").find("SubAppNetwork"))
-    paths = {k: v for k, v in app.parameters.items() if k.startswith("Dispensing.Stop.") and k.endswith(".UaPath")}
-    assert paths == {"Dispensing.Stop.Home.UaPath": '"/Skills/Dispensing/Stopping/Home"'}
+    paths = {k: v for k, v in app.parameters.items() if k.startswith("Filling.Stop.") and k.endswith(".UaPath")}
+    assert paths == {"Filling.Stop.Home.UaPath": '"/Skills/Filling/Stopping/Home"'}
 
 
 def test_a_module_names_its_pwm_channels_as_its_board_does():

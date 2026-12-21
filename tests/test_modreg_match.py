@@ -69,7 +69,7 @@ def aas(name: str, *containers: dict, held_in: str = "OfferedCapabilities") -> d
                               "value": list(containers)}]}]}
 
 
-def filling(name="Filling", skill="Dispensing", high=10.0, after=False, constrained=False, meaning="Filling", aas_="filling"):
+def filling(name="Filling", skill="Filling", high=10.0, after=False, constrained=False, meaning="Filling", aas_="filling"):
     return container(aas_, name, meaning, [element("FillVolume", unit="mL", low=0.5, high=high),
                                            element("ContainerType", kind="xs:string", items=["vial", "syringe"]),
                                            element("AbsoluteFillError", 0.05, "mL")], skill=skill, after=after, constrained=constrained)
@@ -128,14 +128,14 @@ def test_a_resource_matches_with_the_capability_and_its_skill():
     [found] = match([need()], [aas("filling", filling())])
     assert (found.aas_id, found.status, found.availability, found.reconfigure) == ("filling", "match", NOW, [])
     assert [c.name for c in found.capabilities] == ["Filling"]
-    assert found.capabilities[0].realized_by[0]["keys"][-1]["value"] == "Dispensing"
+    assert found.capabilities[0].realized_by[0]["keys"][-1]["value"] == "Filling"
     # The web UI's names.
     assert set(found.json()) == {"aasId", "status", "reasons", "capabilities", "availability", "reconfigure"}
     assert found.json()["capabilities"][0]["properties"][1]["values"] == ["vial", "syringe"]
 
 
 def test_one_offered_now_comes_before_one_offered_after_a_reconfiguration():
-    # 12 mL: Dispensing (up to 10 mL) does not take it; a described DoubleDose (up to 20 mL) would.
+    # 12 mL: Filling (up to 10 mL) does not take it; a described DoubleDose (up to 20 mL) would.
     twelve = Parameter("FillVolume", [f"{LAB}/FillVolume"], "12", "mL", "xs:double")
     module = aas("filling", filling(), filling("Filling_DoubleDose", "DoubleDose", 20.0, after=True))
     [found] = match([need()], [module], [twelve])

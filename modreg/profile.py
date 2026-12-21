@@ -1083,8 +1083,9 @@ class Describer:
         """The module and its components, each with the id of its asset."""
         spec = self.spec
         id_short, aas_id, asset_id = identity(spec)
-        asset = Module(id_short=id_short, id=aas_id, asset_type=spec.aas.asset_type or f"{model.RESOURCE}/Module",
-                              derived_from=model.RESOURCE_TEMPLATE)
+        derived_from = model.type_aas(spec.aas.derived_from)          # its type's class, unless the spec names one below it
+        asset = Module(id_short=id_short, id=aas_id, derived_from=derived_from,
+                              asset_type=spec.aas.asset_type or model.type_kind(derived_from) or f"{model.RESOURCE}/Module")
         asset.specific_asset_ids = {k: v for k, v in (("serialNumber", spec.aas.serial_number),
                                                       ("location", spec.aas.location)) if v}
         plate = nameplate()

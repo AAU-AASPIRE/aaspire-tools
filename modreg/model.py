@@ -28,6 +28,7 @@ from aas_model.resource_template.modules import (                      # noqa: F
     BasicConstraintContainer,
 )
 from aas_model.submodel_templates import SkillOperation
+from aas_model.types import TYPES as TYPE_SPECS, type_id
 from aas_pydantic import AAS, Qualifier, convert_model_to_aas
 from basyx.aas import model as basyx
 from basyx.aas.adapter.json import AASToJsonEncoder
@@ -37,7 +38,26 @@ from pydantic_core import to_jsonable_python
 
 ARSO = f"{BASE_URL}/ARSO"
 SKILL = f"{BASE_URL}/skills"
-RESOURCE_TEMPLATE = f"{BASE_URL}/aas/templates/resource"
+RESOURCE_TEMPLATE = f"{BASE_URL}/aas/templates/resource"     # what modules were derived from before the types (D39)
+MODULE_TYPE_AAS = type_id("Module")
+
+
+def type_aas(name: str | None) -> str:
+    """The id of the Type AAS a module's AAS is derived from: aas-model's type ``name`` (by name or id), else Module."""
+    if not name:
+        return MODULE_TYPE_AAS
+    return name if "/" in name else type_id(name)
+
+
+def type_kind(identifier: str) -> str | None:
+    """The class (asset type) of aas-model's Type AAS of that id; None for one that is no type of aas-model's."""
+    return next((spec.kind for name, spec in TYPE_SPECS.items() if type_id(name) == identifier), None)
+
+
+def derived(shell: dict) -> str:
+    """The Type AAS a module's AAS (its shell, as JSON) is derived from; one written on the old template, Module."""
+    value = ((shell.get("derivedFrom") or {}).get("keys") or [{}])[0].get("value")
+    return value if value and value != RESOURCE_TEMPLATE else MODULE_TYPE_AAS
 
 
 DelegatedOperation = SkillOperation         # a field cannot be named like its type

@@ -218,16 +218,18 @@ def test_the_skill_editor_has_the_capabilities_derived_anew(service, aas_server)
             return json.loads(response.read())
 
     answer = derive()
-    assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == [("Filling", "Dispensing", None)]
+    assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == [("Filling", "Filling", None)]
     assert answer["stored"].endswith(": ")                                     # nothing changed, nothing put
-    edited = json.loads(gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()))
+    # Recorded before the skill was named after its capability (Dispensing, 21 Dec): as the editor saves it now.
+    edited = json.loads(gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes())
+                        .decode("utf-8").replace('"Dispensing"', '"Filling"'))
     aas_server.items[("submodels", b64(edited["id"]))] = edited                 # as the skill editor saves it
     answer = derive()
-    assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == \
-           [("Filling", "Dispensing", None), ("Filling_DoubleDose", "DoubleDose", "AfterReconfiguration")]
+    assert sorted((c["idShort"], c["skill"], c.get("Availability") or "") for c in answer["capabilities"]) == \
+           [("Filling", "Filling", ""), ("Filling_DoubleDose", "DoubleDose", "AfterReconfiguration")]
     assert answer["stored"].endswith(": CapabilityDescription") and aas_server.calls[-1] == "PUT submodels"
     stored = aas_server.items[("submodels", b64(f"{profiles.identity(load(SPECS / 'filling.yaml'))[1]}/submodels/CapabilityDescription"))]
-    assert [box["idShort"] for box in stored["submodelElements"][0]["value"]] == ["Filling", "Filling_DoubleDose"]
+    assert sorted(box["idShort"] for box in stored["submodelElements"][0]["value"]) == ["Filling", "Filling_DoubleDose"]
 
 
 def test_checking_registers_nothing(service, aas_server):
@@ -314,20 +316,20 @@ def test_the_skill_editor_has_a_flow_checked_and_a_skill_planned(service, aas_se
     for profile in profiles.describe_all(load(SPECS / "filling.yaml"), "pi"):
         assert send(url, profile)[0] == 201
     status, answer = post(f"{url}/check/FillingModuleAAS")
-    assert status == 200 and answer["skills"] == {"Dispensing": []}
-    # Dispensing as the editor holds it, without its first step (the needle down): dispensing then
+    assert status == 200 and answer["skills"] == {"Filling": []}
+    # Filling as the editor holds it, without its first step (the needle down): dispensing then
     # happens with the needle up, which the checker says, with what would fix it.
     skills_id = f"{profiles.identity(load(SPECS / 'filling.yaml'))[1]}/submodels/Skills"
     dispensing = next(e for e in aas_server.items[("submodels", b64(skills_id))]["submodelElements"]
-                      if e["idShort"] == "Dispensing")
+                      if e["idShort"] == "Filling")
     edited = json.loads(json.dumps(dispensing))
     steps = next(c for c in next(c for c in edited["value"] if c["idShort"] == "Start")["value"] if c["idShort"] == "Steps")
     steps["value"] = [s for s in steps["value"]
                       if not any(c["idShort"] == "Name" and c.get("value") == "NeedleDown" for c in s["value"])]
     assert post(f"{url}/check/FillingModuleAAS", {"skill": {"value": []}})[0] == 400
     status, answer = post(f"{url}/check/FillingModuleAAS", {"skill": edited})
-    assert status == 200 and list(answer["skills"]) == ["Dispensing"]
-    [finding] = answer["skills"]["Dispensing"]
+    assert status == 200 and list(answer["skills"]) == ["Filling"]
+    [finding] = answer["skills"]["Filling"]
     assert finding["step"] == "Dispense" and finding["what"] == "needs FillingLinearAxisAAS.Position >= 40.0, but it is 0.0"
     assert finding["fix"] == ["MoveAxis(Position=40.0)"]
     # A skill planned and described on the server, then checked there with the others. Its values as
@@ -345,7 +347,7 @@ def test_the_skill_editor_has_a_flow_checked_and_a_skill_planned(service, aas_se
                   for v in p["value"] if v["idShort"] == "Value")
     assert (volume["modelType"], volume.get("valueType"), volume.get("value")) == ("Property", "xs:double", "2.0")
     status, answer = post(f"{url}/check/FillingModuleAAS")
-    assert answer["skills"] == {"Dispensing": [], "FillTwo": []}
+    assert answer["skills"] == {"Filling": [], "FillTwo": []}
     assert post(f"{url}/plan/FillingModuleAAS", {"capability": "Filling", "values": {"FillVolume": 2.0},
                                                  "results": ["Nothing"]})[0] == 422
 
@@ -369,11 +371,11 @@ def test_the_web_ui_asks_which_resources_offer_what_a_step_requires(service, aas
     assert status == 200, answer
     [found] = answer["matches"]                              # the product offers nothing: not answered
     assert (found["aasId"], found["availability"], found["reconfigure"]) == (module, "Now", [])
-    assert found["capabilities"][0]["realizedBy"][0]["keys"][-1]["value"] == "Dispensing"
+    assert found["capabilities"][0]["realizedBy"][0]["keys"][-1]["value"] == "Filling"
     assert "FillVolume: required 2.0, offered 0.5–10.0 mL" in found["reasons"]
     assert answer["candidates"] == [module]
     assert answer["requirement"] == {"capability": "Filling", "values": {"FillVolume": 2.0, "ContainerType": "vial"}}
-    # The recipe's 12 mL in place of the required 2: Dispensing does not take it.
+    # The recipe's 12 mL in place of the required 2: Filling does not take it.
     twelve = {"name": "FillVolume", "semanticIds": [f"{LAB}/FillVolume"], "value": "12", "unit": "mL", "dataType": "xs:double"}
     status, answer = post(f"{url}/match", {"requirements": [step], "parameters": [twelve], "aasIds": [module, "nowhere"]})
     assert answer["matches"][0]["status"] == "mismatch" and answer["requirement"]["values"]["FillVolume"] == 12.0
@@ -392,7 +394,7 @@ def test_a_narrower_capability_is_planned_and_skills_are_checked_against_a_requi
     """What the process planner's Match and plan asks (6 Nov): which classes a required one narrows
     (BottomUpFilling is a Filling, so a module offering Filling is the one to plan it on); a plan for it
     there, the needle rising alongside the dose; and whether the module's skills keep what it requires
-    (Dispensing does not: the needle stays at 40 mm and the syringe's bottom is 59 mm down)."""
+    (Filling does not: the needle stays at 40 mm and the syringe's bottom is 59 mm down)."""
     pytest.importorskip("gtpyhop")
     url, _ = service
     for profile in profiles.describe_all(load(SPECS / "filling.yaml"), "pi"):
@@ -409,7 +411,7 @@ def test_a_narrower_capability_is_planned_and_skills_are_checked_against_a_requi
     assert "parallel" in answer["flow"][1]
     # The needle at 40 mm starts 19 mm above the liquid and ends 12.6 mm in it: both bounds broken.
     status, answer = post(f"{url}/check/FillingModuleAAS", {"capability": "BottomUpFilling", "values": SYRINGE})
-    assert status == 200 and [(f["step"], f["what"]) for f in answer["skills"]["Dispensing"]] == [
+    assert status == 200 and [(f["step"], f["what"]) for f in answer["skills"]["Filling"]] == [
         ("Dispense", "BottomUpFilling keeps OutletImmersion >= -2.0, but it comes to -19.0"),
         ("Dispense", "BottomUpFilling keeps OutletImmersion <= 3.0, but it comes to 12.576")]
     assert post(f"{url}/check/FillingModuleAAS", {"capability": "Nothing", "values": {}})[0] == 422

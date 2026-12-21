@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "https://smartproductionlab.aau.dk"
 # Step of the vial's recipe -> (module, skill, its inputs: (name, the process parameter it takes, or a constant))
 BOUND = {
-    "Filling": ("FillingModuleAAS", "Dispensing", [("Volume", "FillVolume", None)]),
+    "Filling": ("FillingModuleAAS", "Filling", [("Volume", "FillVolume", None)]),
     "Stoppering": ("StopperingModuleAAS", "Stoppering", []),
     "Capping": ("CappingModuleAAS", "Capping", []),
     "Inspection": ("InspectionModuleAAS", "Inspection", []),
@@ -92,7 +92,7 @@ def test_the_planners_bindings_make_the_process_aas_of_the_product_on_its_line(l
     assert [b["idShort"] for b in children(bindings)] == list(BOUND)
     filling = at(bindings, "Filling")
     assert at(resolve(envs, at(filling, "Step")["value"]), "NodeId")["value"] == "Filling"
-    assert resolve(envs, at(filling, "Skill")["value"])["idShort"] == "Dispensing"
+    assert resolve(envs, at(filling, "Skill")["value"])["idShort"] == "Filling"
     volume = at(filling, "Bindings", "Binding_0000")
     assert resolve(envs, at(volume, "InputReference")["value"])["idShort"] == "Volume"
     assert resolve(envs, at(volume, "SourceElement")["value"])["idShort"] == "FillVolume"
@@ -103,10 +103,10 @@ def test_the_planners_bindings_make_the_process_aas_of_the_product_on_its_line(l
 
 def test_what_a_step_hands_its_skill_follows_from_the_call(line):
     """D40: the planner only chooses the module and its skill; the Call of the capability the skill realizes says what the
-    product hands it (Dispensing's Volume is the required FillVolume). A binding the planner wrote is not what counts."""
+    product hands it (Filling's Volume is the required FillVolume). A binding the planner wrote is not what counts."""
     resources, products, system = line
     unbound = {name: (module, skill, []) for name, (module, skill, _) in BOUND.items()}
-    wrong = {**BOUND, "Filling": ("FillingModuleAAS", "Dispensing", [("Volume", None, "9.0")])}
+    wrong = {**BOUND, "Filling": ("FillingModuleAAS", "Filling", [("Volume", None, "9.0")])}
     for bound in (unbound, wrong):
         product = planned(products["Vial2mLAAS"], bound)
         env = process_of(product, system, resources)

@@ -288,13 +288,13 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
 
 
 def test_a_step_is_connected_to_the_variables_of_its_command():
-    """Dispensing: the volume is handed down from the command to the step that dispenses, the flow
+    """Filling: the volume is handed down from the command to the step that dispenses, the flow
     rate is a constant of that step, and the weight the last step reads becomes the command's result."""
     spec = load(SPECS / "filling.yaml")
     found = described(spec)
     envs, module_aas = list(found.values()), found["FillingModuleAAS"]
     assert list(found) == ["FillingModuleAAS", "FillingLinearAxisAAS", "FillingPumpAAS", "FillingScaleAAS"]
-    dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
+    dispensing = at(submodel(module_aas, "Skills"), "Filling")
     start = at(dispensing, "Start", "Start")
     # Only what its mechanics need (plan 4.14 step 6f): no Density, no product's tolerance.
     # And where the needle goes, the planner's: the module knows neither shuttles nor vials (12-15).
@@ -329,13 +329,13 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert ids(at(pump, "Start", "Start", "FlowRate"))[1:] == [f"{BASE}/semantics/FlowRate"]
     # Nothing points from the skill to the capability: the parameter means what the capability's
     # property means, which is how a product's value finds it.
-    assert ids(volume) == [f"{BASE}/skills/Dispensing/Parameters/Volume", f"{BASE}/semantics/FillVolume"]
+    assert ids(volume) == [f"{BASE}/skills/Filling/Parameters/Volume", f"{BASE}/semantics/FillVolume"]
     capability = at(submodel(module_aas, "CapabilityDescription"), "OfferedCapabilities", "Filling")
     assert f"{BASE}/semantics/FillVolume" in ids(at(capability, "PropertySet", "FillVolume", "Value"))
     assert not [r for path, r in references(submodel(module_aas, "Skills"), "") if "CapabilityDescription" in r["keys"][0]["value"]]
     # A result carries the unit of the equipment input behind it, through the step for a composite.
     properties = at(submodel(module_aas, "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "properties")
-    for key in ("Weigh_Result_Weight", "Dispensing_Result_FillWeight"):
+    for key in ("Weigh_Result_Weight", "Filling_Result_FillWeight"):
         assert at(properties, key, "unit")["value"] == spec.equipment["Scale"].inputs["Weight"].unit == "g"
         assert at(properties, key, "type")["value"] == "number"
     assert "Parameters" not in [s["idShort"] for s in module_aas["submodels"]]
@@ -345,15 +345,15 @@ def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_
     """A composite's result may be computed from its steps' outputs and its parameters (here a volume read from the weight,
     which the line's filling module no longer answers: plan 4.14 step 6f)."""
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
-    data["composites"]["Dispensing"]["results"]["ContentVolume"] = "Weigh.Weight / Volume"
+    data["composites"]["Filling"]["results"]["ContentVolume"] = "Weigh.Weight / Volume"
     found = described(ModuleSpec.model_validate(data))
     module_aas = found["FillingModuleAAS"]
-    dispensing = at(submodel(module_aas, "Skills"), "Dispensing")
+    dispensing = at(submodel(module_aas, "Skills"), "Filling")
     computed = at(children(at(dispensing, "Start", "Steps"))[4], "Outputs", "Output_0001")
     assert at(computed, "OutputId")["value"] == "ContentVolume" and at(computed, "Unit")["value"] == "mL"
     assert "ResultReference" not in names(computed) and at(computed, "Formula", "Text")["value"] == "$0 / $1"
     properties = at(submodel(module_aas, "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "properties")
-    assert at(properties, "Dispensing_Result_ContentVolume", "unit")["value"] == "mL"
+    assert at(properties, "Filling_Result_ContentVolume", "unit")["value"] == "mL"
 
 
 def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
@@ -368,11 +368,11 @@ def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
     actions = at(submodel(found["FillingModuleAAS"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "actions")
     assert not [a for a in names(actions) if a.startswith("Dispense_")]
     # It still runs as a step, and the block that is that step is known.
-    step = children(at(submodel(found["FillingModuleAAS"], "Skills"), "Dispensing", "Start", "Steps"))[2]
+    step = children(at(submodel(found["FillingModuleAAS"], "Skills"), "Filling", "Start", "Steps"))[2]
     assert resolve(list(found.values()), at(step, "Skill")["value"]) is pump
     assert "ControlConfiguration" not in names({"submodelElements": found["FillingModuleAAS"]["submodels"]})
     instances = at(record(ModuleSpec.model_validate(data)), "Instances")
-    assert "Dispense" not in names(instances) and "Dispensing_Execute_Dispense" in names(instances)
+    assert "Dispense" not in names(instances) and "Filling_Execute_Dispense" in names(instances)
 
 
 def test_steps_publish_like_skills_where_the_program_puts_them():
@@ -382,9 +382,9 @@ def test_steps_publish_like_skills_where_the_program_puts_them():
     spec = load(SPECS / "filling.yaml")
     env = model.build(profiles.describe(spec, "pi"))
     values = expected_values(spec, expected(spec, "pi"))
-    dispensing = at(submodel(env, "Skills"), "Dispensing")
+    dispensing = at(submodel(env, "Skills"), "Filling")
     steps = [*children(at(dispensing, "Start", "Steps")), *children(at(dispensing, "Stop", "Steps"))]
-    assert len(steps) == len(spec.composites["Dispensing"].execute) + len(spec.composites["Dispensing"].stop)
+    assert len(steps) == len(spec.composites["Filling"].execute) + len(spec.composites["Filling"].stop)
     instances = {i["idShort"]: i for i in children(at(record(spec), "Instances"))}
     by_step = {id(resolve(env, at(i, "Skill")["value"])): i for i in instances.values()}
     properties = at(submodel(env, "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "properties")
@@ -393,19 +393,19 @@ def test_steps_publish_like_skills_where_the_program_puts_them():
         ua_path = values[instance + ".UaPath"].strip('"')
         state = at(properties, instance.replace(".Stop.", ".Stopping.").replace(".", "_") + "_State")
         assert at(state, "forms", "href")["value"] == profiles.browse_path(spec, f"{ua_path}/State")
-    assert at(instances["Dispensing_Execute_NeedleDown"], "FBType")["value"] == "filling::SK_MoveAxis"
+    assert at(instances["Filling_Execute_NeedleDown"], "FBType")["value"] == "filling::SK_MoveAxis"
     # A module level skill has no type of its own: it is its Control block. A primitive is its instance.
-    control = instances["Dispensing_Control"]
+    control = instances["Filling_Control"]
     assert at(control, "FBType")["value"] == "modlib::SKILL_Core" and resolve(env, at(control, "Skill")["value"]) is dispensing
     assert at(instances["MoveAxis"], "Skill")["value"]["keys"][0]["value"] == f"{BASE}/aas/FillingLinearAxisAAS/submodels/Skills"
     assert "TypeHash" not in names(control)                       # only a module that was read has it
-    assert at(properties, "Dispensing_Execute_Dispense_Parameter_FlowRate", "unit")["value"] == "mL/s"
-    assert at(properties, "Dispensing_Execute_Weigh_Result_Weight", "unit")["value"] == "g"
-    assert at(properties, "Dispensing_Stopping_Home_ErrorID", "forms", "href")["value"].endswith(
-        "/1:Dispensing/1:Stopping/1:Home/1:ErrorID")
+    assert at(properties, "Filling_Execute_Dispense_Parameter_FlowRate", "unit")["value"] == "mL/s"
+    assert at(properties, "Filling_Execute_Weigh_Result_Weight", "unit")["value"] == "g"
+    assert at(properties, "Filling_Stopping_Home_ErrorID", "forms", "href")["value"].endswith(
+        "/1:Filling/1:Stopping/1:Home/1:ErrorID")
     # Their State and ErrorID are data points, fed like those of the skills.
     data = fields(env)
-    assert {"Dispensing_Execute_Weigh_State", "Dispensing_Stopping_Home_ErrorID"} <= set(data)
+    assert {"Filling_Execute_Weigh_State", "Filling_Stopping_Home_ErrorID"} <= set(data)
 
 
 def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, stoppering_all):
@@ -499,9 +499,9 @@ def test_offered_capabilities_are_realized_by_skills_as_a_planner_reads_them():
     [filling] = offered_capabilities(env)
     assert filling["role"] == ["Offered"]
     assert filling["meanings"] == [f"{BASE}/semantics/Filling"]
-    # The capability is realized by the Dispensing skill of the Skills submodel: a reference.
+    # The capability is realized by the Filling skill of the Skills submodel: a reference.
     [skill] = filling["realized_by"]
-    assert resolve(env, skill)["idShort"] == "Dispensing"
+    assert resolve(env, skill)["idShort"] == "Filling"
     assert skill["keys"][0]["value"] == submodel(env, "Skills")["id"]
     volume = filling["properties"][f"{BASE}/semantics/FillVolume"]
     assert (volume["kind"], volume["min"], volume["max"], volume["unit"]) == ("Range", "0.5", "10.0", "mL")
@@ -520,7 +520,7 @@ def test_offered_capabilities_are_realized_by_skills_as_a_planner_reads_them():
 
 
 def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
-    """Without the facts the spec states, Dispensing still offers Filling with the range of its
+    """Without the facts the spec states, Filling still offers Filling with the range of its
     Volume: what a skill sets is derived (marked so), the machine's facts are not."""
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
     data.pop("capabilities")
@@ -776,12 +776,12 @@ def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():
     the run's results after them (SD_3, ...). The response mapping hands the results of a run that succeeded to the
     Operation's outputs; a refused or failed run gives none (its values are stale)."""
     env = model.build(profiles.describe(load(SPECS / "filling.yaml"), "pi"))
-    start = at(interaction(env, "actions"), "Dispensing_Start")
+    start = at(interaction(env, "actions"), "Filling_Start")
     answer = children(at(start, "output", "properties"))
     assert [(a["idShort"], at(a, "title")["value"]) for a in answer] == [
         ("SD_1", "Accepted"), ("SD_2", "ErrorID"), ("SD_3", "FillWeight")]
     configs = children(at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
-    [mapping] = [c for c in configs if c["displayName"][0]["text"] == "Dispensing_Start"]
+    [mapping] = [c for c in configs if c["displayName"][0]["text"] == "Filling_Start"]
     lupa = pytest.importorskip("lupa")
     lua = lupa.LuaRuntime()
     lua.execute(base64.b64decode(at(mapping, "ResponseTransformation")["value"]).decode())
@@ -790,11 +790,11 @@ def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():
     def run(*reply):
         given = lua.table_from({f"SD_{i}": v for i, v in enumerate(reply, 1)})
         found = lua.globals().aimc_main(lua.table_from({"Reply": given}), lua.table_from({}))
-        return dict(found["Dispensing_Start"])
+        return dict(found["Filling_Start"])
     assert run(True, 0, 2.0) == {"Accepted": True, "ErrorID": 0, "FillWeight": 2.0}
     assert run(True, 7, 0.4) == {"Accepted": True, "ErrorID": 7}                       # the run was interrupted
     assert run(False, 6, 2.0) == {"Accepted": False, "ErrorID": 6}                     # refused: busy
     # The DMP waits for the run as long as the AAS server waits for the DMP; other commands answer at once.
     assert at(mapping, "InvocationTimeout")["value"] == "PT15M"
-    [stop] = [c for c in configs if c["displayName"][0]["text"] == "Dispensing_Stop"]
+    [stop] = [c for c in configs if c["displayName"][0]["text"] == "Filling_Stop"]
     assert "InvocationTimeout" not in names(stop)

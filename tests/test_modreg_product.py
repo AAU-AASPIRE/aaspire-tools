@@ -81,8 +81,8 @@ def bottle() -> Product:
         NodeId=ps.NodeId(value="Filling"), Kind=ps.Kind(value="step"), Name=ps.Name(value="Filling"), Order=ps.Order(value="0"),
         ProcessOwner=ps.ProcessOwner(value=ref(("AssetAdministrationShell", "{aas_id}"))),
         ProcessReference=ps.ProcessReference(value=own("ProcessParameters", (SMC, "Processes"), (SMC, "Filling"))),
-        Resource=ps.Resource(value=ref(("AssetAdministrationShell", resource))), SkillId=ps.SkillId(value="Dispensing"),
-        Skill=ps.Skill(value=ref(("Submodel", f"{resource}/submodels/Skills"), (SMC, "Dispensing"))),
+        Resource=ps.Resource(value=ref(("AssetAdministrationShell", resource))), SkillId=ps.SkillId(value="Filling"),
+        Skill=ps.Skill(value=ref(("Submodel", f"{resource}/submodels/Skills"), (SMC, "Filling"))),
         ExecutionMode=ps.ExecutionMode(value="station"),
         Bindings=ps.Bindings(Binding={"Binding_0000": ps.Binding(
             Name=ps.Name(value="Volume"), Value=ps.Value(value=""),
@@ -115,7 +115,7 @@ def test_a_products_profile_is_its_dump_without_what_the_type_says(profile):
     assert "nameplate" not in profile
     filling = profile["process_parameters"]["Processes"]["Process"]["Filling"]
     assert filling["ProductParameters"]["Parameter"]["FillVolume"]["value"] == "5.0"
-    assert profile["production_sequence"]["Steps"]["Step"]["Step_0000"]["SkillId"] == {"value": "Dispensing"}
+    assert profile["production_sequence"]["Steps"]["Step"]["Step_0000"]["SkillId"] == {"value": "Filling"}
     assert json.loads(json.dumps(profile)) == profile                # plain JSON
     assert model.validated(profile).model_dump(mode="json") == bottle().model_dump(mode="json")
 

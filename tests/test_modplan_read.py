@@ -71,8 +71,8 @@ def test_the_planner_composes_dispensing_from_the_aas(domain):
 
 
 def test_the_checker_reads_the_skills_from_the_aas(domain, envs):
-    """Dispensing as its AAS describes it passes; Checked, described the same way, weighs with the
+    """Filling as its AAS describes it passes; Checked, described the same way, weighs with the
     needle in the vial."""
     spec = described(envs[0], envs[1:])
-    assert check(domain, spec.composites["Dispensing"]) == []
+    assert check(domain, spec.composites["Filling"]) == []
     assert [f.step for f in check(domain, Composite(**CHECKED))] == ["Weigh", "Fine", "Again"]
