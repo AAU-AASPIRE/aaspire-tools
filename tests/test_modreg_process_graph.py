@@ -70,7 +70,7 @@ def test_the_processes_are_leaves_of_the_whole_process(slice_graph):
 
 def test_the_order_and_its_guards_are_the_ontologys(slice_graph):
     assert (it("OccupyModule"), PPRL.directlyPrecedes, it("Filling")) in slice_graph
-    assert (it("OccupyUnloading"), PPRL.directlyPrecedes, it("ReleaseShuttle")) in slice_graph
+    assert (it("Unloading"), PPRL.directlyPrecedes, it("ReleaseShuttle")) in slice_graph
     guards = {slice_graph.value(g, PPRL.guardTo): g for g in slice_graph.subjects(RDF.type, PPRL.Guard)}
     assert set(guards) == {it("MoveToUnloading"), it("MoveToRejection")}
     to_unloading = guards[it("MoveToUnloading")]
