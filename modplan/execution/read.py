@@ -1032,6 +1032,10 @@ def _collect(found: set, terms, mode: str) -> None:
 OCCUPYING = f"{c.LAB}Occupying"
 RELEASING = f"{c.LAB}Releasing"
 OCCUPIED_BY = f"{c.LAB}OccupiedBy"
+# The PackML commands as capabilities (vocabulary 0.29, lab:ModuleControlCapability; D64 (4)): commands to the module
+# itself, as Occupy and Release are, which a free device takes from anyone; a stopped device cannot be claimed first.
+MODULE_COMMANDS = frozenset(f"{c.LAB}{name}" for name in
+                            ("Clearing", "Resetting", "Starting", "ChangingMode", "ToMaintenance", "ToProduction"))
 TASK = f"{c.LAB}Task"                             # what the occupant stands for (draft 16, D50)
 IMPLIED = "(implied)"
 _PRODUCT_TYPES: Optional[frozenset] = None
@@ -1060,8 +1064,9 @@ def _implied_occupancy(aas: str, meaning: Optional[str], subjects: tuple, path: 
     cannot hold while Releasing runs; its Pre has the releaser hold it), the resource its subject that is its own AAS and
     the occupant its run-time subject standing for ``lab:Task`` (draft 16, D50: the task, not the unit). It is read as the
     last term of the Invariant, where the model has not written it. A capability with a unit subject but no occupant gets
-    one, last, returned beside the term; a capability with neither has none."""
-    if meaning in (OCCUPYING, RELEASING):
+    one, last, returned beside the term; a capability with neither has none. The module's own commands (Occupying,
+    Releasing and the PackML commands, ``MODULE_COMMANDS``) have none."""
+    if meaning in (OCCUPYING, RELEASING) or meaning in MODULE_COMMANDS:
         return None, None
     resource = next((i for i, s in enumerate(subjects) if isinstance(s, FixedSubject) and s.target == aas), None)
     if resource is None:

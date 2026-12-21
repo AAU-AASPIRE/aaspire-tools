@@ -168,3 +168,20 @@ def test_releasing_has_no_implied_occupancy_as_it_ends_it():
                for c in reading.capabilities if c.aas.endswith("/LoadingModule")}
     assert implied["Releasing"] is False and implied["Occupying"] is False
     assert any(implied.values())                         # the station's other capabilities have it
+
+
+def test_the_packml_commands_have_no_implied_occupancy():
+    """A shuttle's Clear, Reset, Start and mode changes are commands to the module itself, as Occupy and Release are (D64):
+    a stopped shuttle cannot be claimed first, and a free device takes them from anyone."""
+    from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
+    from modorder.planning import merged
+    from modplan.execution.read import IMPLIED
+    from modreg import model
+    from aas_model.id_injector import inject_ids
+    shuttle = planar_shuttle_1()
+    inject_ids(shuttle)
+    reading = read(merged([model.environment(shuttle)]))
+    implied = {c.path.rsplit("/", 1)[-1]: any(IMPLIED in t.path for t in c.invariant)
+               for c in reading.capabilities if c.aas.endswith("/PlanarShuttle1")}
+    assert not any(implied[n] for n in ("Clearing", "Resetting", "Starting", "ToMaintenance", "ToProduction"))
+    assert implied["MoveToPosition"] is True
