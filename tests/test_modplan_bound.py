@@ -47,7 +47,7 @@ def edited(graph, path, **changes):
 def test_the_slices_guards_name_outcomes_of_filling(line):
     graph, reading, envs, _ = line
     from modplan.execution import candidates
-    assert candidates(graph, "FillingModule", envs, reading) == ("https://smartproductionlab.aau.dk/aas/FillingModuleAAS",)
+    assert candidates(graph, "FillingModule", envs, reading) == ("https://smartproductionlab.aau.dk/aas/FillingModule",)
     assert check_bound(graph, reading, envs) == ()
 
 

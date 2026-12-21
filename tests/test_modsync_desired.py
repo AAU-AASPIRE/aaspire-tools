@@ -5,6 +5,7 @@ not built).
 
 The AASs are the ones modreg builds; the program is a FORTE stand-in that answers like one.
 """
+import re
 import copy
 
 import pytest
@@ -312,7 +313,7 @@ def test_from_the_command_line_with_the_aas_in_a_folder(with_double_dose, delive
         return exit_.value.code, capsys.readouterr().out
 
     code, out = run("verify", str(folder))
-    assert code == 1 and "1 differences from its AAS (FillingModuleAAS)" in out
+    assert code == 1 and "1 differences from its AAS (FillingModule)" in out
     assert "described, not in the program: DoubleDose" in out and asked == [("192.168.0.203", 61499)]
     code, out = run("reconfigure", str(folder), "--dry-run")
     assert code == 0 and "create DoubleDose: " in out and "DoubleDose.Control" not in forte.fbs
@@ -371,7 +372,8 @@ def test_a_skill_written_in_the_skill_editor_is_built(delivered):
     import gzip
     import json
     from pathlib import Path
-    edited = json.loads(gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()))
+    edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1",   # recorded before 21 Dec's names
+                        gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8")))
     module, components = copy.deepcopy(delivered)
     # Its DoubleDose, beside the delivered module's own skills (the file's Filling is the one before D40's needle depth).
     submodel(module, "Skills")["submodelElements"].append(at(edited, "DoubleDose"))

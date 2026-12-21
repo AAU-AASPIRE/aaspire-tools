@@ -33,10 +33,10 @@ def filling(envs: list[dict]):
 
 
 def shuttle(envs: list[dict]) -> dict:
-    return next(e for e in envs if e["assetAdministrationShells"][0]["idShort"] == "planarTableShuttle1AAS")
+    return next(e for e in envs if e["assetAdministrationShells"][0]["idShort"] == "PlanarShuttle1")
 
 
-VIAL = "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"           # the product, whose AAS states the unit's rim
+VIAL = "https://smartproductionlab.aau.dk/aas/Vial2mL"           # the product, whose AAS states the unit's rim
 
 
 def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_less_the_rim_plus_the_depth():
@@ -80,11 +80,11 @@ def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
     merged = {k: [x for e in resources.values() for x in e.get(k, [])]       # the module with its components (the pump's depth)
               for k in ("assetAdministrationShells", "submodels", "conceptDescriptions")}
     capability = next(c for c in read(merged).capabilities
-                      if c.path.endswith("OfferedCapabilities/Filling") and c.aas.endswith("/FillingModuleAAS"))
-    shuttle_id = table["PlanarShuttle1AAS"]["assetAdministrationShells"][0]["id"]
+                      if c.path.endswith("OfferedCapabilities/Filling") and c.aas.endswith("/FillingModule"))
+    shuttle_id = table["PlanarShuttle1"]["assetAdministrationShells"][0]["id"]
     holder = next(i for i, s in enumerate(capability.subjects) if getattr(s, "stands_for", "").endswith("/types/Shuttle"))
     unit = next(i for i, s in enumerate(capability.subjects) if getattr(s, "stands_for", "").endswith("/types/LiquidProduct"))
-    vial = _json(EXAMPLES / "Vial2mLAAS.json")
+    vial = _json(EXAMPLES / "Vial2mL.json")
     assert planned(capability, [*resources.values(), *table.values(), vial], {holder: shuttle_id, unit: VIAL}) == {
         "InsertPosition": 40.0}
 

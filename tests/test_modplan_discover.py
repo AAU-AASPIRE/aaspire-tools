@@ -69,7 +69,7 @@ def test_a_module_without_skills_offers_what_it_can_plan_after_a_reconfiguration
     assert composition["idShort"] == "Plan"
     parts = {r["idShort"]: r["second"]["keys"][0]["value"] for r in children(composition)}
     assert sorted(parts) == ["LinearAxisPositioning", "LinearAxisReferencing", "PumpDosing"]
-    assert parts["PumpDosing"].endswith("FillingPumpAAS/submodels/CapabilityDescription")
+    assert parts["PumpDosing"].endswith("FillingPump/submodels/CapabilityDescription")
     volume = at(offered, "PropertySet", "FillVolume", "Value")
     assert (volume["min"], volume["max"]) == ("0.5", "10.0")
     takes = at(offered, "PropertySet", "ContainerType", "Value")["value"]              # the machine's facts stay

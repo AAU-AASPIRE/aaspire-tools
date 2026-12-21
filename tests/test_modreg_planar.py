@@ -28,24 +28,24 @@ def envs_of(table: Table) -> dict[str, dict]:
 def test_the_table_lists_its_shuttles_and_its_flyways_with_where_they_are():
     envs = envs_of(SIM)
     # A shuttle is its xbot: no AAS of the xbot apart from the shuttle's.
-    assert list(envs) == ["PlanarTableAAS", "PlanarShuttle1AAS", "PlanarShuttle2AAS"]
-    nodes = {n["idShort"]: n for n in children(at(submodel(envs["PlanarTableAAS"], "HierarchicalStructures"), "EntryNode"))}
-    assert nodes["PlanarShuttle1"]["globalAssetId"] == envs["PlanarShuttle1AAS"]["assetAdministrationShells"][0]["assetInformation"]["globalAssetId"]
+    assert list(envs) == ["PlanarTable", "PlanarShuttle1", "PlanarShuttle2"]
+    nodes = {n["idShort"]: n for n in children(at(submodel(envs["PlanarTable"], "HierarchicalStructures"), "EntryNode"))}
+    assert nodes["PlanarShuttle1"]["globalAssetId"] == envs["PlanarShuttle1"]["assetAdministrationShells"][0]["assetInformation"]["globalAssetId"]
     flyways = sorted(name for name in nodes if name.startswith("Flyway_"))
     assert len(flyways) == 11 and "Flyway_2_1" not in flyways                  # 4 x 3, the hole left out
-    assert where(list(envs.values()), "PlanarTableAAS", "Flyway_3_2").position == (840.0, 600.0, 0.0)
+    assert where(list(envs.values()), "PlanarTable", "Flyway_3_2").position == (840.0, 600.0, 0.0)
     assert nodes["Flyway_0_0"]["supplementalSemanticIds"][0]["keys"][0]["value"].endswith("/semantics/Flyway")
     # The frame the flyways are in, as the PMC is set up: the hole is a position without a flyway.
-    frame = {e["idShort"]: at(e, "Value")["value"] for e in children(submodel(envs["PlanarTableAAS"], "Parameters"))}
+    frame = {e["idShort"]: at(e, "Value")["value"] for e in children(submodel(envs["PlanarTable"], "Parameters"))}
     assert frame == {"Columns": "4", "Rows": "3", "FlywaySize": "240.0"}
     # The table's base is the root; a shuttle's xbot is relative to it and follows the controller's pose.
-    assert chain(list(envs.values()), "PlanarShuttle1AAS", "Xbot") == [("PlanarShuttle1AAS", "Xbot"), ("PlanarTableAAS", "TableBase")]
-    xbot = coordinates(envs["PlanarShuttle1AAS"])["Xbot"]
+    assert chain(list(envs.values()), "PlanarShuttle1", "Xbot") == [("PlanarShuttle1", "Xbot"), ("PlanarTable", "TableBase")]
+    xbot = coordinates(envs["PlanarShuttle1"])["Xbot"]
     assert {e["idShort"]: e["value"]["keys"][-1]["value"] for e in children(xbot) if e["idShort"].endswith("Source")} == {
         "XSource": "Xbot_X", "YSource": "Xbot_Y", "YawSource": "Xbot_Rz"}
     # Nothing of a FORTE program: no rule set; the controller's own errors beside the rules'.
-    skills = submodel(envs["PlanarShuttle1AAS"], "Skills")
-    assert at(submodel(envs["PlanarShuttle1AAS"], "Skills"), "RuleSet") is None
+    skills = submodel(envs["PlanarShuttle1"], "Skills")
+    assert at(submodel(envs["PlanarShuttle1"], "Skills"), "RuleSet") is None
     assert {"NotOnTable", "XbotNotDetected", "NotPermitted"} <= {e["idShort"] for e in children(at(skills, "Errors"))}
     move = at(skills, "MoveToPosition")
     assert at(move, "Conditions") is None and at(move, "Completion") is None
@@ -53,7 +53,7 @@ def test_the_table_lists_its_shuttles_and_its_flyways_with_where_they_are():
     assert [v["value"]["idShort"] for v in start["outputVariables"]] == ["Accepted", "ErrorID", "ReachedX", "ReachedY", "ReachedRz"]
     # The controller names a method's arguments by what they are (FORTE by its block's ports); the DMP
     # calls a method with its arguments by name.
-    action = at(submodel(envs["PlanarShuttle1AAS"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata",
+    action = at(submodel(envs["PlanarShuttle1"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata",
                 "actions", "MoveToPosition_Start")
     inputs = [v["value"]["idShort"] for v in start["inputVariables"]]
     assert [p["idShort"] for p in children(at(action, "input", "properties"))] == inputs
@@ -176,9 +176,9 @@ async def _move(endpoint: str):
     from modlink.codes import ModuleState
     from modlink.module import Module
     resources = resources_of(envs_of(Table(SIM.columns, SIM.rows, SIM.shuttles, SIM.holes, endpoint)))
-    assert set(resources) == {"PlanarTableAAS", "PlanarShuttle1AAS", "PlanarShuttle2AAS"}
-    await _to_execute(resources["PlanarTableAAS"])
-    shuttle = resources["PlanarShuttle1AAS"]
+    assert set(resources) == {"PlanarTable", "PlanarShuttle1", "PlanarShuttle2"}
+    await _to_execute(resources["PlanarTable"])
+    shuttle = resources["PlanarShuttle1"]
     assert shuttle.skills["MoveToPosition"].held_by == ""                  # the shuttle's own skill
     async with shuttle.connect() as link:
         assert await link.wait_connected(10)
@@ -198,5 +198,5 @@ async def _layout(endpoint: str):
         if "shows no" in str(e):
             pytest.skip("the planar controller in the submodule does not show its layout yet")
         assert "not been connected" in str(e)
-    await _to_execute(resources_of(envs_of(Table(SIM.columns, SIM.rows, SIM.shuttles, SIM.holes, endpoint)))["PlanarTableAAS"])
+    await _to_execute(resources_of(envs_of(Table(SIM.columns, SIM.rows, SIM.shuttles, SIM.holes, endpoint)))["PlanarTable"])
     assert await _read(endpoint, 10) == Table(SIM.columns, SIM.rows, SIM.shuttles, SIM.holes, endpoint, 2, 240.0)

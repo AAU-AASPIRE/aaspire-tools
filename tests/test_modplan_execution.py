@@ -165,6 +165,6 @@ def test_releasing_has_no_implied_occupancy_as_it_ends_it():
     inject_ids(station)
     reading = read(merged([model.environment(station)]))
     implied = {c.path.rsplit("/", 1)[-1]: any(IMPLIED in t.path for t in c.invariant)
-               for c in reading.capabilities if c.aas.endswith("/LoadingStationAAS")}
+               for c in reading.capabilities if c.aas.endswith("/LoadingModule")}
     assert implied["Releasing"] is False and implied["Occupying"] is False
     assert any(implied.values())                         # the station's other capabilities have it

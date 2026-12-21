@@ -67,7 +67,7 @@ class Manager:
         return sorted(found, key=lambda p: p["name"] or "")
 
     def process_id(self, order: Order) -> str:
-        return f"{self.base}/{order.id_short}ProcessAAS"
+        return f"{self.base}/{order.id_short}Process"
 
     # The life of an order.
     def submit(self, request: dict) -> Order:

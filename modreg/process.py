@@ -159,7 +159,7 @@ def process_of(product: dict, line: dict, resources: dict[str, dict], status: st
     unbound; the plan check names it."""
     recipe = recipe_of(product)
     product_id, line_id = shell_of(product)["id"], shell_of(line)["id"]
-    id_short = f"{short(product)}On{short(line)}AAS"
+    id_short = f"{short(product)}On{short(line)}"
     steps = {}
     by_id = {shell_of(env)["id"]: env for env in resources.values()}
     for path, step in steps_of(recipe):

@@ -547,11 +547,11 @@ class Aas(Model):
     (AP2030-UNS AASDescriptions): ids below https://smartproductionlab.aau.dk. To keep the identity
     of an asset described before (e.g. the ESP32 station's syntegonStopperingSystemAAS), give its
     ``id_short``, ``id`` and ``global_asset_id``."""
-    id_short: str | None = Field(default=None, pattern=IDENT)   # default <Module>ModuleAAS
+    id_short: str | None = Field(default=None, pattern=IDENT)   # default <Module>Module
     id: str | None = None                                       # default <base>/aas/<id_short>
     global_asset_id: str | None = None                          # default <base>/assets/<Module>Module
     asset_type: str | None = None
-    # The Type AAS (aas-model's, D39) the module's AAS is derived from, by name (FillingStation) or id; default
+    # The Type AAS (aas-model's, D39) the module's AAS is derived from, by name (FillingModule) or id; default
     # Module. Its asset type is then the type's class or one below it (ontologies Vocabulary/types.ttl).
     derived_from: str | None = None
     serial_number: str | None = None

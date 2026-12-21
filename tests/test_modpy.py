@@ -212,7 +212,7 @@ def test_its_aas_and_its_robots_follow_the_resource_ontology(name):
     blueprint = Blueprint(Path(__file__).resolve().parents[2] / "ontologies" / "ARSO")
     built = [model.build(profile) for profile in pymodules.describe_all(load(ROBOTS / f"{name}.yaml"))]
     assert [env["assetAdministrationShells"][0]["idShort"] for env in built] == [
-        f"{name.capitalize()}ModuleAAS", f"{name.capitalize()}RobotAAS"]
+        f"{name.capitalize()}Module", f"{name.capitalize()}Robot"]
     for env in built:
         report = check(env, blueprint)
         assert report.ok, report.errors

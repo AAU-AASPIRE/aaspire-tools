@@ -96,8 +96,8 @@ def test_the_modules_a_server_offers_are_those_laid_out_as_a_module(module_serve
 def test_a_found_server_has_its_module_registered_from_its_manifest(tmp_path, module_server, manifest):
     found = Discovery(Registry(tmp_path / "registry"), manifest).take("forte_4840-test", module_server)
     assert found.error is None and found.modules == [MODULE]
-    assert found.registered[-1] == "FillingModuleAAS"            # the module after its components
-    assert {"FillingModuleAAS", "FillingLinearAxisAAS", "FillingPumpAAS", "FillingScaleAAS"} <= set(found.registered)
+    assert found.registered[-1] == "FillingModule"            # the module after its components
+    assert {"FillingModule", "FillingLinearAxis", "FillingPump", "FillingScale"} <= set(found.registered)
     assert (tmp_path / "registry").is_dir()
 
 
@@ -125,7 +125,7 @@ def test_an_announced_server_is_found_and_registered(tmp_path, module_server, ma
             time.sleep(0.5)
         else:
             pytest.skip(f"no mDNS announcement seen on this computer's network: {discovery.listing()}")
-        assert "FillingModuleAAS" in done[0]["registered"]
+        assert "FillingModule" in done[0]["registered"]
     finally:
         discovery.stop()
         announcer.unregister_service(info)
@@ -147,6 +147,6 @@ def test_forte_announces_the_module_and_it_is_registered(tmp_path, module, manif
         else:
             pytest.fail(f"FORTE was not found and registered (is it built with FORTE_COM_OPC_UA_MULTICAST?): "
                         f"{discovery.listing()}")
-        assert done[0]["modules"] == [MODULE] and done[0]["registered"][-1] == "FillingModuleAAS"
+        assert done[0]["modules"] == [MODULE] and done[0]["registered"][-1] == "FillingModule"
     finally:
         discovery.stop()

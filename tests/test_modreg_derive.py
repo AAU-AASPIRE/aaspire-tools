@@ -38,7 +38,7 @@ def test_what_is_derived_is_what_the_modules_offered_before(name):
     capability, skill, properties = LINE[name]
     [offer] = offers(project(lean(spec), structure=False))
     assert (offer.name, offer.skill_name, offer.built) == (capability, skill, True)
-    assert offer.keys == [("Submodel", f"{BASE}/aas/{spec.module}ModuleAAS/submodels/Skills"),
+    assert offer.keys == [("Submodel", f"{BASE}/aas/{spec.module}Module/submodels/Skills"),
                           ("SubmodelElementCollection", skill)]
     assert [(p.meaning, p.minimum, p.maximum, p.unit) for p in offer.properties] == \
            [(f"{BASE}/semantics/{p}", low, high, unit) for p, low, high, unit, _ in properties]

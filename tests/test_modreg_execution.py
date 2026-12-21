@@ -89,7 +89,7 @@ def test_the_example_aases_have_the_findings_they_are_known_to_have():
     ]
 
 
-OPEN_TIME = ("Vial2mLOpenTimeAAS", "StopperingPressAAS", "OpenTimeBatch0001AAS")
+OPEN_TIME = ("Vial2mLOpenTime", "StopperingPress", "OpenTimeBatch0001")
 
 
 def _open_time() -> dict:

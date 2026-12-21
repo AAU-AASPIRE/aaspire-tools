@@ -35,7 +35,7 @@ def test_an_invalid_graph_reads_with_exactly_its_finding(name):
 
 
 def test_the_example_slice_reads_without_a_finding_and_binds_every_process():
-    reading = read_graph(_json(AAS_MODEL / "examples" / "aas" / "Vial2mLFillingSliceAAS.json"))
+    reading = read_graph(_json(AAS_MODEL / "examples" / "aas" / "Vial2mLFillingSlice.json"))
     graph = reading.graph
     assert reading.findings == () and graph is not None
     processes = list(graph.processes.values())
@@ -75,14 +75,14 @@ def test_a_roles_candidates_are_the_instances_of_its_type_that_offer_its_leaves_
     from dataclasses import replace
     from types import SimpleNamespace
     from modplan.execution import candidates
-    graph = read_graph(_json(AAS_MODEL / "examples" / "aas" / "Vial2mLFillingSliceAAS.json")).graph
+    graph = read_graph(_json(AAS_MODEL / "examples" / "aas" / "Vial2mLFillingSlice.json")).graph
     types = "https://smartproductionlab.aau.dk/aas/types/"
 
     def shell(aas, derived, kind="Instance"):
         return {"assetAdministrationShells": [{"id": aas, "assetInformation": {"assetKind": kind},
                                                "derivedFrom": {"keys": [{"type": "AssetAdministrationShell", "value": derived}]}}]}
     envs = [shell("urn:s1", types + "PlanarShuttle"), shell("urn:s2", types + "PlanarShuttle"),
-            shell("urn:module", types + "Module"), shell("urn:stopper", types + "StopperingStation"),
+            shell("urn:module", types + "Module"), shell("urn:stopper", types + "StopperingModule"),
             shell("urn:type", types + "PlanarShuttle", kind="Type")]
     lab = "https://smartproductionlab.aau.dk/semantics/"
     offers = [("urn:s1", m) for m in ("Occupying", "Transporting", "Releasing")] + [

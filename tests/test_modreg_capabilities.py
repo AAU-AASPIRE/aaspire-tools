@@ -86,8 +86,8 @@ def test_each_component_has_the_capabilities_its_primitives_realize_in_its_own_a
     sets = {env["assetAdministrationShells"][0]["idShort"]: {s["idShort"]: [c["idShort"] for c in children(s)]
                                                              for s in children(submodel(env, "CapabilityDescription"))}
             for env in filling[1:]}
-    assert sets == {"FillingLinearAxisAAS": {"LinearAxis": ["Referencing", "Positioning"]},
-                    "FillingPumpAAS": {"Pump": ["Dosing"]}, "FillingScaleAAS": {"Scale": ["Taring", "Weighing"]}}
+    assert sets == {"FillingLinearAxis": {"LinearAxis": ["Referencing", "Positioning"]},
+                    "FillingPump": {"Pump": ["Dosing"]}, "FillingScale": {"Scale": ["Taring", "Weighing"]}}
     description = capabilities_of(filling, "Pump")
     dosing = at(description, "Pump", "Dosing")
     capability = at(dosing, "Capability")
@@ -96,7 +96,7 @@ def test_each_component_has_the_capabilities_its_primitives_realize_in_its_own_a
     # Realized by the pump's primitive, in the pump's AAS.
     (realized,) = [r for r in children(at(dosing, "CapabilityRelations")) if r["idShort"] == "RealizedBy"]
     skill = resolve(filling, realized["second"])
-    assert skill["idShort"] == "Dispense" and realized["second"]["keys"][0]["value"].endswith("FillingPumpAAS/submodels/Skills")
+    assert skill["idShort"] == "Dispense" and realized["second"]["keys"][0]["value"].endswith("FillingPump/submodels/Skills")
 
 
 def test_an_offered_capability_is_composed_of_what_its_skills_steps_realize(filling):
@@ -109,7 +109,7 @@ def test_an_offered_capability_is_composed_of_what_its_skills_steps_realize(fill
     assert sorted(parts) == ["LinearAxisPositioning", "LinearAxisReferencing", "PumpDosing", "ScaleTaring", "ScaleWeighing"]
     assert all(found is not None and found["modelType"] == "Capability" for found in parts.values())
     (relation,) = [r for r in children(composition) if r["idShort"] == "PumpDosing"]
-    assert relation["second"]["keys"][0]["value"].endswith("FillingPumpAAS/submodels/CapabilityDescription")
+    assert relation["second"]["keys"][0]["value"].endswith("FillingPump/submodels/CapabilityDescription")
     assert resolve(filling, relation["first"]) is at(offered, "Capability")
 
 
@@ -163,7 +163,7 @@ def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capabil
     """The axis's position is one state, whichever capability names it: the property Position of the axis's AAS, declared there and
     observed from the module's data point (the scale's weight the same)."""
     reading = read(merged(filling))
-    axis = next(a["id"] for env in filling for a in env["assetAdministrationShells"] if a["idShort"] == "FillingLinearAxisAAS")
+    axis = next(a["id"] for env in filling for a in env["assetAdministrationShells"] if a["idShort"] == "FillingLinearAxis")
     for item, name in (("LinearAxis", "Positioning"), ("LinearAxis", "Referencing"), ("Pump", "Dosing"), ("Scale", "Weighing")):
         capability = reading.capability(f"CapabilityDescription/{item}/{name}")
         about = {capability.subjects[t.subject.index].target for phase in ("pre", "invariant", "end") for t in getattr(capability, phase)
@@ -171,7 +171,7 @@ def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capabil
         assert about == {axis}, (item, name)
     kinds = {(k.aas, k.property.rsplit("/", 1)[-1]): k.kind for k in reading.knowledge}
     assert kinds[(axis, "Position")] == "observed" and kinds[(axis, "Referenced")] == "observed"
-    scale = next(a["id"] for env in filling for a in env["assetAdministrationShells"] if a["idShort"] == "FillingScaleAAS")
+    scale = next(a["id"] for env in filling for a in env["assetAdministrationShells"] if a["idShort"] == "FillingScale")
     assert kinds[(scale, "Weight")] == "observed" and kinds[(scale, "Tared")] == "asserted"      # only effects change it
 
 

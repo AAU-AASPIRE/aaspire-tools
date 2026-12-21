@@ -310,7 +310,7 @@ MODULE_METHODS = ["Reset", "Start", "Stop", "Abort", "Clear"]
 
 def identity(spec: ModuleSpec) -> tuple[str, str, str]:
     """(idShort, id, globalAssetId) of the module's shell."""
-    id_short = spec.aas.id_short or f"{spec.module}ModuleAAS"
+    id_short = spec.aas.id_short or f"{spec.module}Module"
     return (id_short, spec.aas.id or f"{BASE_URL}/aas/{id_short}",
             spec.aas.global_asset_id or f"{BASE_URL}/assets/{spec.module}Module")
 
@@ -332,7 +332,7 @@ def component_identity(spec: ModuleSpec, item: str) -> tuple[str, str, str, str]
     """(idShort, id, globalAssetId, assetType) of the AAS of a component: named after the module and
     the item, of the kind every component like it shares."""
     name = f"{spec.module}{item}"
-    return (f"{name}AAS", f"{BASE_URL}/aas/{name}AAS", f"{BASE_URL}/assets/{name}",
+    return (name, f"{BASE_URL}/aas/{name}", f"{BASE_URL}/assets/{name}",
             f"{model.RESOURCE}/Component/{spec.equipment[item].kind or item}")
 
 

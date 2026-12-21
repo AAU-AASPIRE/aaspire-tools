@@ -11,7 +11,7 @@ describes a FORTE module, from a module spec made here:
   xbot is, is data (Equipment/Xbot/X, Y, Rz). It offers Transporting (its Capability Description),
   realized by MoveToPosition, to any pose on the table: its parameters mean TargetX, TargetY and
   TargetRz, so that the lab's agents bid with the shuttle as with a module.
-- ``PlanarTableAAS``, the table: its own commands (its Reset, Start, Stop, Abort and Clear reach the
+- ``PlanarTable``, the table: its own commands (its Reset, Start, Stop, Abort and Clear reach the
   shuttles), whether the PMC is connected, and in its Hierarchical Structures the shuttles (each
   found by its asset id) and the flyways (co-managed, meaning Flyway). Its coordinates (ARSO 0.13)
   are the root of a line's: the table's base, and each flyway's centre relative to it (the layout a
@@ -87,11 +87,11 @@ def asset(name: str) -> str:
 
 def spec(module: str, equipment: dict, skills: dict[str, Skill] | None = None) -> ModuleSpec:
     """A module spec of one of the controller's modules, for describing it only (nothing is
-    generated from it): its AAS is ``<module>AAS``, its asset ``<module>``."""
+    generated from it): its AAS and its asset are both ``<module>``."""
     made = ModuleSpec.model_validate({
         "module": module, "project": module, "package": module.lower(), "opcua_root": f"/Objects/{module}",
         "targets": {"controller": {"io": "gpio"}}, "equipment": equipment,
-        "aas": {"id_short": f"{module}AAS", "global_asset_id": asset(module)}})
+        "aas": {"id_short": module, "global_asset_id": asset(module)}})
     # The controller names a skill's parameters like the xbot's pose (X, Y, Rz), which the
     # generator's rules forbid for a program it writes: given here past them.
     return made.model_copy(update={"skills": skills}) if skills else made

@@ -21,9 +21,9 @@ from modorder.planning import BESIDE, Planned, Planner, on_line
 from modorder.service import serve
 from modreg.service import b64
 
-PRODUCT = "https://smartproductionlab.aau.dk/aas/Vial2mLAAS"
-LINE = "https://smartproductionlab.aau.dk/aas/aauFillingLineAAS"
-PROCESS = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS"
+PRODUCT = "https://smartproductionlab.aau.dk/aas/Vial2mL"
+LINE = "https://smartproductionlab.aau.dk/aas/AAUFillingLine"
+PROCESS = "https://smartproductionlab.aau.dk/aas/Vial2mLProcess"
 
 
 # Sampling (D56 (3)).
@@ -359,7 +359,7 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     o = m.submit({"product": PRODUCT, "quantity": 3, "sampling": {"kind": "Every", "every": 2}})
     assert (o.state, o.id_short, o.process) == (CREATED, "Order0001", None)
     m.check(1)
-    made = "https://smartproductionlab.aau.dk/aas/Order0001ProcessAAS"
+    made = "https://smartproductionlab.aau.dk/aas/Order0001Process"
     assert (o.state, o.process, o.warnings) == (CHECKED, made, ["a finding"])
     # Planned on the line without the orders and the Process AASs; the Process AAS published beside the order.
     assert planner.asked[0][:2] == ("Order0001", made) and o.id not in planner.asked[0][2] and PROCESS not in planner.asked[0][2]
@@ -488,7 +488,7 @@ def test_an_order_aas_not_written_by_the_manager_is_left_alone():
     from aas_model.order_instances import vial_2ml_order
     from modreg import model
     example = model.environment(vial_2ml_order())
-    assert read_order(example["assetAdministrationShells"][0], example["submodels"]) is None     # Order0001AAS
+    assert read_order(example["assetAdministrationShells"][0], example["submodels"]) is None     # Vial2mLOrder
 
 
 # The HTTP API.
@@ -549,7 +549,7 @@ def test_interchangeable_instances_are_planned_on_as_one_and_nests_all_stay():
         return model.environment(asset)
     envs = [built(planar_shuttle_2), built(planar_shuttle_1), *(built(f) for f in NESTS)]
     kept = sorted(e["assetAdministrationShells"][0]["idShort"] for e in representatives(envs))
-    assert kept == sorted(["planarTableShuttle1AAS", *(f().id_short for f in NESTS)])     # the first shuttle by id
+    assert kept == sorted(["PlanarShuttle1", *(f().id_short for f in NESTS)])     # the first shuttle by id
 
 
 @pytest.mark.skipif(not _enhsp(), reason="pddl-planner is not beside aaspire-tools, or no java for ENHSP")

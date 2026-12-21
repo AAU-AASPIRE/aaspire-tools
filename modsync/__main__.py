@@ -11,7 +11,7 @@
 The AAS as the desired state (no module spec is read; the AASs are a folder of AAS files or an AAS server):
 
     python -m modsync verify aas --host 192.168.0.203                      # is the module what its AAS describes?
-    python -m modsync reconfigure http://localhost:8081 --shell FillingModuleAAS --dry-run   # what would change
+    python -m modsync reconfigure http://localhost:8081 --shell FillingModule --dry-run   # what would change
     python -m modsync reconfigure aas --host 192.168.0.203                 # bring the module to its AAS, record it
 
 What was built (instances, block types, hashes, the change log, where the module is managed) is the

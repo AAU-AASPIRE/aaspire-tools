@@ -130,12 +130,13 @@ def offered(module: dict, spec: ModuleSpec, skills: list[str]) -> dict:
 
 
 def program_name(spec: ModuleSpec, components: list[dict]) -> str:
-    """The module's name as its components' AASs carry it (``<name><item>AAS``, ``profile.component_identity``)."""
+    """The module's name as its components' AASs carry it (``<name><item>``, ``profile.component_identity``)."""
     for env in components:
         short = env["assetAdministrationShells"][0]["idShort"]
         for item in spec.equipment:
-            if short.endswith(f"{item}AAS") and len(short) > len(f"{item}AAS"):
-                return short[:-len(f"{item}AAS")]
+            short = short.removesuffix("AAS")                       # an AAS written before 21 Dec
+            if short.endswith(item) and len(short) > len(item):
+                return short[:-len(item)]
     return spec.module
 
 

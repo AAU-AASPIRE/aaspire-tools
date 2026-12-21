@@ -3,6 +3,7 @@ describes, without its module spec.
 
     python -m pytest tests/test_modsync_desired_live.py --module-forte-exe ../forte-runtime/fbe/build/modules-win/output/bin/forte.exe
 """
+import re
 import copy
 import time
 from types import SimpleNamespace
@@ -102,7 +103,8 @@ def test_a_skill_from_the_skill_editor_is_built_recorded_and_reached_through_its
     from pathlib import Path
     ua, a = module.ua, "agent"
     delivered, components = aas(module.cand.spec, "pc")
-    edited = json.loads(gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()))
+    edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1",   # recorded before 21 Dec's names
+                        gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8")))
     delivered["submodels"] = [edited if s["idShort"] == "Skills" else s for s in delivered["submodels"]]
     done, after = reconfigure(module.client, module.host, module.port, delivered, components)
     assert done[0].startswith("create DoubleDose: "), done

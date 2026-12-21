@@ -17,7 +17,7 @@ def environment(name: str) -> dict:
 
 def test_an_aas_that_conforms_to_its_type_has_no_findings():
     assert check(environment("stopperingStation")) == []
-    assert check(environment("planarShuttle1")) == []
+    assert check(environment("PlanarShuttle1")) == []
 
 
 def test_a_mandatory_element_it_lacks_is_an_error_at_its_path():
@@ -25,8 +25,8 @@ def test_a_mandatory_element_it_lacks_is_an_error_at_its_path():
     variables = next(s for s in env["submodels"] if s["idShort"] == "Variables")
     variables["submodelElements"] = [e for e in variables["submodelElements"] if e["idShort"] != "Knowledge"]
     found = [str(f) for f in check(env)]
-    assert "error: StopperingStationAAS/Variables/Knowledge/OccupiedBy: conformance: missing, mandatory in " \
-           "StopperingStationType" in found
+    assert "error: StopperingModule/Variables/Knowledge/OccupiedBy: conformance: missing, mandatory in " \
+           "StopperingModuleType" in found
     assert all(f.startswith("error: ") for f in found)
 
 
@@ -53,8 +53,8 @@ def test_a_module_is_derived_from_the_station_type_its_spec_names_and_conforms_t
     from modgen import SPECS, load
     from modreg import model, profile as profiles
 
-    for name, kind in (("filling.yaml", "FillingStation"), ("capping.yaml", "CappingStation"),
-                       ("stoppering.yaml", "StopperingStation")):
+    for name, kind in (("filling.yaml", "FillingModule"), ("capping.yaml", "CappingModule"),
+                       ("stoppering.yaml", "StopperingModule")):
         spec = load(SPECS / name)
         env = model.build(profiles.describe(spec, next(iter(spec.targets))))
         shell = env["assetAdministrationShells"][0]

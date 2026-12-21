@@ -204,9 +204,9 @@ def test_cli_pull_writes_the_aas(module, tmp_path):
     assert (f"Filling ({len(module.cand.app.fbs)} instances), {len(module.overrides)} differences from "
             "cell/modules/filling.yaml target pc" in run.stdout)
     # What was built is the record's, outside the AAS.
-    written = json.loads((tmp_path / "FillingModuleAAS.json").read_text(encoding="utf-8"))
+    written = json.loads((tmp_path / "FillingModule.json").read_text(encoding="utf-8"))
     assert "ControlConfiguration" not in [sm["idShort"] for sm in written["submodels"]]
-    config = json.loads((tmp_path / "records" / "FillingModuleAAS.json").read_text(encoding="utf-8"))
+    config = json.loads((tmp_path / "records" / "FillingModule.json").read_text(encoding="utf-8"))
     assert at(config, "SyncState")["value"] == "Drift"
     assert at(config, "Runtime", "ManagementEndpoint")["value"] == f"{module.host}:{module.port}"
-    assert (tmp_path / "FillingPumpAAS.json").exists()          # the components' AASs are written with it
+    assert (tmp_path / "FillingPump.json").exists()          # the components' AASs are written with it

@@ -85,14 +85,14 @@ EXPECTED = {'filling': {'plans': [('plan',
                          ('Dosing', {'FlowRate': 0.396, 'Volume': 1.0}, [('Positioning', {'Position': 25.934}, [])]),
                          ('Referencing', {}, [])]),
                        ('no plan',
-                        "FillingModuleAAS has no way to BottomUpFilling with {'FillVolume': 0.25, 'InnerDiameter': 6.35, "
+                        "FillingModule has no way to BottomUpFilling with {'FillVolume': 0.25, 'InnerDiameter': 6.35, "
                         "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': -2.0, 'MaxImmersion': 3.0}"),
                        ('plan',
                         [('Positioning', {'Position': 57.75}, []),
                          ('Dosing', {'FlowRate': 0.396, 'Volume': 0.5}, [('Positioning', {'Position': 41.967}, [])]),
                          ('Referencing', {}, [])]),
                        ('no plan',
-                        "FillingModuleAAS has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
+                        "FillingModule has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
                         "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': 0.0, 'MaxImmersion': 1.0}")],
              'reach': ([('Referencing', {}), ('Taring', {})], ('no plan', 'Filling needs ContentVolume = 0.0, and it is 1.0')),
              'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "
@@ -143,14 +143,14 @@ EXPECTED = {'filling': {'plans': [('plan',
                            ('Dosing', {'FlowRate': 0.396, 'Volume': 1.0}, [('Positioning', {'Position': 25.934}, [])]),
                            ('Referencing', {}, [])]),
                          ('no plan',
-                          "Filling2ModuleAAS has no way to BottomUpFilling with {'FillVolume': 0.25, 'InnerDiameter': 6.35, "
+                          "Filling2Module has no way to BottomUpFilling with {'FillVolume': 0.25, 'InnerDiameter': 6.35, "
                           "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': -2.0, 'MaxImmersion': 3.0}"),
                          ('plan',
                           [('Positioning', {'Position': 57.75}, []),
                            ('Dosing', {'FlowRate': 0.396, 'Volume': 0.5}, [('Positioning', {'Position': 41.967}, [])]),
                            ('Referencing', {}, [])]),
                          ('no plan',
-                          "Filling2ModuleAAS has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
+                          "Filling2Module has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
                           "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': 0.0, 'MaxImmersion': 1.0}")],
                'reach': ([('Referencing', {}), ('Taring', {})], ('no plan', 'Filling needs ContentVolume = 0.0, and it is 1.0')),
                'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "

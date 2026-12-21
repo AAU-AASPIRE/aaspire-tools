@@ -26,7 +26,7 @@ def filling():
 
 def test_a_capability_is_read_from_its_terms(filling):
     domain = read(filling[0], filling[1:])
-    axis, dosing = Var("FillingLinearAxisAAS", "Position"), domain.capabilities["Dosing"]
+    axis, dosing = Var("FillingLinearAxis", "Position"), domain.capabilities["Dosing"]
     assert sorted(domain.capabilities) == ["Dosing", "Filling", "Positioning", "Referencing", "Taring", "Weighing"]
     assert (dosing.skill, dosing.component) == ("Dispense", "Pump")
     assert [(c.var, str(c.expression)) for c in dosing.pre] == [(axis, ">= FillPosition")]
@@ -40,7 +40,7 @@ def test_a_capability_is_read_from_its_terms(filling):
     # What the Post gives the skill is what it is given.
     assert [(c.prop, str(c.expression)) for c in domain.capabilities["Positioning"].post] == [("Position", "given")]
     # The rest state is what Resetting leaves; the results are the vocabulary's.
-    assert domain.rest == {axis: 0.0, Var("FillingLinearAxisAAS", "Referenced"): True, Var("FillingScaleAAS", "Tared"): True}
+    assert domain.rest == {axis: 0.0, Var("FillingLinearAxis", "Referenced"): True, Var("FillingScale", "Tared"): True}
     assert list(domain.capabilities["Filling"].results) == ["FillWeight"]
 
 
@@ -213,7 +213,7 @@ def _with(envs, aas: int, submodel: str, collection: str, element: dict):
 ])
 def test_a_process_or_an_event_of_the_modules_knowledge_is_refused_by_name(filling, fixture, element, feature):
     changed = _with(filling, 1, "Variables", "Knowledge", _fixture(fixture, "Variables", element))
-    with pytest.raises(Unsupported, match="FillingLinearAxisAAS: modplan does not plan with " + feature.replace("(", r"\(").replace(")", r"\)")):
+    with pytest.raises(Unsupported, match="FillingLinearAxis: modplan does not plan with " + feature.replace("(", r"\(").replace(")", r"\)")):
         read(changed[0], changed[1:])
 
 
@@ -239,7 +239,7 @@ def test_a_goal_with_constraints_preferences_or_a_metric_is_refused_by_name(fill
     changed[0]["submodels"].append(goal)
     changed[0]["assetAdministrationShells"][0].setdefault("submodels", []).append(
         {"type": "ModelReference", "keys": [{"type": "Submodel", "value": goal["id"]}]})
-    with pytest.raises(Unsupported, match="FillingModuleAAS: modplan does not plan with " + feature):
+    with pytest.raises(Unsupported, match="FillingModule: modplan does not plan with " + feature):
         read(changed[0], changed[1:])
 
 
@@ -256,7 +256,7 @@ def _terms_of(envs, capability: str, phase: str) -> dict:
 
 def test_a_boolean_is_an_eq_true_and_its_negation_a_comparison_the_domain_only_checks(filling):
     positioning = read(filling[0], filling[1:]).capabilities["Positioning"]
-    assert [(c.var, str(c.expression)) for c in positioning.pre] == [(Var("FillingLinearAxisAAS", "Referenced"), "= true")]
+    assert [(c.var, str(c.expression)) for c in positioning.pre] == [(Var("FillingLinearAxis", "Referenced"), "= true")]
     changed = copy.deepcopy(filling)
     pre = _terms_of(changed, "Positioning", "Pre")
     (relation,) = pre["value"]
@@ -264,7 +264,7 @@ def test_a_boolean_is_an_eq_true_and_its_negation_a_comparison_the_domain_only_c
                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": EXECUTION_NOT}]},
                      "supplementalSemanticIds": [{"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": OM_NOT}]}]}]
     negated = read(changed[0], changed[1:]).capabilities["Positioning"]
-    assert [(c.var, str(c.expression)) for c in negated.pre] == [(Var("FillingLinearAxisAAS", "Referenced"), "!= true")]
+    assert [(c.var, str(c.expression)) for c in negated.pre] == [(Var("FillingLinearAxis", "Referenced"), "!= true")]
 
 
 def test_the_negation_of_anything_but_a_boolean_eq_is_refused_by_name(filling):
@@ -292,6 +292,6 @@ def test_a_fluent_as_the_operand_is_the_state_of_another_property_or_subject(fil
     relation["value"] = [first, other]
     dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
     constraint = dosing.pre[0]
-    assert constraint.var == Var("FillingLinearAxisAAS", "Position") and str(constraint.expression) == ">= Position"
+    assert constraint.var == Var("FillingLinearAxis", "Position") and str(constraint.expression) == ">= Position"
     assert dosing.variables["Position"] == Var(PRODUCT, "Position") and dosing.variables[constraint.prop] == constraint.var   # two names
     assert dosing.operand(constraint.expression, {}, {Var(PRODUCT, "Position"): 7.0}) == 7.0

@@ -28,7 +28,7 @@ from .order import Order
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 BESIDE = Path(__file__).resolve().parents[2] / "pddl-planner"
-LINE = f"{BASE_URL}/aas/aauFillingLineAAS"          # the lab's line, where an order names none
+LINE = f"{BASE_URL}/aas/AAUFillingLine"          # the lab's line, where an order names none
 
 
 @dataclass

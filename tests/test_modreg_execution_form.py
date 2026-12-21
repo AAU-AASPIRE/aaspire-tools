@@ -80,11 +80,11 @@ def test_every_state_a_term_reads_or_changes_is_declared_in_the_aas_of_its_subje
                                                                  for k in s["submodelElements"] if k["idShort"] == "Knowledge"
                                                                  for e in k["value"] if e["idShort"] != "Target"] for env in new}
     # Its capabilities' states, then what its skills' Conditions read besides (ARSO 0.16): the home switch, whether it moves.
-    assert declared[next(a for a in declared if a.endswith("LinearAxisAAS"))] == ["Position", "Referenced", "AtHome", "Moving"]
+    assert declared[next(a for a in declared if a.endswith("LinearAxis"))] == ["Position", "Referenced", "AtHome", "Moving"]
     # The module's own: whom it serves (observed: the Occupation mapping sinks its occupant) and where its places are in the
     # line's frame (observed: the Places mapping composes them).
     spec = built(name)[0]
-    assert declared[next(a for a in declared if a.endswith("ModuleAAS"))] == ["OccupiedBy", *(
+    assert declared[next(a for a in declared if a.endswith("Module"))] == ["OccupiedBy", *(
         f"{p}{axis}" for p, point in spec.points.items() if point.meaning in ("TransferPoint", "ProcessingPoint") for axis in "XY")]
 
 
@@ -108,7 +108,7 @@ def test_the_custody_capabilities_of_the_shuttles_and_the_robots_validate_clean(
 
 def test_the_cli_writes_the_execution_model(tmp_path):
     assert main(["profile", str(SPECS / "stoppering.yaml"), "--out", str(tmp_path)]) == 0
-    text = (tmp_path / "StopperingPistonAAS.json").read_text(encoding="utf-8")
+    text = (tmp_path / "StopperingPiston.json").read_text(encoding="utf-8")
     assert "Subjects" in text and "ConditionSet" in text and "EffectSet" in text
     assert "PropertyConditionalType" not in text                      # no state in a ConstraintSet: no Pre, Post or Invariant of the old form
 
@@ -152,7 +152,7 @@ def test_what_the_module_publishes_of_a_state_is_observed_and_the_rest_asserted(
     places = {f"{p}{axis}": f"Absolute{axis}" for p in spec.points for axis in "XY"}            # a place's variable means its position
     assert {key for key, kind in kinds.items() if kind == "observed"} == {(a, places.get(v, v)) for a, vs in sinks_of(new).items() for v in vs}
     assert {kind for kind in kinds.values()} <= {"observed", "asserted"}
-    assert kinds[next(k for k in kinds if k[0].endswith("LinearAxisAAS") and k[1] == "Position")] == "observed"
+    assert kinds[next(k for k in kinds if k[0].endswith("LinearAxis") and k[1] == "Position")] == "observed"
     assert validate(merged(new)) == []                                    # no declaration.kind, no warning
 
 
@@ -186,7 +186,7 @@ def sinks_of(envs) -> dict[str, dict[str, str]]:
 def test_the_mapping_that_reads_the_data_point_sinks_into_the_variable_returning_its_value_under_the_sink_id(name):
     spec, new = built(name)
     found = sinks_of(new)
-    axis = next(a for a in found if a.endswith("LinearAxisAAS"))
+    axis = next(a for a in found if a.endswith("LinearAxis"))
     assert set(found[axis]) == {"Position", "Referenced", "AtHome", "Moving"}
     assert "Position = sources.LinearAxis_ActualPosition" in found[axis]["Position"]
     assert "Referenced = sources.LinearAxis_Homed" in found[axis]["Referenced"]

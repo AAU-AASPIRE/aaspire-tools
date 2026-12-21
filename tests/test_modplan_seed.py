@@ -7,7 +7,7 @@ from modplan.execution.model import Knowledge, Literal, Reading
 from modplan.execution.seed import PROVENANCE, STATE, seed_updates
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-NEST = "https://smartproductionlab.aau.dk/aas/InputNestAAS"
+NEST = "https://smartproductionlab.aau.dk/aas/InputNest"
 
 
 def reading(*knowledge):

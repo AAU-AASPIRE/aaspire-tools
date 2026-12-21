@@ -21,8 +21,8 @@ from test_modplan import AXIS, CHECKED, HOMED, TARED, WEIGHT, filling as written
 
 SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
 # The states the design writes by their data point (test_modplan) are the property of the AAS of the component, as it is read.
-STATES = {AXIS: Var("FillingLinearAxisAAS", "Position"), HOMED: Var("FillingLinearAxisAAS", "Referenced"),
-          TARED: Var("FillingScaleAAS", "Tared"), WEIGHT: Var("FillingScaleAAS", "Weight")}
+STATES = {AXIS: Var("FillingLinearAxis", "Position"), HOMED: Var("FillingLinearAxis", "Referenced"),
+          TARED: Var("FillingScale", "Tared"), WEIGHT: Var("FillingScale", "Weight")}
 
 
 def fixed(var: Var) -> Var:

@@ -2,8 +2,8 @@
 
     modreg profile filling --target pi                    # the profiles of the module and its components -> profiles/
     modreg profile filling --target pi --host 192.168.0.203   # ... with what runs on the module
-    modreg build profiles/FillingModuleAAS.json           # the AAS a profile describes -> aas/
-    modreg check profiles/FillingModuleAAS.json --ontology ontology/ARSO   # does the AAS follow the ontology?
+    modreg build profiles/FillingModule.json           # the AAS a profile describes -> aas/
+    modreg check profiles/FillingModule.json --ontology ontology/ARSO   # does the AAS follow the ontology?
     modreg serve --ontology ontology/ARSO --basyx http://<host>:8081       # the registration service
     modreg register filling --target pi --service http://<host>:8090       # send the module's profile to it
     modreg manifest filling --target pi --out manifest.json                # what the module is delivered with
@@ -16,13 +16,13 @@ service validates it, builds the AAS, checks it against the ontology and publish
 spec gives several: the module's own and one for every component of it that has skills.
 A product with its plan is a profile of its own type and goes the same way:
 
-    modreg build cell/examples/Vial2mLAAS.json            # the AAS of a product
+    modreg build cell/examples/Vial2mL.json            # the AAS of a product
 
 The planar table (planar-controller) is the source ``planar``: the table and its shuttles as the
 controller at --host shows them (or as --layout, --holes and --shuttles say), registered again
 whenever that changes with --every:
 
-    modreg profile planar --host <controller>             # PlanarTableAAS, PlanarShuttle<N>AAS, ...
+    modreg profile planar --host <controller>             # PlanarTable, PlanarShuttle<N>AAS, ...
     modreg register planar --host <controller> --service http://<host>:8090 --every 10
 """
 import argparse

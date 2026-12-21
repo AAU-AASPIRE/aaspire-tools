@@ -132,7 +132,7 @@ def ids(element: dict) -> list[str]:
 
 def test_a_profile_is_small_and_gives_the_module_back(stoppering):
     spec, profile = stoppering
-    assert profile["aas_type"] == "Module" and profile["id_short"] == "StopperingModuleAAS"
+    assert profile["aas_type"] == "Module" and profile["id_short"] == "StopperingModule"
     assert profile["global_asset_id"] == f"{BASE}/assets/StopperingModule"
     text = json.dumps(profile)                                  # plain JSON
     full = model.asset(profile).model_dump(mode="json")
@@ -180,7 +180,7 @@ def test_a_skill_is_its_commands(stoppering, stoppering_all):
     and, for a module level skill, the steps it runs. Nothing else describes a skill."""
     spec, _ = stoppering
     envs = list(stoppering_all.values())
-    described_ = submodel(stoppering_all["StopperingModuleAAS"], "Skills")
+    described_ = submodel(stoppering_all["StopperingModule"], "Skills")
     # The module's own skills are those it composes and its own commands (the primitives are with
     # their components), then the errors they report: a property each, its value the code.
     assert names(described_) == [*spec.composites, *CONTROL, "RuleSet", "Errors"] == ["Stoppering", *CONTROL, "RuleSet", "Errors"]
@@ -219,7 +219,7 @@ def test_a_skill_is_its_commands(stoppering, stoppering_all):
     assert ids(at(stoppering_, "Start", "Steps")) == [f"{PS}/Steps/1/0"]
     assert ids(steps[0]) == [f"{PS}/Step/1/0", f"{BASE}/skills/Stoppering/Execute/HeadDown"]
     assert ids(at(steps[0], "Kind")) == [f"{PS}/Kind/1/0"]
-    data = fields(stoppering_all["StopperingModuleAAS"])
+    data = fields(stoppering_all["StopperingModule"])
     assert ids(data["Stoppering_Execute_HeadDown_State"]) == [RECORD_FIELD, f"{BASE}/skills/Stoppering/Execute/HeadDown/State"]
     assert data["Stoppering_Execute_HeadDown_State"]["series"] == "State/Stoppering"           # the skill's run
     assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in children(at(stoppering_, "Stop", "Steps"))] == ["Home"]
@@ -227,8 +227,8 @@ def test_a_skill_is_its_commands(stoppering, stoppering_all):
 
 def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     spec, _ = stoppering
-    assert list(stoppering_all) == ["StopperingModuleAAS", "StopperingLinearAxisAAS", "StopperingPistonAAS"]
-    axis = stoppering_all["StopperingLinearAxisAAS"]
+    assert list(stoppering_all) == ["StopperingModule", "StopperingLinearAxis", "StopperingPiston"]
+    axis = stoppering_all["StopperingLinearAxis"]
     shell = axis["assetAdministrationShells"][0]
     # What kind of component it is, every axis shares; which one it is, is its own.
     assert shell["assetInformation"]["assetType"] == f"{BASE}/Resource/Component/LinearAxis"
@@ -241,7 +241,7 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     assert ids(move) == [f"{BASE}/skill", f"{BASE}/skill/Primitive", f"{BASE}/skills/MoveAxis"] and "Steps" not in names(at(move, "Start"))
     # The module carries the skill out: the command's action is in the module's interface.
     action = at(move, "Start", "InterfaceReference")["value"]
-    assert action["keys"][0]["value"] == submodel(stoppering_all["StopperingModuleAAS"], "AssetInterfacesDescription")["id"]
+    assert action["keys"][0]["value"] == submodel(stoppering_all["StopperingModule"], "AssetInterfacesDescription")["id"]
     assert resolve(list(stoppering_all.values()), action)["idShort"] == "MoveAxis_Start"
     # The parameter is a variable of the Operation: its value, unit and limits are on it, and it means
     # what the data point showing it means.
@@ -252,7 +252,7 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     assert float(position["value"]) == decl.parameters["Position"].default
     assert float(declared["Maximum"]) == decl.parameters["Position"].maximum and declared["Unit"] == "mm"
     assert position["embeddedDataSpecifications"][0]["dataSpecificationContent"]["unit"] == "mm"
-    data = fields(stoppering_all["StopperingModuleAAS"])
+    data = fields(stoppering_all["StopperingModule"])
     assert ids(position)[:1] == ids(data["MoveAxis_Parameter_Position"])[1:] == [f"{BASE}/skills/MoveAxis/Parameters/Position"]
     assert ids(position)[1:] == [f"{BASE}/semantics/Position"]              # what it means, as the spec says
     # What starts, ends and bounds it: its conditions, and how it completes.
@@ -276,12 +276,12 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     assert "LinearAxis_Homed" in json.dumps(observed) and "LinearAxis_Moving" in json.dumps(observed)
     # ARSO 0.15: a Timeout where its Postcondition ends it, a Duration where a time does, each a Value in seconds (or a Formula).
     assert at(move, "Timeout", "Value")["value"] == "8.0" and "Duration" not in names(move)
-    press = at(submodel(stoppering_all["StopperingPistonAAS"], "Skills"), "PressStopper")
+    press = at(submodel(stoppering_all["StopperingPiston"], "Skills"), "PressStopper")
     assert at(press, "Duration", "Value")["value"] == "3.0" and "Timeout" not in names(press)
     assert at(press, "Duration")["semanticId"]["keys"][0]["value"] == f"{BASE}/execution/Duration/1/0"
     # The module lists its components as its parts, each found by its asset id, then its points of
     # interest, which have none (ARSO 0.12).
-    nodes = children(at(submodel(stoppering_all["StopperingModuleAAS"], "HierarchicalStructures"), "EntryNode"))
+    nodes = children(at(submodel(stoppering_all["StopperingModule"], "HierarchicalStructures"), "EntryNode"))
     assert [(n["idShort"], n["entityType"], n.get("globalAssetId")) for n in nodes] == [
         ("LinearAxis", "SelfManagedEntity", f"{BASE}/assets/StopperingLinearAxis"),
         ("Piston", "SelfManagedEntity", f"{BASE}/assets/StopperingPiston")]          # its points are coordinates
@@ -292,8 +292,8 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     rate is a constant of that step, and the weight the last step reads becomes the command's result."""
     spec = load(SPECS / "filling.yaml")
     found = described(spec)
-    envs, module_aas = list(found.values()), found["FillingModuleAAS"]
-    assert list(found) == ["FillingModuleAAS", "FillingLinearAxisAAS", "FillingPumpAAS", "FillingScaleAAS"]
+    envs, module_aas = list(found.values()), found["FillingModule"]
+    assert list(found) == ["FillingModule", "FillingLinearAxis", "FillingPump", "FillingScale"]
     dispensing = at(submodel(module_aas, "Skills"), "Filling")
     start = at(dispensing, "Start", "Start")
     # Only what its mechanics need (plan 4.14 step 6f): no Density, no product's tolerance.
@@ -316,9 +316,9 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     given = at(steps[4], "Outputs", "Output_0000")
     assert at(given, "OutputId")["value"] == "FillWeight" == weight["idShort"] and at(given, "Unit")["value"] == "g"
     assert resolve(envs, at(given, "ResultReference")["value"])["idShort"] == "Weight"
-    assert at(given, "ResultReference")["value"]["keys"][0]["value"].endswith("FillingScaleAAS/submodels/Skills")
+    assert at(given, "ResultReference")["value"]["keys"][0]["value"].endswith("FillingScale/submodels/Skills")
     # The step's skill takes what it is handed under the same name.
-    pump = at(submodel(found["FillingPumpAAS"], "Skills"), "Dispense")
+    pump = at(submodel(found["FillingPump"], "Skills"), "Dispense")
     assert variables(at(pump, "Start", "Start"), "inputVariables") == ["Session", "Volume", "FlowRate"]
     # Its Duration (ARSO 0.15) is the formula over its Start's inputs, its Arguments RelationshipElements to them.
     duration = at(pump, "Duration", "Formula")
@@ -347,7 +347,7 @@ def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
     data["composites"]["Filling"]["results"]["ContentVolume"] = "Weigh.Weight / Volume"
     found = described(ModuleSpec.model_validate(data))
-    module_aas = found["FillingModuleAAS"]
+    module_aas = found["FillingModule"]
     dispensing = at(submodel(module_aas, "Skills"), "Filling")
     computed = at(children(at(dispensing, "Start", "Steps"))[4], "Outputs", "Output_0001")
     assert at(computed, "OutputId")["value"] == "ContentVolume" and at(computed, "Unit")["value"] == "mL"
@@ -360,17 +360,17 @@ def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
     data["skills"]["Dispense"]["offered"] = False
     found = described(ModuleSpec.model_validate(data))
-    pump = at(submodel(found["FillingPumpAAS"], "Skills"), "Dispense")
+    pump = at(submodel(found["FillingPump"], "Skills"), "Dispense")
     # Nothing has to hold for it, so it has no Conditions; a time ends it (its Duration, ARSO 0.15).
     assert names(pump) == ["Start", "Duration"] and names(at(pump, "Start")) == ["Start"]
     assert ids(pump)[1:] == [f"{BASE}/skill/Primitive", f"{BASE}/skills/Dispense"]   # its kind and its type
     assert variables(at(pump, "Start", "Start"), "inputVariables") == ["Session", "Volume", "FlowRate"]
-    actions = at(submodel(found["FillingModuleAAS"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "actions")
+    actions = at(submodel(found["FillingModule"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "actions")
     assert not [a for a in names(actions) if a.startswith("Dispense_")]
     # It still runs as a step, and the block that is that step is known.
-    step = children(at(submodel(found["FillingModuleAAS"], "Skills"), "Filling", "Start", "Steps"))[2]
+    step = children(at(submodel(found["FillingModule"], "Skills"), "Filling", "Start", "Steps"))[2]
     assert resolve(list(found.values()), at(step, "Skill")["value"]) is pump
-    assert "ControlConfiguration" not in names({"submodelElements": found["FillingModuleAAS"]["submodels"]})
+    assert "ControlConfiguration" not in names({"submodelElements": found["FillingModule"]["submodels"]})
     instances = at(record(ModuleSpec.model_validate(data)), "Instances")
     assert "Dispense" not in names(instances) and "Filling_Execute_Dispense" in names(instances)
 
@@ -397,7 +397,7 @@ def test_steps_publish_like_skills_where_the_program_puts_them():
     # A module level skill has no type of its own: it is its Control block. A primitive is its instance.
     control = instances["Filling_Control"]
     assert at(control, "FBType")["value"] == "modlib::SKILL_Core" and resolve(env, at(control, "Skill")["value"]) is dispensing
-    assert at(instances["MoveAxis"], "Skill")["value"]["keys"][0]["value"] == f"{BASE}/aas/FillingLinearAxisAAS/submodels/Skills"
+    assert at(instances["MoveAxis"], "Skill")["value"]["keys"][0]["value"] == f"{BASE}/aas/FillingLinearAxis/submodels/Skills"
     assert "TypeHash" not in names(control)                       # only a module that was read has it
     assert at(properties, "Filling_Execute_Dispense_Parameter_FlowRate", "unit")["value"] == "mL/s"
     assert at(properties, "Filling_Execute_Weigh_Result_Weight", "unit")["value"] == "g"
@@ -412,7 +412,7 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
     """Occupy, Release and the commands of the state machine: skills like the others, of the kind
     ModuleControl, each called by its Start. There is no Module submodel."""
     spec, _ = stoppering
-    envs, env = list(stoppering_all.values()), stoppering_all["StopperingModuleAAS"]
+    envs, env = list(stoppering_all.values()), stoppering_all["StopperingModule"]
     assert "Module" not in [s["idShort"] for s in env["submodels"]]
     skills = submodel(env, "Skills")
     root = "/0:Objects/1:Stoppering"
@@ -559,7 +559,7 @@ def href(env: dict, reference: dict) -> str:
 
 
 def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all):
-    envs, env = list(stoppering_all.values()), stoppering_all["StopperingModuleAAS"]
+    envs, env = list(stoppering_all.values()), stoppering_all["StopperingModule"]
     configs = children(at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
     fed: dict[str, list[dict]] = {}          # interface property -> the elements it feeds
     invoked: dict[str, list[dict]] = {}      # interface action -> the Operations invoking it
@@ -606,7 +606,7 @@ def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all)
     # its command, in the module's AAS or in a component's.
     assert fed["MoveAxis_Parameter_Position"][0]["idShort"] == "MoveAxis_Parameter_Position"
     assert fed["Stoppering_Execute_HeadDown_Parameter_Position"][0]["idShort"] == "Stoppering_Execute_HeadDown_Parameter_Position"
-    axis = at(submodel(stoppering_all["StopperingLinearAxisAAS"], "Skills"), "MoveAxis")
+    axis = at(submodel(stoppering_all["StopperingLinearAxis"], "Skills"), "MoveAxis")
     assert invoked["MoveAxis_Stop"][0] is at(axis, "Stop", "Stop")
     assert invoked["Module_Reset"][0] is at(submodel(env, "Skills"), "Reset", "Start", "Start")
     assert invoked["Occupation_Occupy"][0] is at(submodel(env, "Skills"), "Occupy", "Start", "Start")
@@ -632,7 +632,7 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     series = at(data, "Measurements", "LinearAxis")
     target = at(series, "Segments", "Live", "InfluxDb2Target")
     assert at(target, "Measurement")["value"] == "measurements_linearaxis"
-    assert at(target, "Tags", "asset")["value"] == "StopperingModuleAAS"
+    assert at(target, "Tags", "asset")["value"] == "StopperingModule"
     # A measurement is written without waiting for each point (the DMP batches it); a state change
     # waits for the database to acknowledge it (no WriteMode: Synchronous, the default).
     assert at(target, "WriteMode")["value"] == "Asynchronous"
@@ -652,7 +652,7 @@ def test_the_dmp_reads_the_mappings_as_written(stoppering_all):
     """The DMP refuses elements of a mapping it does not know, and writes a field of a series as its
     type: what aas_pydantic keeps of a list item's idShort is not published, and a Boolean (the
     occupation) goes into its decimal field as 0 or 1."""
-    env = stoppering_all["StopperingModuleAAS"]
+    env = stoppering_all["StopperingModule"]
     assert "temp_id_short_attribute" not in json.dumps(stoppering_all)
     mappings = at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations")
     module = next(c for c in children(mappings)
@@ -676,7 +676,7 @@ def test_a_module_that_was_read_shows_what_runs_there():
                     values={**values, "MoveAxis.Position": "5.5"}, read_at="2026-10-02T10:00:00+00:00")
     drift = compare(app, values, snap, set())
     found = described(spec, "pi", snap, drift, "cell/modules/stoppering.yaml", "opc.tcp://192.168.0.50:4840")
-    env = found["StopperingModuleAAS"]
+    env = found["StopperingModule"]
     config = record(spec, "pi", snap, drift, "cell/modules/stoppering.yaml", "opc.tcp://192.168.0.50:4840")
     assert at(config, "SyncState")["value"] == "Drift" and len(names(at(config, "Differences"))) == 1
     assert at(config, "Rules")["value"] == f"{BASE}/rules/module/2"          # docs/module-rules.md
@@ -687,7 +687,7 @@ def test_a_module_that_was_read_shows_what_runs_there():
     assert at(config, "Runtime", "ManagementEndpoint")["value"] == "192.168.0.50:61499"
     assert len(names(at(config, "Types"))) == len(set(app.fbs.values()))
     # A parameter shows the value the module runs with; a block the type and hash it has there.
-    axis = submodel(found["StopperingLinearAxisAAS"], "Skills")
+    axis = submodel(found["StopperingLinearAxis"], "Skills")
     assert float(at(axis, "MoveAxis", "Start", "Start", "Position")["value"]) == 5.5
     instance = at(config, "Instances", "MoveAxis")
     assert at(instance, "FBType")["value"] == app.fbs["MoveAxis"]
@@ -703,8 +703,8 @@ def test_every_resource_is_the_labs_resource(stoppering_all):
         assert issubclass(cls, Resource)
     for name, env in stoppering_all.items():
         held = set(names({"submodelElements": env["submodels"]}))
-        assert "ControlComponentInstance" not in held and ("Variables" in held or not name.endswith("ModuleAAS")), name
-        if not name.endswith("ModuleAAS") and "Variables" in held:
+        assert "ControlComponentInstance" not in held and ("Variables" in held or not name.endswith("Module")), name
+        if not name.endswith("Module") and "Variables" in held:
             assert names(submodel(env, "Variables")) == ["Knowledge"], name
 
 
@@ -732,8 +732,8 @@ def test_a_module_and_its_components_break_no_restriction_of_arso(stoppering_all
         report = check(env, blueprint)
         assert report.errors == [], (name, report.lines()[:20])
     # A component is asked for less than a module: its skills.
-    assert check(stoppering_all["StopperingPistonAAS"], blueprint).classes["StopperingPistonAAS"] == ["ComponentAAS"]
-    assert check(stoppering_all["StopperingModuleAAS"], blueprint).classes["StopperingModuleAAS"] == ["ResourceAAS"]
+    assert check(stoppering_all["StopperingPiston"], blueprint).classes["StopperingPiston"] == ["ComponentAAS"]
+    assert check(stoppering_all["StopperingModule"], blueprint).classes["StopperingModule"] == ["ResourceAAS"]
 
 
 def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
@@ -754,7 +754,7 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
     lua = lupa.LuaRuntime()
     lua.execute(base64.b64decode(at(occupation, "Transformation")["value"]).decode())
     run = lambda owner: dict(lua.globals().aimc_main(lua.table_from({"OccupiedBy": owner})))     # noqa: E731
-    task = "https://smartproductionlab.aau.dk/aas/Vial2mLProcessAAS/tasks/0b9c"            # the task's IRI, as it is (D50)
+    task = "https://smartproductionlab.aau.dk/aas/Vial2mLProcess/tasks/0b9c"            # the task's IRI, as it is (D50)
     assert run(task) == {"OccupiedBy": task} and run("") == {}
 
     control = at(submodel(env, "CapabilityDescription"), "ModuleControl")

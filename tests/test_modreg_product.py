@@ -76,7 +76,7 @@ def bottle() -> Product:
     required = cd.CapabilityContainer(Capability=Capability(
         semantic_id="https://admin-shell.io/idta/CapabilityDescription/Capability/1/0", supplemental_semantic_ids=[f"{BASE}/semantics/Filling"],
         qualifiers=[Qualifier(type_="CapabilityRoleQualifier/Required", value="true", semantic_id=REQUIRED, kind="ConceptQualifier")]))
-    resource = f"{BASE}/aas/FillingModuleAAS"
+    resource = f"{BASE}/aas/FillingModule"
     step = ps.Step(
         NodeId=ps.NodeId(value="Filling"), Kind=ps.Kind(value="step"), Name=ps.Name(value="Filling"), Order=ps.Order(value="0"),
         ProcessOwner=ps.ProcessOwner(value=ref(("AssetAdministrationShell", "{aas_id}"))),
@@ -90,7 +90,7 @@ def bottle() -> Product:
             SourceElement=ps.SourceElement(value=own("ProcessParameters", (SMC, "Processes"), (SMC, "Filling"),
                                                      (SMC, "ProductParameters"), ("Property", "FillVolume"))))}))
     return Product(
-        id_short="BottleAAS", id=f"{BASE}/aas/BottleAAS", display_name={"en": "Bottle"},
+        id_short="Bottle", id=f"{BASE}/aas/Bottle", display_name={"en": "Bottle"},
         hierarchical_structures=BillOfMaterial(
             id_short="HierarchicalStructures", ArcheType=Product.model_fields["hierarchical_structures"].default.ArcheType,
             EntryNode=ProductEntry(global_asset_id=f"{BASE}/assets/Bottle", Node={"Bottle": ProductPart(
@@ -124,7 +124,7 @@ def test_the_aas_of_a_product_is_what_the_planner_reads(profile):
     env = model.build(profile)
     read_aas_json_file(io.StringIO(json.dumps(env)), failsafe=False)             # valid as BaSyx reads it
     shell, = env["assetAdministrationShells"]
-    aas_id = f"{BASE}/aas/BottleAAS"
+    aas_id = f"{BASE}/aas/Bottle"
     # A product AAS describes a kind of product.
     assert shell["assetInformation"]["assetKind"] == "Type" and shell["assetInformation"]["globalAssetId"] == f"{BASE}/assets/Bottle"
     assert [s["idShort"] for s in env["submodels"]] == [

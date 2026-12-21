@@ -97,7 +97,7 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
     an order with more is read with its first and a warning."""
     by_name = {sm.get("idShort"): sm for sm in submodels}
     info, kept = by_name.get("OrderInformation"), by_name.get("OrderStatus")
-    named = re.fullmatch(r"Order(\d+)", shell.get("idShort", ""))      # modorder's own (Order0001), not an example's
+    named = re.fullmatch(r"Order(\d+)", shell.get("idShort", ""))      # modorder's own (Order0001), not an example's (Vial2mLOrder)
     if (info is None or kept is None or named is None
             or (shell.get("assetInformation") or {}).get("assetType", ORDER_ASSET_TYPE) != ORDER_ASSET_TYPE):
         return None
