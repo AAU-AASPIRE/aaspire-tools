@@ -30,12 +30,13 @@ def term(value: Literal) -> str:
     return json.dumps(str(value.value))
 
 
-def seed_updates(reading: Reading, writer: str = "seed", time: str | None = None) -> list[str]:
-    """One update per resource variable to seed: asserted, with a subject (a unit's have none) and an Initial."""
+def seed_updates(reading: Reading, writer: str = "seed", time: str | None = None, skip=frozenset()) -> list[str]:
+    """One update per resource variable to seed: asserted, with a subject (a unit's have none) and an Initial; none about
+    a subject in ``skip`` (the Type AASs: a type's Initial is what its instances start with, not a fact about it)."""
     time = time or datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     updates = []
     for k in sorted(reading.knowledge, key=lambda k: (k.subject or "", k.property or "")):
-        if k.kind != "asserted" or k.initial is None or not k.subject or not k.property:
+        if k.kind != "asserted" or k.initial is None or not k.subject or not k.property or k.subject in skip:
             continue
         s, p = f"<{k.subject}>", f"<{k.property}>"
         updates.append(
