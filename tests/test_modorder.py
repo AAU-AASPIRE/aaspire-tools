@@ -458,7 +458,7 @@ def test_the_order_aas_is_aas_models_order():
     o.process, o.revision = PROCESS, "2"
     env = order_environment(o)
     subs = {sm["idShort"]: sm for sm in env["submodels"]}
-    assert set(subs) == {"OrderInformation", "OrderStatus"}
+    assert set(subs) == {"OrderInformation", "OrderStatus", "Variables"}   # Variables: where its trace goes
     assert all(sm["id"] == f"{o.id}/submodels/{name}" for name, sm in subs.items())
     shell = env["assetAdministrationShells"][0]
     assert shell["id"] == o.id and len(shell["submodels"]) == 2
