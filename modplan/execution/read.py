@@ -1035,7 +1035,8 @@ OCCUPIED_BY = f"{c.LAB}OccupiedBy"
 # The PackML commands as capabilities (vocabulary 0.29, lab:ModuleControlCapability; D64 (4)): commands to the module
 # itself, as Occupy and Release are, which a free device takes from anyone; a stopped device cannot be claimed first.
 MODULE_COMMANDS = frozenset(f"{c.LAB}{name}" for name in
-                            ("Clearing", "Resetting", "Starting", "ChangingMode", "ToMaintenance", "ToProduction"))
+                            ("Clearing", "Resetting", "Starting", "Stopping", "ChangingMode", "ToMaintenance",
+                             "ToProduction"))
 TASK = f"{c.LAB}Task"                             # what the occupant stands for (draft 16, D50)
 IMPLIED = "(implied)"
 _PRODUCT_TYPES: Optional[frozenset] = None
