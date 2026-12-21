@@ -18,6 +18,7 @@ import re
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
+from aas_model.resource_template.operational import ready_for_production
 from aas_model.submodel_templates.execution import (
     Call, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, Subjects, TermValue,
     condition, effect, name_capability_terms, type_reference,
@@ -299,7 +300,8 @@ def module_control() -> model.ModuleCapabilitySet:
 
     occupying = container(
         "Occupying", "Occupy", "Delivering shuttle", "Unit received",
-        lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle")],
+        lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
+                                           *ready_for_production(this).values()],             # ready, in Production (D64)
         lambda this, shuttle, unit, task: [effect(f"{LAB}OccupiedBy", this, "assign", task, description="Serves the task")])
     releasing = container(
         "Releasing", "Release", "Collecting shuttle", "Unit released",
