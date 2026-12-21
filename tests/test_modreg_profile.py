@@ -12,6 +12,7 @@ import yaml
 pytest.importorskip("aas_model")
 pytest.importorskip("rdflib")
 
+from aas_model.constants import LAB                                         # noqa: E402
 from aas_model.resource_template import Resource, Station, mqtt_contract      # noqa: E402
 from modgen import SPECS, library_specs, load                               # noqa: E402
 from modgen.spec import ModuleSpec                                          # noqa: E402
@@ -569,7 +570,9 @@ def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all)
         assert None not in sources and None not in sinks
         if all(k["value"] == "Knowledge" for s in children(at(config, "Sinks")) for k in at(s, "Sink")["value"]["keys"][1:2]):
             # the module's places into the line's frame and whom it serves (the occupant it publishes), its Knowledge
-            fed.update({s["idShort"]: sinks for s in sources if s["idShort"] in names(interaction(env, "properties"))})
+            for s in sources:
+                if s["idShort"] in names(interaction(env, "properties")):
+                    fed.setdefault(s["idShort"], []).extend(sinks)
             continue
         if "InfluxDb2Target" in names(sinks[0]):
             # A row of a time series: each property is the field its source is named after.
@@ -599,7 +602,7 @@ def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all)
             [delegation] = [q["value"] for q in found_source["qualifiers"] if q["type"] == "invocationDelegation"]
             assert delegation.startswith("http://dmp:8080/submodels/") and delegation.endswith("/invoke")
     assert sorted(fed) == sorted(names(interaction(env, "properties")))
-    assert all(len(sinks) == 1 and sinks[0] is not None for sinks in fed.values())
+    assert all(sinks and None not in sinks for sinks in fed.values())    # the PackML state also into Knowledge (D64)
     assert sorted(invoked) == sorted(names(interaction(env, "actions")))
     assert all(len(ops) == 1 for ops in invoked.values())
     # A parameter, result or state is a field of its series; an action is invoked by the Operation of
@@ -746,16 +749,17 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
     knowledge = at(submodel(env, "Variables"), "Knowledge", "OccupiedBy")
     configs = children(at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
     [occupation] = [c for c in configs if c["displayName"][0]["text"] == "Occupation"]
-    [entry] = children(at(occupation, "Sinks"))
-    assert [k["value"] for k in at(entry, "Sink")["value"]["keys"][1:]] == ["Knowledge", "OccupiedBy"] and knowledge
-    [entry] = children(at(occupation, "Sources"))
-    assert at(entry, "Source")["value"]["keys"][-1]["value"] == "Occupation_OccupiedBy"
+    assert [[k["value"] for k in at(entry, "Sink")["value"]["keys"][1:]] for entry in children(at(occupation, "Sinks"))] == [
+        ["Knowledge", "OccupiedBy"], ["Knowledge", "PackMLState"], ["Knowledge", "UnitMode"]] and knowledge
+    assert [at(entry, "Source")["value"]["keys"][-1]["value"] for entry in children(at(occupation, "Sources"))] == [
+        "Occupation_OccupiedBy", "Module_State"]
     lupa = pytest.importorskip("lupa")
     lua = lupa.LuaRuntime()
     lua.execute(base64.b64decode(at(occupation, "Transformation")["value"]).decode())
-    run = lambda owner: dict(lua.globals().aimc_main(lua.table_from({"OccupiedBy": owner})))     # noqa: E731
+    run = lambda owner: dict(lua.globals().aimc_main(lua.table_from({"OccupiedBy": owner, "State": 6})))  # noqa: E731
     task = "https://smartproductionlab.aau.dk/aas/Vial2mLProcess/tasks/0b9c"            # the task's IRI, as it is (D50)
-    assert run(task) == {"OccupiedBy": task} and run("") == {}
+    ready = {"PackMLState": LAB + "PackMLExecute", "UnitMode": LAB + "ProductionMode"}  # Execute (6), no mode: Production
+    assert run(task) == {"OccupiedBy": task, **ready} and run("") == ready
 
     control = at(submodel(env, "CapabilityDescription"), "ModuleControl")
     assert names(control) == ["Occupying", "Releasing"]

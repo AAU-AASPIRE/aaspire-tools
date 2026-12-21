@@ -988,17 +988,25 @@ class Describer:
     def occupation(self):
         """The mapping that keeps who the module serves in the state store (D35, D36): the session its occupant called Occupy
         with, the IRI of a task (D50), published as Occupation/OccupiedBy, sunk into Variables/Knowledge/OccupiedBy as it is;
-        none when it is free."""
+        none when it is free. Beside it the module's PackML state (Module/State) and unit mode, Production while the
+        module reports none (D64)."""
+        from aas_model.resource_template.operational import PACKML_LUA
+
+        def prop(key):
+            return path(AID, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"), (SMC, key))
+
         return mapping_configuration(
             id_short="Occupation",
-            sources=[source("OccupiedBy", path(AID, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"),
-                                               (SMC, "Occupation_OccupiedBy")))],
-            sinks=[sink("OccupiedBy", path(DATA, (SMC, "Knowledge"), (SMC, "OccupiedBy")))],
-            transformation=("-- Who the module serves: its occupant's session, the task's IRI (D50); none when it is free\n"
+            sources=[source("OccupiedBy", prop("Occupation_OccupiedBy")), source("State", prop("Module_State"))],
+            sinks=[sink(name, path(DATA, (SMC, "Knowledge"), (SMC, name))) for name in ("OccupiedBy", "PackMLState", "UnitMode")],
+            transformation=(PACKML_LUA +
+                            "-- Who the module serves: its occupant's session, the task's IRI (D50); none when it is free;\n"
+                            "-- and its PackML state and unit mode (D64)\n"
                             "function aimc_main(sources)\n"
                             "    local session = sources.OccupiedBy\n"
-                            "    if session == nil or session == \"\" then return {} end\n"
-                            "    return { OccupiedBy = session }\n"
+                            "    local found = { PackMLState = packml_state(sources.State), UnitMode = unit_mode(sources.UnitMode) }\n"
+                            "    if session ~= nil and session ~= \"\" then found.OccupiedBy = session end\n"
+                            "    return found\n"
                             "end\n"))
 
     def observed(self, item: str | None):
@@ -1156,10 +1164,11 @@ class Describer:
                     part.variables = Variables(id_short="Variables", Knowledge=knowledge)
             asset.variables.Knowledge = self.written.declared.knowledge(None)
         # Who the module serves, observed from its occupation (Occupying and Releasing are about it).
-        from aas_model.resource_template.resources import occupied_by
+        from aas_model.resource_template.resources import occupied_by, readiness
         from aas_model.submodel_templates.knowledge import Knowledge
         asset.variables.Knowledge = asset.variables.Knowledge or Knowledge(variable={})
         asset.variables.Knowledge.variable["OccupiedBy"] = occupied_by()
+        asset.variables.Knowledge.variable.update(readiness())          # its PackML state and unit mode (D64)
         asset.asset_interfaces_mapping_configuration = self.mappings()
         asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(self.occupation())
         if (state := self.observed(None)) is not None:
