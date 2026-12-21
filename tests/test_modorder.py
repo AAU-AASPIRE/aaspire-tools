@@ -15,7 +15,7 @@ from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
 from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked, StoreUnits
 from modorder.manager import Manager
-from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, Goal, OrderError, Sampling,
+from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, SCHEDULED, Goal, OrderError, Sampling,
                             requested)
 from modorder.planning import BESIDE, Planned, Planner, on_line
 from modorder.service import serve
@@ -313,7 +313,7 @@ class FakeBackend:
     name = "fake"
 
     def __init__(self):
-        self.reasons, self.submitted, self.calls = [], [], []
+        self.reasons, self.submitted, self.calls, self.task = [], [], [], "running"
         self.now = {"state": "EXECUTE", "admitted": 0, "running": 0, "finished": 0, "failed": 0, "done": False,
                     "aborted": False}
 
@@ -334,6 +334,12 @@ class FakeBackend:
 
     def abort(self, order):
         self.calls.append("abort")
+
+    def run_task(self, process):
+        self.calls.append(("task", process))
+
+    def task_state(self):
+        return self.task
 
 
 class FakePlanner:
@@ -393,6 +399,70 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     # Kept in its AAS only, and read back from the AAS server as it was.
     again = Manager(aas, backend, planner).get(1)
     assert again == o
+
+
+class ReadyPlanner(FakePlanner):
+    """A planner with a store: the readiness task it plans (D64 (4)), or reasons, or none."""
+    store = "http://store.invalid"
+
+    def __init__(self, aas, ready=None):
+        super().__init__(aas)
+        self.ready = ready
+
+    def readiness(self, order, envs, states):
+        return self.ready
+
+
+def _readiness_planned(order_id):
+    made = FakeAas()
+    process(made, f"{order_id}ReadinessProcess")
+    env = {"assetAdministrationShells": list(made.shells.values()), "submodels": list(made.submodels.values())}
+    return Planned(f"{order_id}ReadinessProcess", env, task={"assetAdministrationShells": [], "submodels": []})
+
+
+def test_an_order_whose_line_is_not_up_runs_the_readiness_task_first(aas, monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    backend = FakeBackend()
+    order_id = "https://smartproductionlab.aau.dk/aas/Order0001"
+    m = Manager(aas, backend, ReadyPlanner(aas, _readiness_planned(order_id)))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    o = m.release(1)
+    task = f"{order_id}ReadinessProcess"
+    assert o.state == SCHEDULED and backend.calls == [("task", task)] and backend.submitted == []
+    assert m.poll() == [] and o.state == SCHEDULED                      # the task still running
+    with pytest.raises(OrderError):
+        m.release(1)                                                     # one at a time, the task included
+    backend.task = "done"
+    assert m.poll() == [o] and o.state == RUNNING and backend.submitted[0][0] == "Order0001"
+    assert any("are up" in h.get("note", "") for h in o.history)
+
+
+def test_a_readiness_task_that_fails_leaves_the_order_checked(aas, monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    backend = FakeBackend()
+    m = Manager(aas, backend, ReadyPlanner(aas, _readiness_planned("https://smartproductionlab.aau.dk/aas/Order0001")))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    m.release(1)
+    backend.task = "failed"
+    o = m.poll()[0]
+    assert o.state == CHECKED and backend.submitted == [] and o.tasks == [] and "readiness task" in o.reasons[-1]
+
+
+def test_a_resource_the_line_cannot_start_refuses_the_release(aas, monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    backend = FakeBackend()
+    m = Manager(aas, backend, ReadyPlanner(aas, Planned(reasons=["FillingModule is Stopped: start it at the machine"])))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    with pytest.raises(OrderError) as refused:
+        m.release(1)
+    assert "FillingModule is Stopped" in str(refused.value.reasons) and m.get(1).state == CHECKED
+    assert backend.calls == [] and backend.submitted == []
 
 
 def test_the_products_an_order_can_name_are_the_product_type_aass(aas):

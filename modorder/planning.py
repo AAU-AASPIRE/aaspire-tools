@@ -35,6 +35,7 @@ LINE = f"{BASE_URL}/aas/AAUFillingLine"          # the lab's line, where an orde
 class Planned:
     process: str | None = None
     environment: dict | None = None             # the Process AAS, to publish
+    task: dict | None = None                    # a task's Task AAS (D64 (4)), to publish beside it
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -192,6 +193,10 @@ class Planner:
         from pddl_planner.execution import export, goal, problem
         return export, goal, problem
 
+    def readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) -> "Planned | None":
+        """The readiness task an order needs before it runs (D64 (4)): ``_readiness``."""
+        return _readiness(self, order, envs, states)
+
     def skeleton(self, order: Order, process_id: str, product: dict, steps) -> dict:
         """The Process AAS before planning: ProcessInformation, Validation, and a process per step, refining it."""
         from aas_model.process_template import Process
@@ -247,3 +252,92 @@ class Planner:
         found.process, found.environment = process_id, exported.environment
         found.warnings += [f"{f.code} {f.path}" for f in exported.findings]
         return found
+
+
+# ── The readiness task (D64 (4)): the line's resources brought up before an order runs ───────────────────────────────
+
+STATE_GRAPH = "https://smartproductionlab.aau.dk/state"
+EXECUTE, MAINTENANCE = f"{LAB}PackMLExecute", f"{LAB}MaintenanceMode"
+RESETTING = f"{LAB}Resetting"
+
+
+def resource_states(store, resources: list[str]) -> dict[str, dict]:
+    """Each resource's PackML state and unit mode as the store has them (observed, D64 (1)): id -> {state, mode}."""
+    if not resources:
+        return {}
+    values = " ".join(f"<{r}>" for r in resources)
+    rows = store.select(f"""SELECT ?r ?state ?mode WHERE {{ VALUES ?r {{ {values} }}
+  OPTIONAL {{ GRAPH <{STATE_GRAPH}> {{ ?r <{LAB}PackMLState> ?state }} }}
+  OPTIONAL {{ GRAPH <{STATE_GRAPH}> {{ ?r <{LAB}UnitMode> ?mode }} }} }}""")
+    return {row["r"]: {"state": row.get("state"), "mode": row.get("mode")} for row in rows}
+
+
+def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) -> Planned | None:
+    """The readiness task of ``order`` on the line ``envs`` (its instances, as ``on_line`` keeps them), given the store's
+    ``states``: None where every resource the line can command is running; a Planned with reasons where one it cannot
+    command is out of its production cycle (an operator starts it); else the task's plan, its Task AAS and Process AAS.
+
+    The goal names each resource that offers the PackML commands (its Resetting) and is not in Execute, unless it is in
+    Maintenance (taken out of production on purpose, D64 (7): it comes back once its deviation is approved). The plan
+    starts from the store's states and modes of those resources (not the line at rest: this task is about the state)."""
+    from aas_model.id_injector import inject_ids
+    from aas_model.resource_template.operational import IN_PRODUCTION_CYCLE
+    from aas_model.task_template import readiness_task
+    from modplan.execution import read
+    from modreg.model import environment
+    product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
+    if product is None:
+        return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
+    reading = read(merged(envs))
+    commandable = sorted({c.aas for c in reading.capabilities if c.meaning == RESETTING})
+    cycle = {f"{LAB}PackML{s}" for s in IN_PRODUCTION_CYCLE}
+    stuck = [f"{r.rsplit('/', 1)[-1]} is {s['state'].rsplit('PackML', 1)[-1]}" for r, s in sorted(states.items())
+             if r not in commandable and s.get("state") and s["state"] not in cycle and s.get("mode") != MAINTENANCE]
+    if stuck:
+        return Planned(reasons=[f"{', '.join(stuck)}: the line cannot start it (it offers no PackML commands); "
+                                f"start it at the machine"])
+    goal = [r for r in commandable if (states.get(r) or {}).get("state") not in (EXECUTE, None)
+            and (states.get(r) or {}).get("mode") != MAINTENANCE]
+    if not goal:
+        return None
+    task_id = f"{order.id}Readiness"
+    process_id = f"{task_id}Process"
+    try:
+        export, _, problem = self._load()
+        task = readiness_task(task_id, task_id.rsplit("/", 1)[-1], goal)
+        inject_ids(task)
+        task_env = environment(task)
+        line = [*envs, task_env]
+        reading = read(merged(line))
+        initial = {(r, f"{LAB}{p}"): s[k] for r in commandable for p, k in (("PackMLState", "state"), ("UnitMode", "mode"))
+                   if (s := states.get(r) or {}).get(k)}
+        compiled = problem.compile_problem(reading, line, product, initial, batch=task_id)
+        plan = export.solve_plan(problem.cheapest(compiled), self.engine)
+        exported = export.export(compiled, plan, line, reading, task_skeleton(process_id, task_id, order.line or self.line))
+    except Exception as e:
+        return Planned(reasons=[f"the readiness task: {self.name}: {type(e).__name__}: {e}"])
+    found = Planned(process=process_id, environment=exported.environment, task=task_env)
+    found.warnings += [f"{f.code} {f.path}" for f in exported.findings]
+    return found
+
+
+
+def task_skeleton(process_id: str, task_id: str, line: str) -> dict:
+    """The Process AAS of a task (D64 (4)) before planning: ProcessInformation naming the task AAS as what it is for (the
+    controller then admits no unit) and the line; no steps to refine."""
+    from aas_model.process_template import Process
+    from aas_model.submodel_templates.process import process_information as pi, validation as v
+    from aas_pydantic import Key, ModelReference
+    from modreg.model import environment
+
+    def shell(aas_id):
+        return ModelReference(key=(Key(type_="AssetAdministrationShell", value=aas_id),))
+    process = Process(
+        id_short=process_id.rsplit("/", 1)[-1], id=process_id, display_name={"en": "Bring the line's resources up"},
+        process_information=pi.ProcessInformation(
+            id_short="ProcessInformation", Product=pi.Product(value=shell(task_id)), Line=pi.Line(value=shell(line)),
+            Recipe=pi.Recipe(), RecipeRevision=pi.RecipeRevision(value="0"), Status=pi.Status(value="Draft")),
+        validation=v.Validation(id_short="Validation", Result=v.Result(value=""), CheckedBy=v.CheckedBy(value="")))
+    process.process_information.id = f"{process_id}/submodels/ProcessInformation"
+    process.validation.id = f"{process_id}/submodels/Validation"
+    return environment(process)

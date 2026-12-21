@@ -4,7 +4,9 @@
     Planning  its Process AAS generated: the product's Bill of Process and the order's nests, planned (``planning``)
               and published; or, where the order names a Process AAS, that one
     Checked   the backend can run it (else Refused, with why)
-    Scheduled the backend's schedule (none yet: bt-controller admits the units in turn)
+    Scheduled the backend's schedule (none yet: bt-controller admits the units in turn); first, where the line's
+              resources are not all running, the readiness task that brings them up (D64 (4)), and the units once
+              it has succeeded (back to Checked where it failed)
     Released  the units handed to the backend, each with its index and whether it is sampled
     Running   progress from the backend, and from the store what each unit became, until every unit has ended:
               Finished; or Aborted. Then judged against its goal: Fulfilled or NotFulfilled, and late or not
@@ -23,7 +25,10 @@ from .aas import order_environment, read_order
 from .backends import Backend
 from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, REFUSED, RELEASED, RUNNING,
                     SCHEDULED, Order, OrderError, requested)
-from .planning import CATALOG, line_environments, on_line
+from .backends import StoreUnits
+from .planning import CATALOG, line_environments, on_line, resource_states
+
+RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
 
 class Manager:
@@ -31,6 +36,7 @@ class Manager:
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
         self.lock = threading.RLock()
         self.orders: dict[int, Order] = {}
+        self.preparing: dict[int, str] = {}         # an order's readiness task running: its Process AAS (D64 (4))
         submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
         for shell in aas.listing("shells"):
             held = [submodels[k] for ref in shell.get("submodels") or []
@@ -122,29 +128,93 @@ class Manager:
             order = self.get(number)
             if order.state != CHECKED:
                 raise OrderError(409, [f"{order.id_short} is {order.state}; only a Checked order is released"])
-            busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE]
+            busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE or o.number in self.preparing]
             if busy:
                 raise OrderError(409, [f"{', '.join(busy)} still runs; one order at a time"])
             order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
-            order.move(SCHEDULED, "no scheduler yet: the backend admits the units in turn")
-            try:
-                self.backend.submit(order, [{k: u[k] for k in ("index", "line", "sampled")} for u in order.tasks])
-            except RuntimeError as e:
-                order.tasks = []
-                order.move(CHECKED, f"not released: {e}")
+            readiness = self._prepare(order)
+            if readiness:
+                self.preparing[number] = readiness
+                order.move(SCHEDULED, f"the line's resources brought up first: {readiness}")
                 self._keep(order)
-                raise OrderError(503, [str(e)]) from e
-            order.mark("Released")
-            order.move(RELEASED, f"{order.quantity} units to {self.backend.name}")
-            order.move(RUNNING)
+                return order
+            return self._start(order)
+
+    def _prepare(self, order: Order) -> str | None:
+        """Plan and start the readiness task ``order`` needs (D64 (4)): its Process AAS, None where none is needed (or there
+        is no store to tell). OrderError where a resource cannot be brought up or the task not started."""
+        store = getattr(self.planner, "store", None)
+        if store is None or not hasattr(self.planner, "readiness"):
+            return None
+        line = order.line or getattr(self.planner, "line", None)
+        envs = line_environments(self.aas)
+        envs = on_line(envs, line) if line else envs
+        resources = [s["id"] for e in envs for s in e["assetAdministrationShells"]
+                     if (s.get("assetInformation") or {}).get("assetKind") == "Instance"
+                     and ((s.get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE)]
+        try:
+            states = resource_states(StoreUnits(store), resources)
+        except RuntimeError as e:
+            order.warnings.append(f"the line's state not read, so not brought up first: {e}")
+            return None
+        planned = self.planner.readiness(order, envs, states)
+        if planned is None:
+            return None
+        if planned.reasons:
+            order.tasks = []
+            raise OrderError(409, planned.reasons)
+        try:
+            self.aas.publish(planned.task)
+            self.aas.publish(planned.environment)
+            self.backend.run_task(planned.process)
+        except RuntimeError as e:
+            order.tasks = []
+            raise OrderError(503, [f"the readiness task not started: {e}"]) from e
+        return planned.process
+
+    def _start(self, order: Order) -> Order:
+        """Hand the order's units to the backend: Released and Running, or back to Checked where it does not take them."""
+        order.move(SCHEDULED, "no scheduler yet: the backend admits the units in turn")
+        try:
+            self.backend.submit(order, [{k: u[k] for k in ("index", "line", "sampled")} for u in order.tasks])
+        except RuntimeError as e:
+            order.tasks = []
+            order.move(CHECKED, f"not released: {e}")
             self._keep(order)
-            return order
+            raise OrderError(503, [str(e)]) from e
+        order.mark("Released")
+        order.move(RELEASED, f"{order.quantity} units to {self.backend.name}")
+        order.move(RUNNING)
+        self._keep(order)
+        return order
 
     def poll(self) -> list[Order]:
         """Bring the active orders up to date from the backend; those that changed."""
         changed = []
         with self.lock:
-            for order in [o for o in self.orders.values() if o.state in (RUNNING, HELD)]:
+            for number, process in list(self.preparing.items()):
+                order = self.orders[number]
+                try:
+                    state = self.backend.task_state()
+                except RuntimeError:
+                    continue
+                if state == "running":
+                    continue
+                del self.preparing[number]
+                if state == "done":
+                    order.history.append({"state": order.state, "at": order.history[-1]["at"],
+                                          "note": f"the line's resources are up: {process}"})
+                    try:
+                        self._start(order)
+                    except OrderError:
+                        pass                              # back to Checked, with why
+                else:
+                    order.tasks = []
+                    order.reasons.append(f"the readiness task {process} failed: the line's resources are not all up")
+                    order.move(CHECKED, "not released")
+                    self._keep(order)
+                changed.append(order)
+            for order in [o for o in self.orders.values() if o.state in (RUNNING, HELD) and o not in changed]:
                 try:
                     found = self.backend.progress(order)
                 except RuntimeError as e:

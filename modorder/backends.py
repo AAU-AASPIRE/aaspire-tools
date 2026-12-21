@@ -47,6 +47,8 @@ class Backend(Protocol):
 
     def check(self, order: Order) -> Checked: ...
     def submit(self, order: Order, units: list[dict]) -> None: ...
+    def run_task(self, process: str) -> None: ...                # a task that makes no unit (D64 (4))
+    def task_state(self) -> str: ...                             # the task's: running, done or failed
     def progress(self, order: Order) -> dict: ...        # admitted, running, finished, failed, done, state; units
     def hold(self, order: Order) -> None: ...
     def unhold(self, order: Order) -> None: ...
@@ -172,6 +174,21 @@ class BtController:
         return found
 
     def submit(self, order: Order, units: list[dict]) -> None:
+        self._start(order.process, order.quantity, order.instances or order.quantity, "production", order.id)
+
+    def run_task(self, process: str) -> None:
+        """Run the task of ``process`` once (its graph makes no unit: the readiness task, D64 (4)), as maintenance."""
+        self._start(process, 1, 1, "maintenance", process)
+
+    def task_state(self) -> str:
+        """Where the task ``run_task`` started stands: running, done (it succeeded) or failed."""
+        health = self.health()
+        state, batch = health.get("state"), health.get("batch") or {}
+        if state in ("ABORTED", "STOPPED") or batch.get("failed", 0):
+            return "failed"
+        return "done" if state == "COMPLETE" else "running"
+
+    def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str) -> None:
         state = self.health().get("state")
         if state in ("COMPLETE", "STOPPED"):
             self._call("POST", "operations/Reset")
@@ -182,10 +199,9 @@ class BtController:
                 time.sleep(0.2)
         if state != "IDLE":
             raise RuntimeError(f"bt-controller is {state}, not IDLE: it runs another batch")
-        self._call("POST", "operations/Start", {"Process": order.process, "Quantity": order.quantity,
-                                                "Instances": order.instances or order.quantity,     # 0: all at once
-                                                "TaskKind": "production",
-                                                "Batch": order.id})
+        self._call("POST", "operations/Start", {"Process": process, "Quantity": quantity,
+                                                "Instances": instances,     # 0: all at once
+                                                "TaskKind": kind, "Batch": batch})
 
     def progress(self, order: Order) -> dict:
         health = self.health()
