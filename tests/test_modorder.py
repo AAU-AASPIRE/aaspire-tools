@@ -461,7 +461,7 @@ def test_the_order_aas_is_aas_models_order():
     assert set(subs) == {"OrderInformation", "OrderStatus", "Variables"}   # Variables: where its trace goes
     assert all(sm["id"] == f"{o.id}/submodels/{name}" for name, sm in subs.items())
     shell = env["assetAdministrationShells"][0]
-    assert shell["id"] == o.id and len(shell["submodels"]) == 2
+    assert shell["id"] == o.id and len(shell["submodels"]) == 3
     assert shell["assetInformation"]["assetType"] == ORDER_ASSET_TYPE
     info = {e["idShort"]: e for e in subs["OrderInformation"]["submodelElements"]}
     assert info["OrderNumber"]["value"] == "0001" and info["DueDate"]["value"] == "2026-12-20T12:00:00+00:00"
