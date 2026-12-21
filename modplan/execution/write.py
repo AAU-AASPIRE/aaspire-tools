@@ -192,9 +192,9 @@ class _Writer:
         if process.capability is not None and not any(
                 s.get("modelType") == "SubmodelElementCollection" and any(x.get("modelType") == "Capability"
                                                                           for x in _statements(s)) for s in kept):
-            from aas_model.open_time_instances import _required
+            from aas_model.required_capability import required_capability
             made.append(_json("RequiredCapability",
-                              ps.NodeRequiredCapability(Capability=_required(process.capability).Capability)))
+                              ps.NodeRequiredCapability(Capability=required_capability(process.capability).Capability)))
         if process.refines is not None and REFINES not in have:
             made.append(_json("Refines", ps.Refines(value=_identity_ref(process.refines))))
         return made

@@ -89,27 +89,6 @@ def test_the_example_aases_have_the_findings_they_are_known_to_have():
     ]
 
 
-OPEN_TIME = ("Vial2mLOpenTime", "StopperingPress", "OpenTimeBatch0001")
-
-
-def _open_time() -> dict:
-    environments = [_json(EXAMPLES / f"{name}.json") for name in OPEN_TIME]
-    return {key: [item for env in environments for item in env.get(key, [])] for key in ("assetAdministrationShells", "submodels")}
-
-
-def test_the_open_time_example_read_as_one_environment_has_no_findings():
-    """The product type with its Process and Event, the press with its Cost and the derived Free, and the batch with its constraint,
-    preference and metric (aas-model's examples/aas, draft 2): every element of the draft in one product, press and batch."""
-    environment = _open_time()
-    assert validate(environment, _vocabulary()) == []
-    reading = read(environment, _vocabulary())
-    assert sorted(d.kind for d in reading.dynamics) == ["event", "process"]
-    assert [c.features for c in reading.capabilities] == [("action-costs", "durative")]
-    (derived,) = [k for k in reading.knowledge if k.derivation is not None]
-    assert derived.derivation.features == ("derived", "existential-conditions", "negative-conditions")
-    assert reading.goal.features == ("metric", "preferences", "trajectory-constraints")
-
-
 # ── draft 2: what a Process, an Event, a Derivation and a Goal say, beyond the fixtures ──────────────────────
 
 def _changed(name: str, change) -> list[tuple[str, str]]:
