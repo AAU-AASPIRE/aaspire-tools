@@ -1,0 +1,179 @@
+"""modlearn (plan D65; aas-model execution-model.md 17.11): runs from the trace, fitted to the authored Duration,
+written as LearnedDurations beside it."""
+import json
+
+import numpy as np
+import pytest
+
+from aas_model.submodel_templates.learned_durations import MIN_TAILS
+from modlearn.fit import fit_formula, fit_value
+from modlearn.formula import compile_formula
+from modlearn.learn import learn, write
+from modlearn.model import Aas
+from modlearn.trace import Run, parse_csv, runs
+
+MOVE = "sqrt(($2 - $0) * ($2 - $0) + ($3 - $1) * ($3 - $1)) / $4 + $4 / $5 + $6"
+CD = "urn:shuttle/submodels/CapabilityDescription"
+LAB = "https://smartproductionlab.aau.dk/semantics/"
+
+
+def test_a_formula_is_evaluated_on_arrays_and_nothing_outside_its_grammar_is():
+    f = compile_formula(MOVE)
+    assert f([0.0, 0.0, 300.0, 400.0, 500.0, 2000.0, 0.5]) == pytest.approx(500 / 500 + 0.25 + 0.5)
+    assert np.allclose(f([np.zeros(2), np.zeros(2), np.array([500.0, 1000.0]), np.zeros(2), 500.0, 2000.0, 0.5]),
+                       [1.75, 2.75])
+    assert compile_formula("max($0, 2) + min(1, $0) * pi")([3.0]) == pytest.approx(3 + np.pi)
+    with pytest.raises(ValueError):
+        compile_formula("__import__('os')")
+
+
+def _moves(n=40, same_distance=False, seed=1):
+    rng = np.random.default_rng(seed)
+    x1 = np.full(n, 400.0) if same_distance else rng.uniform(100, 900, n)
+    args = [np.zeros(n), np.zeros(n), x1, np.zeros(n), 500.0, 2000.0, 0.5]
+    seconds = x1 / 420.0 + 420.0 / 2000.0 + 0.3 + rng.normal(0, 0.02, n)
+    return args, seconds, np.arange(n, dtype=float) * 1e9
+
+
+def test_a_move_s_speed_and_overhead_are_fitted_its_acceleration_kept():
+    args, seconds, starts = _moves()
+    fit = fit_formula(compile_formula(MOVE), args, [4, 6], seconds, starts)
+    assert set(fit.parameters) == {4, 6}
+    assert fit.parameters[4] == pytest.approx(420.0, rel=0.03)
+    assert fit.parameters[4] / 2000.0 + fit.parameters[6] == pytest.approx(0.21 + 0.3, abs=0.03)
+    assert fit.residual == "Difference" and abs(fit.quantiles["P50"]) < 0.02
+    assert "P95" in fit.quantiles and fit.count == 40
+
+
+def test_runs_of_one_distance_determine_only_one_parameter():
+    args, seconds, starts = _moves(same_distance=True)
+    fit = fit_formula(compile_formula(MOVE), args, [4, 6], seconds, starts)
+    assert len(fit.parameters) == 1
+    assert any("not determined" in note for note in fit.notes)
+
+
+def test_a_value_is_its_runs_quantiles_the_tails_only_from_enough_runs():
+    few = fit_value(np.array([10.6, 10.7, 10.8, 10.9, 11.0]), np.arange(5, dtype=float))
+    assert few.quantiles["P50"] == pytest.approx(10.8, abs=0.05) and set(few.quantiles) == {"P50"}
+    many = fit_value(np.linspace(1, 2, MIN_TAILS), np.arange(MIN_TAILS, dtype=float))
+    assert set(many.quantiles) == {"P05", "P25", "P50", "P75", "P95"}
+
+
+def _csv(rows):
+    header = ["", "result", "table", "_time", "_value", "_field", "_measurement", "task", "node", "phase",
+              "resource", "capability"]
+    lines = ["#datatype,string,long,dateTime:RFC3339,string,string,string,string,string,string,string,string",
+             ",".join(header)]
+    for r in rows:
+        lines.append(",".join(json.dumps(str(r.get(h, ""))) if "," in str(r.get(h, "")) else str(r.get(h, ""))
+                              for h in header))
+    return "\n".join(lines) + "\n"
+
+
+def test_a_run_s_service_time_starts_after_its_last_wait_and_only_sent_calls_count():
+    t0, base = "2026-12-22T10:00:00Z", 1797933600_000_000_000
+    node = {"_measurement": "exec_node", "_time": t0, "task": "urn:t", "node": "04 Occupying_FillingModule"}
+    rows = [dict(node, _field="span_id", _value="s1"), dict(node, _field="status", _value="running"),
+            dict(node, _field="span_id", _value="s1", capability="Occupying", resource="urn:filling"),
+            dict(node, _field="status", _value="succeeded", capability="Occupying", resource="urn:filling"),
+            dict(node, _field="end_ns", _value=str(base + 10_500_000_000), capability="Occupying", resource="urn:filling"),
+            dict(node, _field="capability_path", _value=CD + "/ModuleControl/Occupying", capability="Occupying",
+                 resource="urn:filling"),
+            dict(node, _field="inputs", _value='{"Uuid":"urn:t"}', capability="Occupying", resource="urn:filling"),
+            {"_measurement": "exec_step", "_time": t0, "task": "urn:t", "node": node["node"], "phase": "cond-wait",
+             "_field": "parent_id", "_value": "s1"},
+            {"_measurement": "exec_step", "_time": t0, "task": "urn:t", "node": node["node"], "phase": "cond-wait",
+             "_field": "end_ns", "_value": str(base + 10_000_000_000)}]
+    other = dict(node, node="05 Something")
+    rows += [dict(other, _field="span_id", _value="s2"), dict(other, _field="status", _value="succeeded"),
+             dict(other, _field="end_ns", _value=str(base + 1))]       # no call: not a run
+    found = runs(parse_csv(_csv(rows)))
+    assert len(found) == 1
+    assert found[0].seconds == pytest.approx(0.5) and found[0].capability == "Occupying"
+    assert found[0].inputs == {"Uuid": "urn:t"}
+
+
+class FakeServer:
+    def __init__(self, items):
+        self.items = items      # path -> JSON
+        self.calls = []
+
+    def get(self, path, query=None):
+        return json.loads(json.dumps(self.items[path])) if path in self.items else None
+
+    def put(self, kind, item):
+        from modreg.service import b64
+        self.items[f"{kind}/{b64(item['id'])}"] = item
+        return f"PUT {kind} {item['id']}"
+
+    def call(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if path.endswith("/submodel-refs"):
+            self.items[path.rsplit("/", 1)[0]]["submodels"].append(body)
+        return 201
+
+
+def _ref(*keys):
+    return {"type": "ModelReference", "keys": [{"type": t, "value": v} for t, v in keys]}
+
+
+def _capability_description():
+    prop = lambda name, value, learnable: {"idShort": name, "modelType": "SubmodelElementCollection", "value": [
+        {"idShort": "Value", "modelType": "Property", "valueType": "xs:double", "value": value,
+         "qualifiers": [{"type": "Learnable", "valueType": "xs:boolean", "value": "true"}] if learnable else []}]}
+    path = [("Submodel", CD), ("SubmodelElementCollection", "AuxiliaryCapabilities"),
+            ("SubmodelElementCollection", "MoveToPosition"), ("SubmodelElementCollection", "CapabilityRelations")]
+    subject = lambda i: _ref(*path, ("SubmodelElementList", "Subjects"), ("SubmodelElementCollection", str(i)))
+    own = lambda name: _ref(("Submodel", CD), ("SubmodelElementCollection", "AuxiliaryCapabilities"),
+                            ("SubmodelElementCollection", "MoveToPosition"), ("SubmodelElementCollection", "PropertySet"),
+                            ("SubmodelElementCollection", name), ("Property", "Value"))
+    arg = lambda first, second, meaning=None: {"modelType": "RelationshipElement", "first": first, "second": second,
+                                               **({"supplementalSemanticIds": [{"type": "ExternalReference", "keys": [
+                                                   {"type": "GlobalReference", "value": meaning}]}]} if meaning else {})}
+    shell = _ref(("AssetAdministrationShell", "urn:shuttle"))
+    formula = {"idShort": "Formula", "modelType": "SubmodelElementCollection", "value": [
+        {"idShort": "Text", "modelType": "Property", "valueType": "xs:string", "value": MOVE},
+        {"idShort": "Arguments", "modelType": "SubmodelElementList", "value": [
+            arg(subject(0), subject(0), LAB + "AbsoluteX"), arg(subject(0), subject(0), LAB + "AbsoluteY"),
+            arg(subject(1), subject(1), LAB + "AbsoluteX"), arg(subject(1), subject(1), LAB + "AbsoluteY"),
+            arg(shell, own("Speed")), arg(shell, own("Acceleration")), arg(shell, own("CallOverhead"))]}]}
+    move = {"idShort": "MoveToPosition", "modelType": "SubmodelElementCollection", "value": [
+        {"idShort": "PropertySet", "modelType": "SubmodelElementCollection", "value": [
+            prop("Speed", "500.0", True), prop("Acceleration", "2000.0", False), prop("CallOverhead", "0.5", True)]},
+        {"idShort": "CapabilityRelations", "modelType": "SubmodelElementCollection", "value": [
+            {"idShort": "Duration", "modelType": "SubmodelElementCollection", "value": [formula]}]}]}
+    loading = {"idShort": "Loading", "modelType": "SubmodelElementCollection", "value": []}
+    return {"id": CD, "idShort": "CapabilityDescription", "modelType": "Submodel", "submodelElements": [
+        {"idShort": "AuxiliaryCapabilities", "modelType": "SubmodelElementCollection", "value": [move, loading]}]}
+
+
+def test_the_learner_fits_the_authored_formula_and_writes_beside_it_keeping_what_it_did_not_learn():
+    from modreg.service import b64
+    server = FakeServer({f"submodels/{b64(CD)}": _capability_description(),
+                         f"shells/{b64('urn:shuttle')}": {"id": "urn:shuttle", "submodels": []}})
+    args, seconds, _ = _moves()
+    moves = [Run("urn:shuttle", "MoveToPosition", CD + "/AuxiliaryCapabilities/MoveToPosition", i * 10**9, float(s),
+                 {"X": float(x)}, [{"id": "urn:shuttle", "state": {LAB + "AbsoluteX": 0.0, LAB + "AbsoluteY": 0.0}},
+                                   {"id": "urn:place", "state": {LAB + "AbsoluteX": float(x), LAB + "AbsoluteY": 0.0}}])
+             for i, (s, x) in enumerate(zip(seconds, args[2]))]
+    loads = [Run("urn:shuttle", "Loading", CD + "/AuxiliaryCapabilities/Loading", i * 10**9, 2.0 + 0.01 * i, {"Uuid": "u"})
+             for i in range(6)]
+    aas = Aas(server)
+    learned = learn(aas, moves + loads, "execution: test")
+    assert {item.capability for item in learned if item.element} == {"MoveToPosition", "Loading"}
+    write(aas, learned)
+    sid = "urn:shuttle/submodels/LearnedDurations"
+    sm = server.items[f"submodels/{b64(sid)}"]
+    by = {c["idShort"]: {e["idShort"]: e for e in c["value"]} for c in sm["submodelElements"]}
+    move = by["MoveToPosition"]
+    assert move["Residual"]["value"] == "Difference" and move["FittedTo"]["value"].startswith(MOVE)
+    replaced = {p["value"][0]["value"]["keys"][-2]["value"]: float(p["value"][1]["value"]) for p in move["Parameters"]["value"]}
+    assert set(replaced) == {"Speed", "CallOverhead"} and replaced["Speed"] == pytest.approx(420, rel=0.03)
+    assert move["Duration"]["value"]["keys"][-1]["value"] == "Duration"
+    assert "FittedTo" not in by["Loading"] and float(by["Loading"]["Quantiles"]["value"][0]["value"]) == pytest.approx(2.025, abs=0.02)
+    assert server.items[f"shells/{b64('urn:shuttle')}"]["submodels"][0]["keys"][0]["value"] == sid
+    # learning the moves again keeps Loading, and the shell's reference is not added twice
+    write(aas, learn(aas, moves, "execution: test"))
+    sm = server.items[f"submodels/{b64(sid)}"]
+    assert {c["idShort"] for c in sm["submodelElements"]} == {"MoveToPosition", "Loading"}
+    assert len(server.items[f"shells/{b64('urn:shuttle')}"]["submodels"]) == 1

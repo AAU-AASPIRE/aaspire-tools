@@ -28,12 +28,13 @@ test = ["pytest>=7,<9", "owlrl", "pyshacl"]
 modgen = "modgen.__main__:main"
 modreg = "modreg.__main__:main"
 modplan = "modplan.__main__:main"
+modlearn = "modlearn.__main__:main"
 modsync = "modsync.__main__:main"
 modpy = "modpy.__main__:main"
 modorder = "modorder.__main__:main"
 
 [tool.setuptools]
-packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy", "modorder"]
+packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy", "modorder", "modlearn"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
