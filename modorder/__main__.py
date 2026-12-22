@@ -30,16 +30,19 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--poll", type=float, default=2.0, help="seconds between progress queries (default: 2)")
     p.add_argument("--learn", action="store_true", help="after each order, learn the line's durations from the trace "
                    "(modlearn, D65; InfluxDB from INFLUX_URL, INFLUX_ORG, INFLUX_TOKEN)")
+    p.add_argument("--learn-valid-from", action="append", default=[], metavar="AAS=TIME", help="runs of this resource, or "
+                   "of this type's, are learned from only from then on (its controller changed); may be repeated")
     args = parser.parse_args(argv)
     aas = AasServer(args.basyx)
     learn = None
     if args.learn:
         import os
-        from modlearn.run import learn_from_trace
+        from modlearn.run import learn_from_trace, valid_of
+        valid = dict(map(valid_of, args.learn_valid_from))
         token = os.environ.get("INFLUX_TOKEN")
         influx, org = os.environ.get("INFLUX_URL", "http://influxdb:8086"), os.environ.get("INFLUX_ORG", "ap2030")
         if token:
-            learn = lambda: print("\n".join(learn_from_trace(args.basyx, influx, org, token)), flush=True)  # noqa: E731
+            learn = lambda: print("\n".join(learn_from_trace(args.basyx, influx, org, token, valid=valid)), flush=True)  # noqa: E731
         else:
             print("--learn without INFLUX_TOKEN: the line's durations are not learned", flush=True)
     manager = Manager(aas, BtController(args.controller, aas, store=StoreUnits(args.store) if args.store else None),
