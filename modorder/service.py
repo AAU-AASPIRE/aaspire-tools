@@ -12,6 +12,12 @@
     GET  /products               the product type AASs an order can name (id, idShort, name)
     POST /orders/<n>/release     run it on the backend (only a Checked order, one order at a time)
     POST /orders/<n>/hold | unhold | abort
+    POST /orders/<n>/recovery    plan how a deviation is put right (D66 (5)): {"deviation": <its IRI>, optionally
+                                 "inPlace": true, the unit removed where its carrier stands}; nothing moves. 409 with why
+                                 where there is no plan, or an order or another recovery runs
+    POST /orders/<n>/recovery/approve | decline    {"deviation", and to approve "plannedAt", of the plan the person saw}:
+                                 it runs, or, with nothing left to put right, the deviation is closed; 409 where the
+                                 line changed since (it is planned again, to be approved again)
     GET  /health
 """
 from __future__ import annotations
@@ -63,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "orders": len(m.orders)})
             if method == "GET" and parts == ["products"]:
                 return self.answer(200, m.products())
-            if parts[:1] != ["orders"] or len(parts) > 3:
+            if parts[:1] != ["orders"] or len(parts) > 4:
                 return self.answer(404, {"error": f"no {self.path}"})
             if len(parts) == 1:
                 if method == "GET":
@@ -83,6 +89,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, m.get(number).body())
             if len(parts) == 3 and method == "GET" and parts[2] == "units":
                 return self.answer(200, m.get(number).units())
+            if method == "POST" and parts[2:] and parts[2] == "recovery" and len(parts) in (3, 4):
+                body = self.body()
+                deviation = body.get("deviation") if isinstance(body, dict) else None
+                if not isinstance(deviation, str) or not deviation:
+                    raise OrderError(400, ["deviation: the deviation's IRI"])
+                if len(parts) == 3:
+                    return self.answer(200, m.recover(number, deviation, body.get("inPlace") is True).body())
+                if parts[3] == "approve":
+                    return self.answer(200, m.approve(number, deviation, body.get("plannedAt")).body())
+                if parts[3] == "decline":
+                    return self.answer(200, m.decline(number, deviation).body())
             commands = {"release": m.release, "hold": m.hold, "unhold": m.unhold, "abort": m.abort}
             if len(parts) == 3 and method == "POST" and parts[2] in commands:
                 return self.answer(200, commands[parts[2]](number).body())

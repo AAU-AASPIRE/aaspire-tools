@@ -14,12 +14,14 @@ was scheduled are the order's, in the order they were admitted.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Protocol
 
 from modreg.service import AasServer, b64
@@ -31,6 +33,7 @@ JOURNAL = "https://smartproductionlab.aau.dk/state/journal"
 J = "https://smartproductionlab.aau.dk/execution/journal#"
 STATE = "https://smartproductionlab.aau.dk/state"
 LAB = "https://smartproductionlab.aau.dk/semantics/"
+RECORD = "https://smartproductionlab.aau.dk/dmp/state#"          # the provenance of a fact, as the DMP writes it
 
 
 @dataclass
@@ -47,9 +50,11 @@ class Backend(Protocol):
 
     def check(self, order: Order) -> Checked: ...
     def submit(self, order: Order, units: list[dict]) -> None: ...
-    def run_task(self, process: str) -> None: ...                # a task that makes no unit (D64 (4))
+    def run_task(self, process: str, unit: str | None = None) -> None: ...   # a task that makes no unit (D64 (4));
+    #                                                                          unit: the one it is about (D66 (5))
     def task_state(self) -> str: ...                             # the task's: running, done or failed
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]: ...   # of each batch that has any (D66)
+    def set_deviation(self, deviation: str, state: str) -> None: ...         # Open, Approved or Closed (D66 (5))
     def progress(self, order: Order) -> dict: ...        # admitted, running, finished, failed, done, state; units
     def hold(self, order: Order) -> None: ...
     def unhold(self, order: Order) -> None: ...
@@ -94,6 +99,7 @@ class StoreUnits:
 
     def __init__(self, url: str, timeout: float = 10):
         self.endpoint, self.timeout = f"{url.rstrip('/')}/query", timeout
+        self.updates = f"{url.rstrip('/')}/update"
 
     def select(self, query: str) -> list[dict]:
         request = urllib.request.Request(self.endpoint, data=urllib.parse.urlencode({"query": query}).encode(),
@@ -105,6 +111,27 @@ class StoreUnits:
         except (OSError, ValueError, KeyError) as e:
             raise RuntimeError(f"the state store {self.endpoint}: {e}") from e
         return [{k: v["value"] for k, v in row.items()} for row in rows]
+
+    def update(self, update: str) -> None:
+        request = urllib.request.Request(self.updates, data=urllib.parse.urlencode({"update": update}).encode(),
+                                         headers={"Content-Type": "application/x-www-form-urlencoded"})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout):
+                pass
+        except OSError as e:
+            raise RuntimeError(f"the state store {self.updates}: {e}") from e
+
+    def set_deviation(self, deviation: str, state: str) -> None:
+        """Write where a deviation stands (Open, Approved, Closed) and that the order manager says so (spec 13.4)."""
+        prop = f"{LAB}DeviationState"
+        record = f"urn:dmp:state:{hashlib.sha256(f'{deviation}{chr(10)}{prop}'.encode()).hexdigest()}"
+        at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        self.update(f"""DELETE {{ GRAPH <{STATE}> {{ <{deviation}> <{prop}> ?o }} }}
+INSERT {{ GRAPH <{STATE}> {{ <{deviation}> <{prop}> <{LAB}Deviation{state}> }} }}
+WHERE {{ GRAPH <{STATE}> {{ <{deviation}> a <{LAB}Deviation> . OPTIONAL {{ <{deviation}> <{prop}> ?o }} }} }} ;
+DELETE WHERE {{ GRAPH <{STATE}/provenance> {{ <{record}> ?p ?v }} }} ;
+INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{deviation}> ; <{RECORD}property> <{prop}> ;
+  <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
 
     def units(self, process: str, since: str) -> list[dict]:
         """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status."""
@@ -200,9 +227,10 @@ class BtController:
     def submit(self, order: Order, units: list[dict]) -> None:
         self._start(order.process, order.quantity, order.instances or order.quantity, "production", order.id)
 
-    def run_task(self, process: str) -> None:
-        """Run the task of ``process`` once (its graph makes no unit: the readiness task, D64 (4)), as maintenance."""
-        self._start(process, 1, 1, "maintenance", process)
+    def run_task(self, process: str, unit: str | None = None) -> None:
+        """Run the task of ``process`` once (its graph makes no unit: the readiness task, D64 (4)), as maintenance;
+        ``unit``: the one it is about, where there is one (a recovery's, D66 (5))."""
+        self._start(process, 1, 1, "maintenance", process, unit)
 
     def task_state(self) -> str:
         """Where the task ``run_task`` started stands: running, done (it succeeded) or failed."""
@@ -212,7 +240,8 @@ class BtController:
             return "failed"
         return "done" if state == "COMPLETE" else "running"
 
-    def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str) -> None:
+    def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str,
+               unit: str | None = None) -> None:
         state = self.health().get("state")
         if state in ("COMPLETE", "STOPPED"):
             self._call("POST", "operations/Reset")
@@ -225,10 +254,16 @@ class BtController:
             raise RuntimeError(f"bt-controller is {state}, not IDLE: it runs another batch")
         self._call("POST", "operations/Start", {"Process": process, "Quantity": quantity,
                                                 "Instances": instances,     # 0: all at once
-                                                "TaskKind": kind, "Batch": batch})
+                                                "TaskKind": kind, "Batch": batch,
+                                                **({"Unit": unit} if unit else {})})
 
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
         return self.store.deviations(batches) if self.store is not None else {}
+
+    def set_deviation(self, deviation: str, state: str) -> None:
+        if self.store is None:
+            raise RuntimeError("no state store: a deviation's state is kept there")
+        self.store.set_deviation(deviation, state)
 
     def progress(self, order: Order) -> dict:
         health = self.health()

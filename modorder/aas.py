@@ -59,7 +59,31 @@ def _deviation(v: dict) -> d.Deviation:
         RaisedAt=d.DeviationRaisedAt(value=v["raisedAt"]), Task=d.DeviationTask(value=v["task"]),
         Unit=d.DeviationUnit(value=v["unit"]) if v.get("unit") else None,
         Concerns=d.DeviationConcerns(value=[Property(value=c) for c in v["concerns"]]),
+        Recovery=_recovery(v["recovery"]) if v.get("recovery") else None,
         Cause=d.DeviationCause(**cause) if cause else None)
+
+
+INSTANTS = {"plannedAt": d.RecoveryPlannedAt, "approvedAt": d.RecoveryApprovedAt, "startedAt": d.RecoveryStartedAt,
+            "endedAt": d.RecoveryEndedAt}
+
+
+def _recovery(r: dict) -> d.DeviationRecovery:
+    return d.DeviationRecovery(
+        Process=d.RecoveryProcess(value=_shell(r["process"])) if r.get("process") else None,
+        InPlace=d.RecoveryInPlace(value=str(bool(r.get("inPlace"))).lower()),
+        Steps=d.RecoverySteps(value=[Property(value=s) for s in r.get("steps") or []]),
+        Result=d.RecoveryResult(value=r["result"]),
+        **{_capital(k): made(value=r[k]) for k, made in INSTANTS.items() if r.get(k)})
+
+
+def _read_recovery(item: dict | None) -> dict | None:
+    if item is None:
+        return None
+    fields = _by_name(item.get("value"))
+    text = lambda name: (fields.get(name) or {}).get("value")                                         # noqa: E731
+    return {"inPlace": text("InPlace") == "true", "steps": [e.get("value") for e in text("Steps") or []],
+            "result": text("Result") or "Planned",
+            **{k: v for k, v in {"process": _target(fields.get("Process")), **{k: text(_capital(k)) for k in INSTANTS}}.items() if v}}
 
 
 def _read_deviation(item: dict) -> dict:
@@ -69,6 +93,7 @@ def _read_deviation(item: dict) -> dict:
     found = {"id": text(fields.get("DeviationId")), "state": text(fields.get("State")) or "Open",
              "raisedAt": text(fields.get("RaisedAt")), "task": text(fields.get("Task")),
              "unit": text(fields.get("Unit")), "resource": _target(cause.get("Resource")),
+             "recovery": _read_recovery(fields.get("Recovery")),
              **{k: text(cause.get(_capital(k))) for k in CAUSE}}
     return {**{k: v for k, v in found.items() if v}, "concerns": [e.get("value") for e in text(fields.get("Concerns")) or []]}
 

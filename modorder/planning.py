@@ -38,6 +38,7 @@ class Planned:
     task: dict | None = None                    # a task's Task AAS (D64 (4)), to publish beside it
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    steps: list[str] = field(default_factory=list)      # a recovery's (D66 (5)), for the person who approves it
 
 
 def line_environments(aas) -> list[dict]:
@@ -197,6 +198,16 @@ class Planner:
         """The readiness task an order needs before it runs (D64 (4)): ``_readiness``."""
         return _readiness(self, order, envs, states)
 
+    def unresolved(self, deviation: dict, envs: list[dict], states: dict[str, dict], unit: dict[str, str]):
+        """What of a deviation is not in order (D66 (5)): ``recovery.unresolved``."""
+        from . import recovery
+        return recovery.unresolved(deviation, envs, states, unit)
+
+    def recovery(self, order: Order, envs, states, unit, left, process_id: str, in_place: bool = False) -> "Planned":
+        """The task that puts right what a deviation leaves (D66 (5)): ``recovery.plan``."""
+        from . import recovery
+        return recovery.plan(self, order, envs, states, unit, left, process_id, in_place)
+
     def skeleton(self, order: Order, process_id: str, product: dict, steps) -> dict:
         """The Process AAS before planning: ProcessInformation, Validation, and a process per step, refining it."""
         from aas_model.process_template import Process
@@ -332,12 +343,28 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
 
 def _plan_readiness(self, order, product, envs, goal, states, task_id, process_id):
     """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none."""
-    from aas_model.id_injector import inject_ids
     from aas_model.task_template import readiness_task
+    return plan_task(self, product, envs, states, readiness_task(task_id, task_id.rsplit("/", 1)[-1], goal),
+                     task_skeleton(process_id, task_id, order.line or self.line))
+
+
+def _typed(value: str, kind: str | None):
+    """A value of the store as the planner takes it, by the type its Knowledge declares."""
+    kind = (kind or "").split(":")[-1]
+    if kind in NUMERIC:
+        return float(value)
+    return value == "true" if kind == "boolean" else value
+
+
+def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None):
+    """The plan of ``task`` (a Task AAS) from the store's ``states``, exported into ``skeleton``, with the task AAS's
+    environment; None where the planner finds none. ``unit``: what the store has of the unit the task is about, where
+    it is about one; ``without``: names of capabilities it is not to use."""
+    from aas_model.id_injector import inject_ids
     from modplan.execution import read
     from modreg.model import environment
     export, _, problem = self._load()
-    task = readiness_task(task_id, task_id.rsplit("/", 1)[-1], goal)
+    task_id = task.id
     inject_ids(task)
     task_env = environment(task)
     line = [*envs, task_env]
@@ -345,29 +372,34 @@ def _plan_readiness(self, order, product, envs, goal, states, task_id, process_i
     declared = {(k.aas, k.property): k.value_type for k in reading.knowledge          # the resource's own variables
                 if k.property and k.subject in (None, k.aas)}
     initial = {}
-    for r, s in states.items():
-        for p, v in (s.get("values") or {}).items():
-            kind = declared.get((r, p))
-            if kind is None:
-                continue
-            try:
-                initial[(r, p)] = float(v) if kind and kind.split(":")[-1] in NUMERIC else v
-            except ValueError:
-                continue
+    made = product["assetAdministrationShells"][0]["id"]
+    subjects = [(r, r, s.get("values") or {}) for r, s in states.items()]
+    subjects += [(problem.UNIT_KEY, made, unit)] if unit else []
+    for subject, holder, values in subjects:
+        for p, v in values.items():
+            if (holder, p) in declared:
+                try:
+                    initial[(subject, p)] = _typed(v, declared[(holder, p)])
+                except ValueError:
+                    continue
+    if unit and unit.get(f"{LAB}HeldBy"):                   # where it is: a term of the line's, whatever the product declares
+        initial[(problem.UNIT_KEY, f"{LAB}HeldBy")] = unit[f"{LAB}HeldBy"]
     for r, s in states.items():                         # the state and mode, where only those are given
         for p, k in (("PackMLState", "state"), ("UnitMode", "mode")):
             if s.get(k):
                 initial.setdefault((r, f"{LAB}{p}"), s[k])
-    compiled = problem.compile_problem(reading, line, product, initial, batch=task_id)
+    offered = [c for c in reading.capabilities if problem.planned_with(c) and c.path.rsplit("/", 1)[-1] not in (without or ())]
+    compiled = problem.compile_problem(reading, line, product, initial, capabilities=offered, batch=task_id)
     try:
         plan = export.solve_plan(problem.cheapest(compiled), self.engine)
     except ValueError:
         return None
-    return export.export(compiled, plan, line, reading, task_skeleton(process_id, task_id, order.line or self.line)), task_env
+    exported = export.export(compiled, plan, line, reading, skeleton)
+    exported.plan = [problem.step_of(compiled, a) for a in plan.actions]              # in the order planned
+    return exported, task_env
 
 
-
-def task_skeleton(process_id: str, task_id: str, line: str) -> dict:
+def task_skeleton(process_id: str, task_id: str, line: str, title: str = "Bring the line's resources up") -> dict:
     """The Process AAS of a task (D64 (4)) before planning: ProcessInformation naming the task AAS as what it is for (the
     controller then admits no unit) and the line; no steps to refine."""
     from aas_model.process_template import Process
@@ -378,7 +410,7 @@ def task_skeleton(process_id: str, task_id: str, line: str) -> dict:
     def shell(aas_id):
         return ModelReference(key=(Key(type_="AssetAdministrationShell", value=aas_id),))
     process = Process(
-        id_short=process_id.rsplit("/", 1)[-1], id=process_id, display_name={"en": "Bring the line's resources up"},
+        id_short=process_id.rsplit("/", 1)[-1], id=process_id, display_name={"en": title},
         process_information=pi.ProcessInformation(
             id_short="ProcessInformation", Product=pi.Product(value=shell(task_id)), Line=pi.Line(value=shell(line)),
             Recipe=pi.Recipe(), RecipeRevision=pi.RecipeRevision(value="0"), Status=pi.Status(value="Draft")),

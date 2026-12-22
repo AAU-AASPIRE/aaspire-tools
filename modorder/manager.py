@@ -12,6 +12,10 @@
               Finished; or Aborted. Then judged against its goal: Fulfilled or NotFulfilled, and late or not
     Held      on request, from Running, and back
 
+A task of it that failed raised a deviation (D66), kept in the order's AAS. Its recovery is planned on request
+(``modorder.recovery``), runs once a person has approved it, and closes it once the store shows it is in order again;
+one at a time, and never beside an order. No order is released while a shuttle in Maintenance stands at a station.
+
 The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
 the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)).
 """
@@ -24,11 +28,22 @@ from aas_model.constants import BASE_URL, PRODUCT_ASSET_TYPE
 from .aas import order_environment, read_order
 from .backends import Backend
 from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, REFUSED, RELEASED, RUNNING,
-                    SCHEDULED, Order, OrderError, requested)
+                    SCHEDULED, Order, OrderError, instant, now, requested)
 from .backends import StoreUnits
 from .planning import CATALOG, line_environments, on_line, resource_states
+from .recovery import HELD_BY, OCCUPANCY, blocking, unit_values
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
+
+
+SETTLING = 5                    # polls: how long the store may take to show what a recovery that succeeded has done
+
+
+def instances(envs: list[dict]) -> list[str]:
+    """The resources among ``envs``: their AAS ids."""
+    return [s["id"] for e in envs for s in e["assetAdministrationShells"]
+            if (s.get("assetInformation") or {}).get("assetKind") == "Instance"
+            and ((s.get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE)]
 
 
 class Manager:
@@ -49,6 +64,12 @@ class Manager:
             if order is not None and order.id.startswith(f"{self.base}/Order"):
                 self.orders[order.number] = order
         self.unread = set(self.orders)
+        # The recovery running (D66 (5)): its order's number and its deviation; the store's answers since it ended.
+        self.recovering: tuple[int, str] | None = next(
+            ((o.number, v["id"]) for o in self.orders.values() for v in o.deviations
+             if (v.get("recovery") or {}).get("result") == "Running"), None)
+        self.settling = 0
+        self.basis: dict[str, object] = {}          # what each recovery was planned from, by its deviation
 
     def _keep(self, order: Order) -> None:
         """Write the order to its AAS; the AAS server is where it is kept."""
@@ -136,6 +157,8 @@ class Manager:
             busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE or o.number in self.preparing]
             if busy:
                 raise OrderError(409, [f"{', '.join(busy)} still runs; one order at a time"])
+            if self.recovering:
+                raise OrderError(409, [f"a deviation of {self.orders[self.recovering[0]].id_short} is being recovered"])
             order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
             readiness = self._prepare(order)
             if readiness:
@@ -154,14 +177,18 @@ class Manager:
         line = order.line or getattr(self.planner, "line", None)
         envs = line_environments(self.aas)
         envs = on_line(envs, line) if line else envs
-        resources = [s["id"] for e in envs for s in e["assetAdministrationShells"]
-                     if (s.get("assetInformation") or {}).get("assetKind") == "Instance"
-                     and ((s.get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE)]
         try:
-            states = resource_states(StoreUnits(store), resources)
+            states = resource_states(StoreUnits(store), instances(envs))
         except RuntimeError as e:
             order.warnings.append(f"the line's state not read, so not brought up first: {e}")
             return None
+        try:
+            blocked = blocking(StoreUnits(store), envs, states)
+        except RuntimeError as e:
+            blocked = [f"whether a shuttle stands in the way is not known: {e}"]
+        if blocked:
+            order.tasks = []
+            raise OrderError(409, blocked)
         planned = self.planner.readiness(order, envs, states)
         if planned is None:
             return None
@@ -176,6 +203,143 @@ class Manager:
             order.tasks = []
             raise OrderError(503, [f"the readiness task not started: {e}"]) from e
         return planned.process
+
+    # The recovery of a deviation (D66 (5)).
+    def _question(self, order: Order, deviation: dict):
+        """What the deviation leaves in question now: the line, its states, the unit's values, what is unresolved, and
+        the facts a plan rests on."""
+        store = getattr(self.planner, "store", None)
+        if store is None or not hasattr(self.planner, "recovery"):
+            raise OrderError(409, ["no state store or no planner: a recovery is planned from the store's state"])
+        try:
+            line = order.line or getattr(self.planner, "line", None)
+            envs = line_environments(self.aas)
+            envs = on_line(envs, line) if line else envs
+            states = resource_states(StoreUnits(store), instances(envs))
+            unit = unit_values(StoreUnits(store), deviation.get("unit"))
+        except RuntimeError as e:
+            raise OrderError(503, [f"the line's state is not read: {e}"]) from e
+        basis = ({r: (s.get("state"), s.get("mode"), (s.get("values") or {}).get(OCCUPANCY)) for r, s in states.items()},
+                 unit.get(HELD_BY))
+        return envs, states, unit, self.planner.unresolved(deviation, envs, states, unit), basis
+
+    def _recoverable(self, number: int, deviation_id: str) -> tuple[Order, dict]:
+        order = self.get(number)
+        deviation = order.deviation(deviation_id)
+        if deviation["state"] == "Closed":
+            raise OrderError(409, [f"{deviation_id} is closed"])
+        busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE or o.number in self.preparing]
+        if busy:
+            raise OrderError(409, [f"{', '.join(busy)} still runs; a deviation is recovered once it has ended"])
+        if self.recovering:
+            raise OrderError(409, ["another recovery runs; one at a time, there is one service point"])
+        return order, deviation
+
+    def recover(self, number: int, deviation_id: str, in_place: bool = False) -> Order:
+        """Plan the recovery of a deviation for a person to approve; nothing moves."""
+        with self.lock:
+            order, deviation = self._recoverable(number, deviation_id)
+            envs, states, unit, left, basis = self._question(order, deviation)
+            recovery = {"inPlace": bool(in_place and left.unit_on), "steps": [], "plannedAt": now(), "result": "Planned"}
+            if left:
+                planned = self.planner.recovery(order, envs, states, unit, left, order.recovery_process(), in_place)
+                if planned.reasons:
+                    raise OrderError(409, planned.reasons)
+                try:
+                    self.aas.publish(planned.task)
+                    self.aas.publish(planned.environment)
+                except RuntimeError as e:
+                    raise OrderError(503, [f"the AAS server did not take the recovery's Process AAS: {e}"]) from e
+                recovery |= {"process": planned.process, "steps": planned.steps}
+            deviation["recovery"] = recovery
+            self.basis[deviation_id] = basis
+            self._keep(order)
+            return order
+
+    def approve(self, number: int, deviation_id: str, planned_at: str) -> Order:
+        """A person's approval of the recovery planned at ``planned_at``: it runs, or, where nothing is left to put right,
+        the deviation is closed. Where the line has changed since, it is planned again and has to be approved again."""
+        with self.lock:
+            order, deviation = self._recoverable(number, deviation_id)
+            recovery = deviation.get("recovery") or {}
+            if recovery.get("result") != "Planned" or instant(recovery["plannedAt"]) != self._instant(planned_at):
+                raise OrderError(409, ["this is not the recovery planned last; look at it again"])
+            *_, basis = self._question(order, deviation)
+            if basis != self.basis.get(deviation_id):
+                self.recover(number, deviation_id, recovery["inPlace"])
+                raise OrderError(409, ["the line has changed since this was planned; it is planned again: approve the new plan"])
+            try:
+                self.backend.set_deviation(deviation_id, "Approved")
+                if recovery.get("process"):
+                    self.backend.run_task(recovery["process"], deviation.get("unit"))
+                else:
+                    self.backend.set_deviation(deviation_id, "Closed")
+            except RuntimeError as e:
+                self._reopen(deviation)
+                self._keep(order)
+                raise OrderError(503, [f"the recovery is not started: {e}"]) from e
+            recovery["approvedAt"] = now()
+            if recovery.get("process"):
+                recovery |= {"startedAt": now(), "result": "Running"}
+                deviation["state"], self.recovering, self.settling = "Approved", (number, deviation_id), 0
+            else:
+                recovery |= {"endedAt": now(), "result": "Succeeded"}
+                deviation["state"] = "Closed"
+            deviation["recovery"] = recovery
+            self._keep(order)
+            return order
+
+    def decline(self, number: int, deviation_id: str) -> Order:
+        """The recovery planned is not to run; the deviation stays open."""
+        with self.lock:
+            order, deviation = self._recoverable(number, deviation_id)
+            if (deviation.get("recovery") or {}).get("result") != "Planned":
+                raise OrderError(409, ["no recovery is waiting for approval"])
+            deviation["recovery"]["result"] = "Declined"
+            self._keep(order)
+            return order
+
+    @staticmethod
+    def _instant(text: str):
+        try:
+            return instant(text)
+        except (TypeError, ValueError) as e:
+            raise OrderError(400, ["plannedAt: when the recovery approved was planned"]) from e
+
+    def _reopen(self, deviation: dict) -> None:
+        try:
+            self.backend.set_deviation(deviation["id"], "Open")
+        except RuntimeError:
+            pass                                    # the store does not answer; the next recovery sets it again
+        deviation["state"] = "Open"
+
+    def _follow_recovery(self) -> Order | None:
+        """The running recovery's end: closed where the store shows what it concerned in order, else open again."""
+        number, deviation_id = self.recovering
+        order = self.orders[number]
+        deviation = order.deviation(deviation_id)
+        try:
+            state = self.backend.task_state()
+            if state == "running":
+                return None
+            done = state == "done"
+            if done and self._question(order, deviation)[3]:
+                self.settling += 1
+                if self.settling < SETTLING:        # what the devices report reaches the store a moment later
+                    return None
+                done = False
+            if done:
+                self.backend.set_deviation(deviation_id, "Closed")
+        except (RuntimeError, OrderError):
+            return None                             # asked again at the next poll
+        if done:
+            deviation["state"] = "Closed"
+        else:
+            self._reopen(deviation)
+        deviation["recovery"] |= {"endedAt": now(), "result": "Succeeded" if done else "Failed"}
+        self.recovering = None
+        self._keep(order)
+        return order
 
     def _start(self, order: Order) -> Order:
         """Hand the order's units to the backend: Released and Running, or back to Checked where it does not take them."""
@@ -253,6 +417,8 @@ class Manager:
                     changed.append(order)
                 if self.learn is not None and ended_now:
                     threading.Thread(target=self._learn, args=(order.number,), daemon=True).start()
+            if self.recovering and (order := self._follow_recovery()) and order not in changed:
+                changed.append(order)
             changed += [o for o in self._read_deviations(changed) if o not in changed]
         return changed
 
@@ -270,6 +436,8 @@ class Manager:
         moved = []
         for order in asked:
             deviations = sorted((d for b in order.batches() for d in found.get(b, [])), key=lambda d: (d["raisedAt"], d["id"]))
+            kept = {d["id"]: d["recovery"] for d in order.deviations if d.get("recovery")}     # only the record has it
+            deviations = [{**d, "recovery": kept[d["id"]]} if d["id"] in kept else d for d in deviations]
             # one the store no longer has stays as the record last had it
             deviations = [d for d in order.deviations if d["id"] not in {n["id"] for n in deviations}] + deviations
             if deviations != order.deviations:

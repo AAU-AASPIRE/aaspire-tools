@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
@@ -147,7 +148,8 @@ class Order:
     late: bool | None = None              # once ended: whether after its due date
     # Its deviations (D66), oldest first: one per task of it that failed, the readiness task's among them: id, state (Open,
     # Approved, Closed), raisedAt, task, concerns; where known unit, node, capability, resource, check, callStatus, error,
-    # message, invocation.
+    # message, invocation; once planned its recovery (D66 (5)): process (none where nothing is left to put right), inPlace,
+    # steps, plannedAt, result (Planned, Declined, Running, Succeeded, Failed) and, as it goes, approvedAt, startedAt, endedAt.
     deviations: list[dict] = field(default_factory=list)
 
     @property
@@ -159,8 +161,24 @@ class Order:
         self.history.append({"state": state, "at": now(), **({"note": note} if note else {})})
 
     def batches(self) -> list[str]:
-        """What its tasks run under on the backend: the order itself, and its readiness task's Process AAS (D64 (4))."""
-        return [self.id, readiness_process(self.id)]
+        """What its tasks run under on the backend: the order itself, its readiness task's Process AAS (D64 (4)) and those of
+        its deviations' recoveries (D66 (5)), the ones a recovery that failed raised a deviation under among them."""
+        recoveries = [(d.get("recovery") or {}).get("process") for d in self.deviations]
+        recoveries += [p for d in self.deviations if (p := d["task"].split("/tasks/")[0]).startswith(f"{self.id}Recovery")]
+        return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries)]))
+
+    def recovery_process(self) -> str:
+        """The Process AAS of the next recovery planned: of the last one again, where that has not run."""
+        ran = [int(m[1]) for d in self.deviations for p, run in (
+            ((d.get("recovery") or {}).get("process"), (d.get("recovery") or {}).get("startedAt")), (d["task"].split("/tasks/")[0], True))
+            if p and run and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
+        return f"{self.id}Recovery{max(ran, default=0) + 1:02d}Process"
+
+    def deviation(self, deviation_id: str) -> dict:
+        found = next((d for d in self.deviations if d["id"] == deviation_id), None)
+        if found is None:
+            raise OrderError(404, [f"{self.id_short} has no deviation {deviation_id}"])
+        return found
 
     def open_deviations(self) -> list[dict]:
         return [d for d in self.deviations if d["state"] != "Closed"]
