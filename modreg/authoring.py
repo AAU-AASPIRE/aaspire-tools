@@ -36,10 +36,11 @@ def delegated(synchronous: bool = True) -> list[Qualifier]:
                       value_type="xs:string", kind="ConceptQualifier")]
 
 
-def source(name: str, ref: ModelReference, evaluation: str | None = None) -> DmpSource:
+def source(name: str, ref: ModelReference, evaluation: str | None = None, interval: str | None = None) -> DmpSource:
     """A source of a mapping, under the id of its name; ``evaluation`` is its Mode (OnUpdate, OnChange, Cached,
-    ReadAtEvaluation), without one it is OnUpdate."""
-    return DmpSource(id_short=name, Source=ref, SourceId=name,
+    ReadAtEvaluation), without one it is OnUpdate; ``interval`` its PollingInterval in seconds, which for a variable
+    observed over OPC UA is how often it is sampled and published (the DMP's default is 1 s)."""
+    return DmpSource(id_short=name, Source=ref, SourceId=name, PollingInterval=interval,
                      Evaluation=DmpEvaluation(Mode=DmpEvaluationMode(value=evaluation)) if evaluation else None)
 
 

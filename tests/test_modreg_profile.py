@@ -753,6 +753,8 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
         ["Knowledge", "OccupiedBy"], ["Knowledge", "PackMLState"], ["Knowledge", "UnitMode"]] and knowledge
     assert [at(entry, "Source")["value"]["keys"][-1]["value"] for entry in children(at(occupation, "Sources"))] == [
         "Occupation_OccupiedBy", "Module_State"]
+    # sampled and published every 0.1 s: without an interval of its own the DMP publishes a source once a second
+    assert [at(entry, "PollingInterval")["value"] for entry in children(at(occupation, "Sources"))] == ["0.1", "0.1"]
     lupa = pytest.importorskip("lupa")
     lua = lupa.LuaRuntime()
     lua.execute(base64.b64decode(at(occupation, "Transformation")["value"]).decode())

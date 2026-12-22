@@ -39,7 +39,7 @@ from types import SimpleNamespace
 
 from aas_model.constants import AID_WOT_NAME, BASE_URL, LAB
 from aas_model.json_schema_aid import datapoint_from_schema
-from aas_model.resource_template.references import series_segment_ref
+from aas_model.resource_template.references import OPCUA_STATE_INTERVAL_S, series_segment_ref
 from aas_model.submodel_templates import (
     Aimc, AimcMappingConfigurations, DmpActionInput, DmpActionOutput, DmpProperty, OpcuaAction,
     DmpProperties, OpcuaActions, ReadOnly, Synchronous, UavComponentOf,
@@ -998,7 +998,8 @@ class Describer:
 
         return mapping_configuration(
             id_short="Occupation",
-            sources=[source("OccupiedBy", prop("Occupation_OccupiedBy")), source("State", prop("Module_State"))],
+            sources=[source("OccupiedBy", prop("Occupation_OccupiedBy"), interval=OPCUA_STATE_INTERVAL_S),
+                     source("State", prop("Module_State"), interval=OPCUA_STATE_INTERVAL_S)],
             sinks=[sink(name, path(DATA, (SMC, "Knowledge"), (SMC, name))) for name in ("OccupiedBy", "PackMLState", "UnitMode")],
             transformation=(PACKML_LUA +
                             "-- Who the module serves: its occupant's session, the task's IRI (D50); none when it is free;\n"
@@ -1024,7 +1025,7 @@ class Describer:
         for prop, point in found.items():
             key = self.datapoints[point][0]
             sources.append(source(point, path(interface, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"),
-                                              (SMC, key))))
+                                              (SMC, key)), interval=OPCUA_STATE_INTERVAL_S))
             sinks.append(sink(prop, path(DATA, (SMC, "Knowledge"), (SMC, prop))))
             lines.append(f"        {prop} = sources.{point},")
         return mapping_configuration(
