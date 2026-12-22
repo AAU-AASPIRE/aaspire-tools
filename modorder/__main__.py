@@ -37,10 +37,11 @@ def main(argv: list[str] | None = None) -> None:
         import os
         from modlearn.run import learn_from_trace
         token = os.environ.get("INFLUX_TOKEN")
-        if not token:
-            parser.error("--learn needs INFLUX_TOKEN")
         influx, org = os.environ.get("INFLUX_URL", "http://influxdb:8086"), os.environ.get("INFLUX_ORG", "ap2030")
-        learn = lambda: print("\n".join(learn_from_trace(args.basyx, influx, org, token)), flush=True)  # noqa: E731
+        if token:
+            learn = lambda: print("\n".join(learn_from_trace(args.basyx, influx, org, token)), flush=True)  # noqa: E731
+        else:
+            print("--learn without INFLUX_TOKEN: the line's durations are not learned", flush=True)
     manager = Manager(aas, BtController(args.controller, aas, store=StoreUnits(args.store) if args.store else None),
                       Planner(args.planner, args.store, args.line), learn=learn)
     follow(manager, args.poll)
