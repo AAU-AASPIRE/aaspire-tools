@@ -9,7 +9,7 @@ changing AAS-MAS.
 What each unit became (4.16 gap 8) bt-controller does not report: its counts do not tell delivered from rejected, nor
 which unit ended how. The state store does (``StoreUnits``): bt-controller's journal holds each unit it admitted, its
 process, when, and how its tree ended; the state, the task that served it (lab:Serves) and whether it was delivered or
-rejected (D57). bt-controller runs one batch at a time, so the units of the order's Process AAS admitted since the order
+rejected (D57). Its deviations, the tasks that failed and where (D66), are read there too. bt-controller runs one batch at a time, so the units of the order's Process AAS admitted since the order
 was scheduled are the order's, in the order they were admitted.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Protocol
 
 from modreg.service import AasServer, b64
 
-from .order import Order
+from .order import Order, instant
 
 PROCESS_INFORMATION = "https://smartproductionlab.aau.dk/ProcessInformation/1/0/Submodel"
 JOURNAL = "https://smartproductionlab.aau.dk/state/journal"
@@ -49,6 +49,7 @@ class Backend(Protocol):
     def submit(self, order: Order, units: list[dict]) -> None: ...
     def run_task(self, process: str) -> None: ...                # a task that makes no unit (D64 (4))
     def task_state(self) -> str: ...                             # the task's: running, done or failed
+    def deviations(self, batches: list[str]) -> dict[str, list[dict]]: ...   # of each batch that has any (D66)
     def progress(self, order: Order) -> dict: ...        # admitted, running, finished, failed, done, state; units
     def hold(self, order: Order) -> None: ...
     def unhold(self, order: Order) -> None: ...
@@ -121,6 +122,29 @@ class StoreUnits:
                 seen.add(row["unit"])
                 units.append({"unit": row["unit"], "task": row.get("task"), "status": _unit_status(row)})
         return units
+
+
+    def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
+        """The deviations raised in ``batches`` (what bt-controller was started with as Batch), oldest first (D66): each
+        as an ``Order`` keeps it (``order.DEVIATION``)."""
+        if not batches:
+            return {}
+        cause = " ".join(f"OPTIONAL {{ ?id <{J}{term}> ?{term} }}" for term in
+                         ("unit", "node", "capability", "resource", "check", "callStatus", "error", "message", "invocation"))
+        rows = self.select(f"""SELECT * WHERE {{
+  VALUES ?batch {{ {" ".join(f"<{b}>" for b in batches)} }}
+  GRAPH <{JOURNAL}> {{ ?id <{J}batch> ?batch ; <{J}task> ?task ; <{J}raisedAt> ?raisedAt . {cause} }}
+  GRAPH <{STATE}> {{ ?id <{LAB}DeviationState> ?state . OPTIONAL {{ ?id <{LAB}Concerns> ?concerns }} }}
+}} ORDER BY ?raisedAt ?id ?concerns""")
+        found: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            batch, concerns = row.pop("batch"), row.pop("concerns", None)
+            row["raisedAt"] = instant(row["raisedAt"]).isoformat()       # as an AAS's xs:dateTime reads back
+            row["state"] = row["state"].removeprefix(f"{LAB}Deviation")
+            deviation = found.setdefault(batch, {}).setdefault(row["id"], {**row, "concerns": []})
+            if concerns:
+                deviation["concerns"].append(concerns)
+        return {batch: list(by_id.values()) for batch, by_id in found.items()}
 
 
 RESET_POLLS = 50                    # 10 s for bt-controller to reset after a batch
@@ -202,6 +226,9 @@ class BtController:
         self._call("POST", "operations/Start", {"Process": process, "Quantity": quantity,
                                                 "Instances": instances,     # 0: all at once
                                                 "TaskKind": kind, "Batch": batch})
+
+    def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
+        return self.store.deviations(batches) if self.store is not None else {}
 
     def progress(self, order: Order) -> dict:
         health = self.health()

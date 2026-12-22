@@ -25,6 +25,11 @@ def instant(text: str) -> datetime:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+def readiness_process(order_id: str) -> str:
+    """The Process AAS of an order's readiness task (D64 (4))."""
+    return f"{order_id}ReadinessProcess"
+
+
 class OrderError(Exception):
     """A request the manager does not take: an HTTP status, and why."""
 
@@ -140,6 +145,10 @@ class Order:
     tasks: list[dict] = field(default_factory=list)
     outcome: str | None = None            # once ended: Fulfilled or NotFulfilled against its goal (4.16 gap 6)
     late: bool | None = None              # once ended: whether after its due date
+    # Its deviations (D66), oldest first: one per task of it that failed, the readiness task's among them: id, state (Open,
+    # Approved, Closed), raisedAt, task, concerns; where known unit, node, capability, resource, check, callStatus, error,
+    # message, invocation.
+    deviations: list[dict] = field(default_factory=list)
 
     @property
     def id_short(self) -> str:
@@ -148,6 +157,13 @@ class Order:
     def move(self, state: str, note: str = "") -> None:
         self.state = state
         self.history.append({"state": state, "at": now(), **({"note": note} if note else {})})
+
+    def batches(self) -> list[str]:
+        """What its tasks run under on the backend: the order itself, and its readiness task's Process AAS (D64 (4))."""
+        return [self.id, readiness_process(self.id)]
+
+    def open_deviations(self) -> list[dict]:
+        return [d for d in self.deviations if d["state"] != "Closed"]
 
     def units(self) -> list[dict]:
         """The order's units: its control recipe's tasks once scheduled, before that the units it will release, their

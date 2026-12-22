@@ -38,6 +38,9 @@ class Manager:
         self.lock = threading.RLock()
         self.orders: dict[int, Order] = {}
         self.preparing: dict[int, str] = {}         # an order's readiness task running: its Process AAS (D64 (4))
+        # The orders whose deviations are to be read (D66): all at the start (raised while no manager ran), then those
+        # running, and those with one not closed yet.
+        self.unread: set[int] = set()
         submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
         for shell in aas.listing("shells"):
             held = [submodels[k] for ref in shell.get("submodels") or []
@@ -45,6 +48,7 @@ class Manager:
             order = read_order(shell, held)
             if order is not None and order.id.startswith(f"{self.base}/Order"):
                 self.orders[order.number] = order
+        self.unread = set(self.orders)
 
     def _keep(self, order: Order) -> None:
         """Write the order to its AAS; the AAS server is where it is kept."""
@@ -249,7 +253,31 @@ class Manager:
                     changed.append(order)
                 if self.learn is not None and ended_now:
                     threading.Thread(target=self._learn, args=(order.number,), daemon=True).start()
+            changed += [o for o in self._read_deviations(changed) if o not in changed]
         return changed
+
+    def _read_deviations(self, changed: list[Order]) -> list[Order]:
+        """Bring the orders' deviations up to date from the backend, each kept in its order's AAS (D66); those that
+        changed. A store that does not answer is asked again at the next poll."""
+        self.unread |= {o.number for o in changed} | {o.number for o in self.orders.values() if o.state in ACTIVE}
+        asked = [o for o in self.orders.values() if o.number in self.unread or o.open_deviations()]
+        if not asked:
+            return []
+        try:
+            found = self.backend.deviations([b for o in asked for b in o.batches()])
+        except RuntimeError:
+            return []
+        moved = []
+        for order in asked:
+            deviations = sorted((d for b in order.batches() for d in found.get(b, [])), key=lambda d: (d["raisedAt"], d["id"]))
+            # one the store no longer has stays as the record last had it
+            deviations = [d for d in order.deviations if d["id"] not in {n["id"] for n in deviations}] + deviations
+            if deviations != order.deviations:
+                order.deviations = deviations
+                self._keep(order)
+                moved.append(order)
+            self.unread.discard(order.number)
+        return moved
 
     def _learn(self, number: int) -> None:
         """What the order's runs say of the line's durations, into its resources' LearnedDurations (D65); a failure

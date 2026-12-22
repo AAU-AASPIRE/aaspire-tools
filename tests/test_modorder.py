@@ -314,6 +314,7 @@ class FakeBackend:
 
     def __init__(self):
         self.reasons, self.submitted, self.calls, self.task = [], [], [], "running"
+        self.raised, self.asked = {}, []
         self.now = {"state": "EXECUTE", "admitted": 0, "running": 0, "finished": 0, "failed": 0, "done": False,
                     "aborted": False}
 
@@ -334,6 +335,12 @@ class FakeBackend:
 
     def abort(self, order):
         self.calls.append("abort")
+
+    def deviations(self, batches):
+        self.asked.append(batches)
+        if isinstance(self.raised, Exception):
+            raise self.raised
+        return {b: [dict(d) for d in self.raised[b]] for b in batches if b in self.raised}
 
     def run_task(self, process):
         self.calls.append(("task", process))
@@ -399,6 +406,51 @@ def test_an_order_lives_from_its_request_to_its_end(aas):
     # Kept in its AAS only, and read back from the AAS server as it was.
     again = Manager(aas, backend, planner).get(1)
     assert again == o
+
+
+def test_a_failed_tasks_deviation_is_kept_with_the_order_until_it_is_closed(aas):
+    """D66: read from the store while the order runs and as long as one is open, into its Deviations."""
+    backend = FakeBackend()
+    m = Manager(aas, backend, FakePlanner(aas))
+    o = m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    m.release(1)
+    m.poll()
+    assert o.deviations == [] and f"{o.id}/submodels/Deviations" not in aas.submodels
+    task, shuttle = f"{o.process}/tasks/1", "https://smartproductionlab.aau.dk/aas/PlanarShuttle2"
+    raised = {"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00.500000+00:00", "task": task,
+              "unit": "urn:uuid:a", "concerns": [shuttle, "urn:uuid:a"], "node": "05 MoveToPosition", "resource": shuttle,
+              "capability": f"{shuttle}/submodels/CapabilityDescription/AuxiliaryCapabilities/MoveToPosition",
+              "callStatus": "Failed", "message": "HTTP 424", "invocation": "urn:uuid:b"}
+    readiness = {"id": "https://example/t/deviation", "state": "Open", "raisedAt": "2026-12-22T11:00:00+00:00",
+                 "task": "https://example/t", "concerns": []}
+    backend.now.update(admitted=2, finished=1, failed=1, done=True)
+    backend.raised = RuntimeError("the state store is away")
+    m.poll()
+    assert o.state == FINISHED and o.deviations == []
+    backend.raised = {o.id: [raised], f"{o.id}ReadinessProcess": [readiness]}        # answered after the order ended
+    assert m.poll() == [o] and o.deviations == [readiness, raised]
+    assert m.poll() == []
+    assert Manager(aas, backend, FakePlanner(aas)).get(1) == o                       # read back as it was
+    backend.raised[o.id][0]["state"] = backend.raised[f"{o.id}ReadinessProcess"][0]["state"] = "Closed"
+    assert m.poll() == [o] and o.open_deviations() == []
+    asked = len(backend.asked)
+    assert m.poll() == [] and len(backend.asked) == asked                            # nothing open, nothing asked
+
+
+def test_deviations_are_read_from_the_store_by_batch(store):
+    lab, d = "https://smartproductionlab.aau.dk/semantics/", "https://example/t/deviation"
+    row = {"batch": "https://example/o", "id": d, "task": "https://example/t", "raisedAt": "2026-12-22T12:00:00Z",
+           "state": f"{lab}DeviationOpen", "node": "07 Filling"}
+    FakeStore.rows = [{**row, "concerns": "urn:a"}, {**row, "concerns": "urn:b"},
+                      {**{k: v for k, v in row.items() if k != "node"}, "id": f"{d}2", "state": f"{lab}DeviationClosed"}]
+    found = StoreUnits(store).deviations(["https://example/o", "https://example/oReadinessProcess"])
+    assert found == {"https://example/o": [
+        {"id": d, "task": "https://example/t", "raisedAt": "2026-12-22T12:00:00+00:00", "state": "Open", "node": "07 Filling",
+         "concerns": ["urn:a", "urn:b"]},
+        {"id": f"{d}2", "task": "https://example/t", "raisedAt": "2026-12-22T12:00:00+00:00", "state": "Closed", "concerns": []}]}
+    assert "<https://example/oReadinessProcess>" in FakeStore.asked[-1]
+    assert StoreUnits(store).deviations([]) == {} and len(FakeStore.asked) == 1
 
 
 class ReadyPlanner(FakePlanner):

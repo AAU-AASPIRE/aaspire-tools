@@ -24,7 +24,7 @@ from pathlib import Path
 from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
 
 from .aas import order_environment
-from .order import Order
+from .order import Order, readiness_process
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 BESIDE = Path(__file__).resolve().parents[2] / "pddl-planner"
@@ -308,7 +308,7 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
     if not goal:
         return None
     task_id = f"{order.id}Readiness"
-    process_id = f"{task_id}Process"
+    process_id = readiness_process(order.id)
     try:
         exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id)
         left = []

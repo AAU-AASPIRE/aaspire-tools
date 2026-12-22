@@ -4,7 +4,8 @@
 its goal (4.16 gap 6) and its order lines (the first version runs one: the product type, the quantity, the Process AAS
 it runs and its sampling); ``OrderStatus`` where it stands: the state, the progress (with the delivered and rejected
 units once the store tells), the outcome against its goal and whether it was late, the reasons, the warnings and the
-history; once scheduled its ``ControlRecipe``, a task per unit (4.16 gaps 4, 8 and 9). No nests (D57), no unit's goal
+history; once scheduled its ``ControlRecipe``, a task per unit (4.16 gaps 4, 8 and 9); once a task of it failed its
+``Deviations`` (D66). No nests (D57), no unit's goal
 (generated from the product's steps, D51 (3)). The AAS is where an order is kept: ``read_order`` reads
 it back, so the manager starts again from the AAS server.
 """
@@ -15,6 +16,7 @@ import re
 from aas_model.constants import ORDER_ASSET_TYPE
 from aas_model.id_injector import inject_ids
 from aas_model.order_template import Order as OrderAas
+from aas_model.submodel_templates import deviations as d
 from aas_model.submodel_templates import order as t
 from aas_pydantic import Key, ModelReference, Property
 
@@ -38,6 +40,37 @@ def _goal(g: Goal) -> t.OrderGoal:
                        MaxRejectRate=t.GoalMaxRejectRate(value=str(g.max_reject_rate))
                        if g.max_reject_rate is not None else None,
                        Objective=t.GoalObjective(value=g.objective) if g.objective else None)
+
+
+CAUSE = {"node": d.CauseNode, "capability": d.CauseCapability, "check": d.CauseCheck, "callStatus": d.CauseCallStatus,
+         "error": d.CauseError, "message": d.CauseMessage, "invocation": d.CauseInvocation}
+
+
+def _capital(name: str) -> str:
+    return name[0].upper() + name[1:]
+
+
+def _deviation(v: dict) -> d.Deviation:
+    cause = {_capital(k): made(value=v[k]) for k, made in CAUSE.items() if v.get(k)}
+    if v.get("resource"):
+        cause["Resource"] = d.CauseResource(value=_shell(v["resource"]))
+    return d.Deviation(
+        DeviationId=d.DeviationId(value=v["id"]), State=d.DeviationState(value=v["state"]),
+        RaisedAt=d.DeviationRaisedAt(value=v["raisedAt"]), Task=d.DeviationTask(value=v["task"]),
+        Unit=d.DeviationUnit(value=v["unit"]) if v.get("unit") else None,
+        Concerns=d.DeviationConcerns(value=[Property(value=c) for c in v["concerns"]]),
+        Cause=d.DeviationCause(**cause) if cause else None)
+
+
+def _read_deviation(item: dict) -> dict:
+    fields = _by_name(item.get("value"))
+    cause = _by_name((fields.get("Cause") or {}).get("value"))
+    text = lambda element: (element or {}).get("value")                                               # noqa: E731
+    found = {"id": text(fields.get("DeviationId")), "state": text(fields.get("State")) or "Open",
+             "raisedAt": text(fields.get("RaisedAt")), "task": text(fields.get("Task")),
+             "unit": text(fields.get("Unit")), "resource": _target(cause.get("Resource")),
+             **{k: text(cause.get(_capital(k))) for k in CAUSE}}
+    return {**{k: v for k, v in found.items() if v}, "concerns": [e.get("value") for e in text(fields.get("Concerns")) or []]}
 
 
 PROGRESS = ("admitted", "running", "finished", "failed", "delivered", "rejected")
@@ -80,7 +113,9 @@ def order_aas(order: Order) -> OrderAas:
                                  RecipeRevision=t.ControlRecipeRevision(value=order.revision) if order.revision else None,
                                  Tasks=t.RecipeTasks(value=[task(u) for u in order.tasks]))
     return OrderAas(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
-                    order_information=information, order_status=status, control_recipe=recipe)
+                    order_information=information, order_status=status, control_recipe=recipe,
+                    deviations=d.Deviations(Records=d.DeviationRecords(value=[_deviation(v) for v in order.deviations]))
+                    if order.deviations else None)
 
 
 def _by_name(elements: list[dict] | None) -> dict[str, dict]:
@@ -138,7 +173,9 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
         state=value(m.get("State")), progress=progress, outcome=value(m.get("Outcome")),
         late={"true": True, "false": False}.get(value(m.get("Late"))),
         reasons=[e.get("value") for e in (m.get("Reasons") or {}).get("value") or []],
-        warnings=warnings, history=history, tasks=tasks)
+        warnings=warnings, history=history, tasks=tasks,
+        deviations=[_read_deviation(item) for item in
+                    (_by_name((by_name.get("Deviations") or {}).get("submodelElements")).get("Records") or {}).get("value") or []])
 
 
 def order_environment(order: Order) -> dict:
