@@ -84,7 +84,7 @@ def test_aas_models_generator_makes_the_classes(plate, tmp_path):
     # Fields are named like the idShorts, as in the classes aas-model ships; every element has a class
     # of its own (its semantic id and description as defaults); cardinalities decide the field's kind.
     assert "class Maker(Property):" in source and "    Maker: Maker_t\n" in source
-    assert "    Part: Dict[str, Part_t] = Field(default_factory=dict" in source
+    assert "    Part: Dict[str, Part_t] = _Field(default_factory=dict" in source
     assert "    Weight: Optional[Weight_t] = None" in source and 'value_type: str = "xs:decimal"' in source
     namespace = {}
     exec(compile(source, str(made), "exec"), namespace)             # noqa: S102 (the generated module)
