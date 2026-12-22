@@ -258,18 +258,25 @@ class Planner:
 
 STATE_GRAPH = "https://smartproductionlab.aau.dk/state"
 EXECUTE, MAINTENANCE = f"{LAB}PackMLExecute", f"{LAB}MaintenanceMode"
+NUMERIC = {"double", "float", "decimal", "int", "integer", "long", "short"}
 RESETTING = f"{LAB}Resetting"
 
 
 def resource_states(store, resources: list[str]) -> dict[str, dict]:
-    """Each resource's PackML state and unit mode as the store has them (observed, D64 (1)): id -> {state, mode}."""
+    """Each resource's PackML state and unit mode as the store has them (observed, D64 (1)), and every value it has for
+    the resource (``values``: property -> value, what a readiness plan starts from): id -> {state, mode, values}."""
     if not resources:
         return {}
     values = " ".join(f"<{r}>" for r in resources)
     rows = store.select(f"""SELECT ?r ?state ?mode WHERE {{ VALUES ?r {{ {values} }}
   OPTIONAL {{ GRAPH <{STATE_GRAPH}> {{ ?r <{LAB}PackMLState> ?state }} }}
   OPTIONAL {{ GRAPH <{STATE_GRAPH}> {{ ?r <{LAB}UnitMode> ?mode }} }} }}""")
-    return {row["r"]: {"state": row.get("state"), "mode": row.get("mode")} for row in rows}
+    found = {row["r"]: {"state": row.get("state"), "mode": row.get("mode"), "values": {}} for row in rows}
+    for row in store.select(f"""SELECT ?r ?p ?v WHERE {{ VALUES ?r {{ {values} }}
+  GRAPH <{STATE_GRAPH}> {{ ?r ?p ?v }} }}"""):
+        if row.get("r") in found:
+            found[row["r"]]["values"][row["p"]] = row["v"]
+    return found
 
 
 def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) -> Planned | None:
@@ -279,12 +286,12 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
 
     The goal names each resource that offers the PackML commands (its Resetting) and is not in Execute, unless it is in
     Maintenance (taken out of production on purpose, D64 (7): it comes back once its deviation is approved). The plan
-    starts from the store's states and modes of those resources (not the line at rest: this task is about the state)."""
-    from aas_model.id_injector import inject_ids
+    starts from what the store has of those resources, every state variable their Knowledge declares (not the line at
+    rest: this task is about the state). A resource no plan brings up (a shuttle with a unit on it: its Reset needs it
+    empty) is left out of the goal and said in a warning; the order runs on the rest, where the scheduler leaves it out
+    too."""
     from aas_model.resource_template.operational import IN_PRODUCTION_CYCLE
-    from aas_model.task_template import readiness_task
     from modplan.execution import read
-    from modreg.model import environment
     product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
     if product is None:
         return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
@@ -303,22 +310,59 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
     task_id = f"{order.id}Readiness"
     process_id = f"{task_id}Process"
     try:
-        export, _, problem = self._load()
-        task = readiness_task(task_id, task_id.rsplit("/", 1)[-1], goal)
-        inject_ids(task)
-        task_env = environment(task)
-        line = [*envs, task_env]
-        reading = read(merged(line))
-        initial = {(r, f"{LAB}{p}"): s[k] for r in commandable for p, k in (("PackMLState", "state"), ("UnitMode", "mode"))
-                   if (s := states.get(r) or {}).get(k)}
-        compiled = problem.compile_problem(reading, line, product, initial, batch=task_id)
-        plan = export.solve_plan(problem.cheapest(compiled), self.engine)
-        exported = export.export(compiled, plan, line, reading, task_skeleton(process_id, task_id, order.line or self.line))
+        exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id)
+        left = []
+        if exported is None:                                # one at a time: which of them no plan brings up
+            left = [r for r in goal if _plan_readiness(self, order, product, envs, [r], states, task_id, process_id) is None]
+            goal = [r for r in goal if r not in left]
+            if not goal:                                    # nothing to bring up: the order runs on what is up
+                return None
+            exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id)
+            if exported is None:
+                return Planned(reasons=[f"the readiness task: no plan brings up {', '.join(r.rsplit('/', 1)[-1] for r in goal)}"])
+        exported, task_env = exported
     except Exception as e:
         return Planned(reasons=[f"the readiness task: {self.name}: {type(e).__name__}: {e}"])
     found = Planned(process=process_id, environment=exported.environment, task=task_env)
     found.warnings += [f"{f.code} {f.path}" for f in exported.findings]
+    found.warnings += [f"{r.rsplit('/', 1)[-1]} left out of the readiness task: no plan brings it up from what the store "
+                       f"shows" for r in left]
     return found
+
+
+def _plan_readiness(self, order, product, envs, goal, states, task_id, process_id):
+    """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none."""
+    from aas_model.id_injector import inject_ids
+    from aas_model.task_template import readiness_task
+    from modplan.execution import read
+    from modreg.model import environment
+    export, _, problem = self._load()
+    task = readiness_task(task_id, task_id.rsplit("/", 1)[-1], goal)
+    inject_ids(task)
+    task_env = environment(task)
+    line = [*envs, task_env]
+    reading = read(merged(line))
+    declared = {(k.aas, k.property): k.value_type for k in reading.knowledge if k.property and k.subject is None}
+    initial = {}
+    for r, s in states.items():
+        for p, v in (s.get("values") or {}).items():
+            kind = declared.get((r, p))
+            if kind is None:
+                continue
+            try:
+                initial[(r, p)] = float(v) if kind and kind.split(":")[-1] in NUMERIC else v
+            except ValueError:
+                continue
+    for r, s in states.items():                         # the state and mode, where only those are given
+        for p, k in (("PackMLState", "state"), ("UnitMode", "mode")):
+            if s.get(k):
+                initial.setdefault((r, f"{LAB}{p}"), s[k])
+    compiled = problem.compile_problem(reading, line, product, initial, batch=task_id)
+    try:
+        plan = export.solve_plan(problem.cheapest(compiled), self.engine)
+    except ValueError:
+        return None
+    return export.export(compiled, plan, line, reading, task_skeleton(process_id, task_id, order.line or self.line)), task_env
 
 
 
