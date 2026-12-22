@@ -11,6 +11,7 @@ from scipy.optimize import least_squares
 from aas_model.submodel_templates.learned_durations import MIN_TAILS
 
 HALF_LIFE_DAYS = 14.0
+MAX_ERROR = 0.25   # a parameter whose standard error is a larger share of it is not determined: its authored value stands
 QUANTILES = {"P05": 0.05, "P25": 0.25, "P50": 0.5, "P75": 0.75, "P95": 0.95}
 
 
@@ -50,11 +51,22 @@ def fit_value(seconds: np.ndarray, starts_ns: np.ndarray) -> Fit:
     return Fit("Duration", quantiles, mean, std, len(seconds))
 
 
+def precise(result, authored: np.ndarray, runs: int) -> bool:
+    """Whether every fitted parameter's standard error is within MAX_ERROR of it (of its authored value where that is
+    larger: one near zero need not be known to a share of itself)."""
+    if runs <= len(result.x):
+        return False
+    variance = 2 * result.cost / (runs - len(result.x))
+    errors = np.sqrt(np.diag(np.linalg.inv(result.jac.T @ result.jac)) * variance)
+    return bool(np.all(errors <= MAX_ERROR * np.maximum(np.abs(result.x), np.abs(authored))))
+
+
 def fit_formula(evaluate, arguments: list[np.ndarray], learnable: list[int], seconds: np.ndarray,
                 starts_ns: np.ndarray, rtol: float = 1e-6) -> Fit:
     """`evaluate(args)` is the Formula; `arguments` its values per run (constants broadcast); `learnable` the indices
     of the arguments that may be fitted (their authored values the start). The largest set of them the runs determine
-    is fitted (the Jacobian's rank); the residual's kind follows its spread."""
+    is fitted (the Jacobian's rank, and each parameter's standard error within MAX_ERROR: few noisy runs over like
+    distances trade a speed against an overhead); the residual's kind follows its spread."""
     w = weights(starts_ns)
     sw = np.sqrt(w)
     authored = {i: float(np.atleast_1d(arguments[i])[0]) for i in learnable}
@@ -73,7 +85,7 @@ def fit_formula(evaluate, arguments: list[np.ndarray], learnable: list[int], sec
                                    f_scale=max(float(np.std(seconds)), 1e-3), bounds=(1e-9, np.inf),
                                    x_scale=np.abs(x0) + 1e-9)
             singular = np.linalg.svd(result.jac * (np.abs(result.x) + 1e-12), compute_uv=False)  # relative
-            if singular.size and singular.min() > rtol * singular.max() and result.success:
+            if singular.size and singular.min() > rtol * singular.max() and result.success and precise(result, x0, len(seconds)):
                 cost = float(result.cost)
                 if best is None or cost < best[0] - 1e-12:
                     best = (cost, free, result.x)

@@ -52,6 +52,18 @@ def test_runs_of_one_distance_determine_only_one_parameter():
     assert any("not determined" in note for note in fit.notes)
 
 
+def test_a_parameter_few_noisy_runs_leave_uncertain_keeps_its_authored_value():
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(120.0, 300.0, 14)
+        zeros = np.zeros(14)
+        args = [zeros, zeros, x, zeros, 500.0, 2000.0, 0.2]
+        seconds = x / 500.0 + 0.25 + 0.8 + rng.exponential(0.6, 14)   # like distances, waits the formula does not know
+        fit = fit_formula(compile_formula(MOVE), args, [4, 6], seconds, np.arange(14, dtype=float))
+        assert len(fit.parameters) <= 1
+        assert 50.0 < fit.parameters.get(4, 500.0) < 1000.0
+
+
 def test_a_value_is_its_runs_quantiles_the_tails_only_from_enough_runs():
     few = fit_value(np.array([10.6, 10.7, 10.8, 10.9, 11.0]), np.arange(5, dtype=float))
     assert few.quantiles["P50"] == pytest.approx(10.8, abs=0.05) and set(few.quantiles) == {"P50"}
