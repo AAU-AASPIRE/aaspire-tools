@@ -10,11 +10,8 @@ from __future__ import annotations
 import argparse
 import os
 
-from modreg.service import AasServer
-
-from .learn import MIN_RUNS, learn, write
-from .model import Aas
-from .trace import flux, parse_csv, query, runs
+from .learn import MIN_RUNS
+from .run import learn_from_trace
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,25 +27,9 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get("INFLUX_TOKEN")
     if not token:
         parser.error("INFLUX_TOKEN is not set")
-    text = flux(args.bucket, args.since)
-    found = runs(parse_csv(query(args.influx, args.org, token, text)))
-    print(f"{len(found)} runs since {args.since}")
-    aas = Aas(AasServer(args.basyx))
-    learned = learn(aas, found, f"{args.bucket}: exec_node, exec_step since {args.since}", args.min_runs)
-    for item in learned:
-        name = f"{item.resource.rsplit('/', 1)[-1]} {item.capability}"
-        if item.fit is None:
-            print(f"  {name}: skipped ({item.skipped})")
-            continue
-        q = item.fit.quantiles
-        params = ", ".join(f"${i} = {v:.4g}" for i, v in sorted(item.fit.parameters.items()))
-        print(f"  {name}: {item.fit.count} runs, {item.fit.residual} P50 {q['P50']:.3f}"
-              + (f", P95 {q['P95']:.3f}" if "P95" in q else "") + (f"; {params}" if params else ""))
-        for note in item.notes:
-            print(f"      {note}")
-    if not args.dry_run:
-        for done in write(aas, learned):
-            print(done)
+    for line in learn_from_trace(args.basyx, args.influx, args.org, token, args.bucket, args.since, args.min_runs,
+                                 args.dry_run):
+        print(line)
     return 0
 
 

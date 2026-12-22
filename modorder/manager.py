@@ -32,8 +32,9 @@ RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
 
 class Manager:
-    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas"):
+    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None):
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
+        self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
         self.lock = threading.RLock()
         self.orders: dict[int, Order] = {}
         self.preparing: dict[int, str] = {}         # an order's readiness task running: its Process AAS (D64 (4))
@@ -231,6 +232,7 @@ class Manager:
                 elif found.get("units_error") and found["units_error"] not in order.warnings:
                     order.warnings.append(found["units_error"])
                 moved = before != (order.progress, order.tasks)
+                ended_now = bool(found.get("done") or found.get("aborted"))
                 if found.get("done"):
                     if not order.progress["failed"]:      # where the store did not say how each ended: all did well
                         order.mark("Finished", only=("Released", "Running"))
@@ -245,7 +247,17 @@ class Manager:
                 if moved:
                     self._keep(order)
                     changed.append(order)
+                if self.learn is not None and ended_now:
+                    threading.Thread(target=self._learn, args=(order.number,), daemon=True).start()
         return changed
+
+    def _learn(self, number: int) -> None:
+        """What the order's runs say of the line's durations, into its resources' LearnedDurations (D65); a failure
+        is logged, never the order's."""
+        try:
+            self.learn()
+        except Exception as e:  # noqa: BLE001 - learning is a side job
+            print(f"modlearn after order {number} failed: {e}", flush=True)
 
     @staticmethod
     def _ended(order: Order) -> str:

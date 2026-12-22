@@ -28,9 +28,21 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8096)
     p.add_argument("--poll", type=float, default=2.0, help="seconds between progress queries (default: 2)")
+    p.add_argument("--learn", action="store_true", help="after each order, learn the line's durations from the trace "
+                   "(modlearn, D65; InfluxDB from INFLUX_URL, INFLUX_ORG, INFLUX_TOKEN)")
     args = parser.parse_args(argv)
     aas = AasServer(args.basyx)
-    manager = Manager(aas, BtController(args.controller, aas, store=StoreUnits(args.store) if args.store else None), Planner(args.planner, args.store, args.line))
+    learn = None
+    if args.learn:
+        import os
+        from modlearn.run import learn_from_trace
+        token = os.environ.get("INFLUX_TOKEN")
+        if not token:
+            parser.error("--learn needs INFLUX_TOKEN")
+        influx, org = os.environ.get("INFLUX_URL", "http://influxdb:8086"), os.environ.get("INFLUX_ORG", "ap2030")
+        learn = lambda: print("\n".join(learn_from_trace(args.basyx, influx, org, token)), flush=True)  # noqa: E731
+    manager = Manager(aas, BtController(args.controller, aas, store=StoreUnits(args.store) if args.store else None),
+                      Planner(args.planner, args.store, args.line), learn=learn)
     follow(manager, args.poll)
     server = serve(manager, args.host, args.port)
     print(f"modorder on {args.host}:{args.port}, {len(manager.orders)} orders on {args.basyx}", flush=True)

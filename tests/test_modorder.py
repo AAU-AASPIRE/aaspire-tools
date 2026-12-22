@@ -670,3 +670,28 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     del server.shells[input_nest().id]
     bare = m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
     assert bare.state == REFUSED and "no supply nest holds a material" in bare.reasons[0]
+
+
+def test_the_line_s_durations_are_learned_once_when_an_order_ends(aas):
+    """modorder --learn (D65): modlearn runs on a thread of its own when an order ends, once; its failure is not the
+    order's."""
+    backend, learned = FakeBackend(), threading.Event()
+    calls = []
+
+    def learn():
+        calls.append(1)
+        learned.set()
+        raise RuntimeError("no InfluxDB here")
+
+    m = Manager(aas, backend, FakePlanner(aas), learn=learn)
+    m.submit({"product": PRODUCT, "quantity": 1})
+    m.check(1)
+    m.release(1)
+    backend.now.update(admitted=1, running=1)
+    m.poll()
+    assert not calls
+    backend.now.update(running=0, finished=1, done=True)
+    m.poll()
+    assert learned.wait(5) and m.get(1).state == FINISHED
+    m.poll()
+    assert calls == [1]
