@@ -258,7 +258,7 @@ class Planner:
 
 STATE_GRAPH = "https://smartproductionlab.aau.dk/state"
 EXECUTE, MAINTENANCE = f"{LAB}PackMLExecute", f"{LAB}MaintenanceMode"
-NUMERIC = {"double", "float", "decimal", "int", "integer", "long", "short"}
+NUMERIC = {"number", "double", "float", "decimal", "int", "integer", "long", "short"}
 RESETTING = f"{LAB}Resetting"
 
 
@@ -342,7 +342,8 @@ def _plan_readiness(self, order, product, envs, goal, states, task_id, process_i
     task_env = environment(task)
     line = [*envs, task_env]
     reading = read(merged(line))
-    declared = {(k.aas, k.property): k.value_type for k in reading.knowledge if k.property and k.subject is None}
+    declared = {(k.aas, k.property): k.value_type for k in reading.knowledge          # the resource's own variables
+                if k.property and k.subject in (None, k.aas)}
     initial = {}
     for r, s in states.items():
         for p, v in (s.get("values") or {}).items():
