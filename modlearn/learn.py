@@ -4,19 +4,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import numpy as np
 
 from aas_model.submodel_templates import learned_durations as l
 from aas_model.submodel_templates.learned_durations import MIN_TAILS
 
-from .fit import Fit, correlations, fit_formula, fit_value, rest
+from .fit import Fit, correlations, fit_formula, fit_value, weighted_quantile, weights
 from .formula import compile_formula
 from .model import Aas, Authored, duration_reference, now, reference, time_of
 from .trace import Run
 
 MIN_RUNS = 5   # fewer runs of a capability on a resource: nothing is written for it
-OWN_RUNS = MIN_TAILS   # fewer runs on a resource: its quantiles too are those of the resources of its type authored alike
+OWN_RUNS = MIN_TAILS   # from this many runs on, a resource that differs from its type is reported
 
 
 @dataclass
@@ -41,8 +42,23 @@ def _numbers(inputs: dict, prefix: str = "input.") -> dict[str, float]:
     return found
 
 
-def learn_one(authored: Authored, runs: list[Run], own: str | None = None) -> tuple[Fit | None, list[str], str]:
-    """`own`: of a Formula fitted to several resources' runs, the one whose residual is kept."""
+def differing(residuals: np.ndarray, runs: list[Run]) -> list[str]:
+    """The resources whose own runs lie apart from all of them: their median further off than the middle half is wide.
+    For a person to look at (a worn one); what is planned with stays the type's."""
+    w = weights(np.array([r.start_ns for r in runs], dtype=float))
+    low, middle, high = (weighted_quantile(residuals, w, q) for q in (0.25, 0.5, 0.75))
+    found = []
+    for resource in sorted({r.resource for r in runs}):
+        mine = np.array([r.resource == resource for r in runs])
+        if mine.all() or mine.sum() < OWN_RUNS:
+            continue
+        apart = weighted_quantile(residuals[mine], w[mine], 0.5) - middle
+        if abs(apart) > max(high - low, 1e-3):
+            found.append(f"{resource.rsplit('/', 1)[-1]} differs from its type: {apart:+.2f} s over {int(mine.sum())} runs")
+    return found
+
+
+def learn_one(authored: Authored, runs: list[Run]) -> tuple[Fit | None, list[str], str]:
     seconds = np.array([r.seconds for r in runs])
     starts = np.array([r.start_ns for r in runs], dtype=float)
     if authored.text is None:
@@ -70,11 +86,6 @@ def learn_one(authored: Authored, runs: list[Run], own: str | None = None) -> tu
         learnable = [i for i, a in enumerate(authored.arguments) if a.learnable]
         fit = fit_formula(evaluate, columns, learnable, seconds[keep], starts[keep])
         runs = [r for r, k in zip(runs, keep) if k]
-        mine = np.array([own is None or r.resource == own for r in runs])
-        if not mine.all():
-            columns, runs = [c[mine] for c in columns], [r for r, m in zip(runs, mine) if m]
-            seconds, starts, keep = seconds[keep][mine], starts[keep][mine], np.ones(int(mine.sum()), dtype=bool)
-            fit = rest(evaluate, columns, fit, seconds, starts)
         args = list(columns)
         for i, v in fit.parameters.items():
             args[i] = v
@@ -85,7 +96,7 @@ def learn_one(authored: Authored, runs: list[Run], own: str | None = None) -> tu
             features[name].append(value)
     usable = {k: np.array(v) for k, v in features.items() if len(v) == len(runs)}
     usable["start time"] = np.array([r.start_ns for r in runs], dtype=float)
-    return fit, fit.notes + correlations(residuals, usable), ""
+    return fit, fit.notes + correlations(residuals, usable) + differing(residuals, runs), ""
 
 
 def element(authored: Authored, fit: Fit, runs: list[Run], query: str) -> l.LearnedDuration:
@@ -119,9 +130,14 @@ def learn(aas: Aas, runs: list[Run], query: str, min_runs: int = MIN_RUNS) -> li
     groups: dict[tuple, list[Run]] = defaultdict(list)
     for run in runs:
         groups[(run.resource, run.capability_path)].append(run)
-    # Resources of one type authored alike are taken for equal until one has runs enough to show otherwise: on a few, the
-    # difference is noise, and a scheduler prefers whichever it favours. A Formula's Parameters stay shared (it says why
-    # runs differ, how far they go); what sets one apart is its residual.
+    # Its type's others too, run or not: a duration only some have would again tell apart what is the same.
+    for resource, path in list(groups):
+        if path.startswith(resource + "/"):
+            for other, design in aas.designs().items():
+                if design == aas.design(resource) and aas.authored(other + path[len(resource):]) is not None:
+                    groups.setdefault((other, other + path[len(resource):]), [])
+    # Resources of one type authored alike are one design doing the same in the same surroundings: they have one duration.
+    # A difference learned between them is mostly chance, and a scheduler prefers whichever it favours (D69).
     together: dict[tuple, list[Run]] = defaultdict(list)
     durations = {path: aas.authored(path) for _, path in groups}
     alike = {(resource, path): _alike(aas.design(resource), durations[path])
@@ -131,35 +147,43 @@ def learn(aas: Aas, runs: list[Run], query: str, min_runs: int = MIN_RUNS) -> li
     found = []
     for (resource, path), group in sorted(groups.items()):
         name, authored = path.rsplit("/", 1)[-1], durations[path]
+        if authored is not None:
+            group = together[alike[resource, path]]
         group = sorted(group, key=lambda r: r.start_ns)
-        pooled, own = group, None
-        if authored is not None and (authored.text is not None or len(group) < OWN_RUNS):
-            pooled = sorted(together[alike[resource, path]], key=lambda r: r.start_ns)
-            if len(group) >= OWN_RUNS:
-                own = resource
-            else:
-                group = pooled
         if len(group) < min_runs:
             found.append(Learned(resource, name, None, skipped=f"{len(group)} runs"))
             continue
         if authored is None:
             found.append(Learned(resource, name, None, skipped="the capability is not in its AAS"))
             continue
-        fit, notes, skipped = learn_one(authored, pooled, own)
+        fit, notes, skipped = learn_one(authored, group)
         if fit is None:
             found.append(Learned(resource, name, None, skipped=skipped))
             continue
-        shared, said = len({r.resource for r in pooled}), query
+        shared, said = len({r.resource for r in group}), query
         if shared > 1:
-            said = f"{query}; fitted to {len(pooled)} runs on {shared} resources of the type authored alike"
-            notes = notes + [f"fitted to {len(pooled)} runs on {shared} resources of the type authored alike"]
+            said = f"{query}; {shared} resources of the type together"
+            notes = notes + [f"{shared} resources of the type together"]
         found.append(Learned(resource, authored.capability, fit, element(authored, fit, group, said), notes=notes))
     return found
 
 
-def write(aas: Aas, learned: list[Learned]) -> list[str]:
-    by_resource: dict[str, dict] = defaultdict(dict)
+def valid_from(aas: Aas, since: dict[str, str]) -> dict[str, datetime]:
+    """From when on each resource's runs count, by its own AAS id or its type's in `since`: what ran before a change of
+    the resource or its controller says nothing of it now."""
+    found = {}
+    for resource in {*since, *aas.designs()} if since else ():
+        time = since.get(resource) or since.get(aas.design(resource))
+        if time:
+            found[resource] = datetime.fromisoformat(time.replace("Z", "+00:00"))
+    return found
+
+
+def write(aas: Aas, learned: list[Learned], since: dict[str, datetime] | None = None) -> list[str]:
+    """What was learned, per resource; of a resource in `since`, what was learned from earlier runs is removed."""
+    by_resource: dict[str, dict] = defaultdict(dict, {resource: {} for resource in since or {}})
     for item in learned:
         if item.element is not None:
             by_resource[item.resource][item.capability] = item.element
-    return [aas.write(resource, elements) for resource, elements in sorted(by_resource.items())]
+    done = [aas.write(resource, elements, (since or {}).get(resource)) for resource, elements in sorted(by_resource.items())]
+    return [d for d in done if d]

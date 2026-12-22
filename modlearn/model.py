@@ -52,7 +52,7 @@ class Aas:
     """What the learner reads and writes on the AAS server."""
 
     def __init__(self, server: AasServer):
-        self.server, self._submodels = server, {}
+        self.server, self._submodels, self._designs = server, {}, None
 
     def submodel(self, sid: str) -> dict | None:
         if sid not in self._submodels:
@@ -61,8 +61,15 @@ class Aas:
 
     def design(self, aas_id: str) -> str:
         """The type AAS a resource derives from; one that names none is a design of its own."""
-        keys = ((self.server.get(f"shells/{b64(aas_id)}") or {}).get("derivedFrom") or {}).get("keys") or []
-        return keys[-1]["value"] if keys else aas_id
+        return self.designs().get(aas_id, aas_id)
+
+    def designs(self) -> dict[str, str]:
+        """Every instance on the server that derives from a type -> that type."""
+        if self._designs is None:
+            self._designs = {s["id"]: s["derivedFrom"]["keys"][-1]["value"] for s in self.server.listing("shells")
+                             if (s.get("derivedFrom") or {}).get("keys")
+                             and (s.get("assetInformation") or {}).get("assetKind") != "Type"}
+        return self._designs
 
     def element(self, keys: list[dict]) -> dict | None:
         found = self.submodel(keys[0]["value"])
@@ -108,16 +115,25 @@ class Aas:
                                                     learnable, second))
         return found
 
-    def write(self, aas_id: str, learned: dict[str, l.LearnedDuration]) -> str:
+    def write(self, aas_id: str, learned: dict[str, l.LearnedDuration], since: datetime | None = None) -> str:
         """Into the LearnedVariables of the AAS's Variables: `learned` by capability, the capabilities not learned this
         time kept as they were. Only that element is written, the rest of the Variables left to whoever keeps it; an AAS
-        without Variables gets one holding only its LearnedVariables, referenced by its shell."""
+        without Variables gets one holding only its LearnedVariables, referenced by its shell. `since`: what was learned
+        from runs before it is not kept. "" where there was nothing to write."""
         shell = self.server.get(f"shells/{b64(aas_id)}") or {}
         refs = [r["keys"][0]["value"] for r in shell.get("submodels") or []]
         sid = next((r for r in refs if r.endswith("/submodels/Variables")), f"{aas_id}/submodels/Variables")
+        existing = self.server.get(f"submodels/{b64(sid)}")
+        before = child(existing, "LearnedVariables") if existing else None
+        kept = [c for c in children(before or {}) if c.get("idShort") not in learned]
+        current = [c for c in kept if since is None or _learned_from(c) >= since]
+        if not learned:
+            if len(current) == len(kept):
+                return ""
+            self.server.call("PUT", f"submodels/{b64(sid)}/submodel-elements/LearnedVariables", {**before, "value": current})
+            return f"PUT {sid}#LearnedVariables, {len(kept) - len(current)} outdated removed"
         sm = _json(convert_model_to_submodel(Variables(id=sid, id_short="Variables",
                                                        LearnedVariables=LearnedVariablesGroup(value=learned))))
-        existing = self.server.get(f"submodels/{b64(sid)}")
         if existing is None:
             done = self.server.put("submodels", sm)
             if sid not in refs:
@@ -125,14 +141,16 @@ class Aas:
                                  {"type": "ModelReference", "keys": [{"type": "Submodel", "value": sid}]})
             return done
         group = child(sm, "LearnedVariables")
-        before = child(existing, "LearnedVariables")
         if before is not None:
-            fresh = {c["idShort"] for c in children(group)}
-            group["value"] += [c for c in children(before) if c.get("idShort") not in fresh]
+            group["value"] += current
             self.server.call("PUT", f"submodels/{b64(sid)}/submodel-elements/LearnedVariables", group)
             return f"PUT {sid}#LearnedVariables"
         self.server.call("POST", f"submodels/{b64(sid)}/submodel-elements", group)
         return f"POST {sid}#LearnedVariables"
+
+
+def _learned_from(element: dict) -> datetime:
+    return datetime.fromisoformat((child(element, "WindowStart") or {})["value"].replace("Z", "+00:00"))
 
 
 def _json(obj) -> dict:

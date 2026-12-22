@@ -61,17 +61,6 @@ def precise(result, authored: np.ndarray, runs: int) -> bool:
     return bool(np.all(errors <= MAX_ERROR * np.maximum(np.abs(result.x), np.abs(authored))))
 
 
-def rest(evaluate, arguments: list[np.ndarray], fitted: Fit, seconds: np.ndarray, starts_ns: np.ndarray) -> Fit:
-    """`fitted`'s parameters kept, its residual that of these runs: one resource's own, on what it shares with others."""
-    args = list(arguments)
-    for i, value in fitted.parameters.items():
-        args[i] = value
-    predicted = np.broadcast_to(evaluate(args), seconds.shape)
-    values = seconds / np.maximum(predicted, 1e-9) if fitted.residual == "Ratio" else seconds - predicted
-    quantiles, mean, std = summary(values, weights(starts_ns))
-    return Fit(fitted.residual, quantiles, mean, std, len(seconds), fitted.parameters, list(fitted.notes))
-
-
 def fit_formula(evaluate, arguments: list[np.ndarray], learnable: list[int], seconds: np.ndarray,
                 starts_ns: np.ndarray, rtol: float = 1e-6) -> Fit:
     """`evaluate(args)` is the Formula; `arguments` its values per run (constants broadcast); `learnable` the indices

@@ -1,6 +1,7 @@
 """modlearn (plan D65; aas-model execution-model.md 17.11): runs from the trace, fitted to the authored Duration,
 written as the LearnedVariables of its Variables."""
 import json
+from datetime import datetime, timezone
 
 import numpy as np
 import pytest
@@ -113,6 +114,9 @@ class FakeServer:
     def get(self, path, query=None):
         return json.loads(json.dumps(self.items[path])) if path in self.items else None
 
+    def listing(self, kind, query=None):
+        return [json.loads(json.dumps({"id": "", **item})) for path, item in self.items.items() if path.startswith(kind + "/")]
+
     def put(self, kind, item):
         from modreg.service import b64
         self.items[f"{kind}/{b64(item['id'])}"] = item
@@ -199,14 +203,14 @@ def test_the_learner_fits_the_authored_formula_and_writes_beside_it_keeping_what
     assert len(server.items[f"shells/{b64('urn:shuttle')}"]["submodels"]) == 1
 
 
-def test_resources_authored_alike_share_the_parameters_one_with_runs_enough_has_its_own_residual():
+def test_resources_of_a_type_authored_alike_have_one_duration():
     from modreg.service import b64
     def renamed(name, speed="500.0"):
         return json.loads(json.dumps(_capability_description()).replace("urn:shuttle", name).replace('"500.0"', f'"{speed}"'))
     names = ["urn:a", "urn:b", "urn:c"]
     server = FakeServer({f"submodels/{b64(n + '/submodels/CapabilityDescription')}": renamed(n, "900.0" if n == "urn:c" else "500.0")
                          for n in names}
-                        | {f"shells/{b64(n)}": {"derivedFrom": _ref(("AssetAdministrationShell", "urn:type"))} for n in names})
+                        | {f"shells/{b64(n)}": {"id": n, "derivedFrom": _ref(("AssetAdministrationShell", "urn:type"))} for n in names})
     args, seconds, _ = _moves(n=60)
 
     def moves(name, which):
@@ -221,14 +225,56 @@ def test_resources_authored_alike_share_the_parameters_one_with_runs_enough_has_
     assert few["urn:a"].fit.parameters == few["urn:b"].fit.parameters
     assert few["urn:c"].fit.count == 8                                  # authored faster: on its own
     assert few["urn:b"].element.Parameters.value[0].Replaces.value.key[0].value.startswith("urn:b/")     # its own elements
-    many = {x.resource: x for x in learn(Aas(server), moves("urn:a", range(30)) + moves("urn:b", range(30, 35)), "q")}
-    assert many["urn:a"].fit.count == 30 and many["urn:b"].fit.count == 35
-    both = {x.resource: x.fit for x in learn(Aas(server), moves("urn:a", range(30)) + moves("urn:b", range(30, 60)), "q")}
-    assert both["urn:a"].parameters == both["urn:b"].parameters and both["urn:a"].count == both["urn:b"].count == 30
-    assert both["urn:b"].quantiles["P50"] - both["urn:a"].quantiles["P50"] == pytest.approx(0.4, abs=0.05)
+    # however many runs each has: one duration, and a clear difference reported (b is 0.4 s slower)
+    both = {x.resource: x for x in learn(Aas(server), moves("urn:a", range(30)) + moves("urn:b", range(30, 60)), "q")}
+    a, b = both["urn:a"].fit, both["urn:b"].fit
+    assert (a.parameters, a.quantiles, a.count) == (b.parameters, b.quantiles, b.count) and a.count == 60
 
 
-def test_a_value_is_shared_by_the_resources_of_a_type_until_one_has_runs_enough():
+def test_a_resource_that_differs_clearly_from_its_type_is_reported():
+    from modlearn.learn import differing
+    rng = np.random.default_rng(1)
+    runs = [Run(f"urn:aas/{n}", "c", "p", i * 10**9, 1.0, {}, []) for n in "abc" for i in range(25)]
+    noise = rng.normal(0, 0.05, 75)
+    assert differing(noise, runs) == []
+    one = np.array([r.resource.endswith("c") for r in runs])
+    runs, noise = runs + [r for r, c in zip(runs, one) if not c] * 2, np.concatenate([noise, noise[~one], noise[~one]])
+    slower = noise + np.array([0.6 if r.resource.endswith("c") else 0.0 for r in runs])
+    assert [n.split(" ")[0] for n in differing(slower, runs)] == ["c"]
+
+
+def test_runs_from_before_a_resource_changed_do_not_count_and_what_they_taught_goes(monkeypatch):
+    from modlearn import run
+    from modreg.service import b64
+    sid = "urn:shuttle/submodels/Variables"
+    server = FakeServer({f"submodels/{b64(CD)}": _capability_description(),
+                         f"shells/{b64('urn:shuttle')}": {"id": "urn:shuttle", "submodels": [],
+                                                          "derivedFrom": _ref(("AssetAdministrationShell", "urn:type"))}})
+    at = lambda i: int(1.8e18) + i * 10**9
+    calls = lambda name, seconds, which: [Run("urn:shuttle", name, f"{CD}/AuxiliaryCapabilities/{name}", at(i), seconds, {}, [])
+                                          for i in which]
+    trace = []
+    monkeypatch.setattr(run, "query", lambda *a: "")
+    monkeypatch.setattr(run, "parse_csv", lambda text: [])
+    monkeypatch.setattr(run, "runs", lambda rows: trace)
+    monkeypatch.setattr(run, "AasServer", lambda url: server)
+    learned = lambda: {e["idShort"]: e for s in server.items[f"submodels/{b64(sid)}"]["submodelElements"] for e in s["value"]}
+    trace[:] = calls("Loading", 9.0, range(6))
+    run.learn_from_trace("", "", "", "")
+    assert set(learned()) == {"Loading"}
+    changed = datetime.fromtimestamp(at(100) / 1e9, timezone.utc).isoformat()
+    # nothing new yet: what the old runs taught is gone, the authored duration stands
+    report = run.learn_from_trace("", "", "", "", valid={"urn:type": changed})
+    assert learned() == {} and any("6 left out" in line for line in report)
+    trace[:] = calls("Loading", 9.0, range(6)) + calls("Loading", 2.0, range(100, 106))
+    run.learn_from_trace("", "", "", "", valid={"urn:type": changed})
+    p50 = next(q for q in next(e for e in learned()["Loading"]["value"] if e["idShort"] == "Quantiles")["value"] if q["idShort"] == "P50")
+    assert float(p50["value"]) == 2.0
+    with pytest.raises(ValueError):
+        run.valid_of("urn:type=2026-12-22T14:35:34")
+
+
+def test_a_value_is_shared_by_the_resources_of_a_type():
     from modreg.service import b64
     description = lambda n: json.loads(json.dumps(_capability_description()).replace("urn:shuttle", n).replace(
         "MoveToPosition", "Claiming"))
@@ -239,7 +285,7 @@ def test_a_value_is_shared_by_the_resources_of_a_type_until_one_has_runs_enough(
         relations = next(e for e in capability["value"] if e["idShort"] == "CapabilityRelations")
         relations["value"] = [e for e in relations["value"] if e["idShort"] != "Duration"]
         items[f"submodels/{b64(n + '/submodels/CapabilityDescription')}"] = sm
-        items[f"shells/{b64(n)}"] = {"derivedFrom": _ref(("AssetAdministrationShell", design))}
+        items[f"shells/{b64(n)}"] = {"id": n, "derivedFrom": _ref(("AssetAdministrationShell", design))}
 
     def claims(name, seconds, count):
         return [Run(name, "Claiming", name + "/submodels/CapabilityDescription/AuxiliaryCapabilities/Claiming",
@@ -248,8 +294,10 @@ def test_a_value_is_shared_by_the_resources_of_a_type_until_one_has_runs_enough(
     few = learned(claims("urn:a", 0.7, 6), claims("urn:b", 1.1, 7), claims("urn:other", 3.0, 6))
     assert few["urn:a"].quantiles == few["urn:b"].quantiles and few["urn:a"].count == 13
     assert few["urn:other"].quantiles["P50"] == 3.0 and few["urn:other"].count == 6     # another type: on its own
+    alone = learned(claims("urn:a", 0.7, 6))
+    assert alone["urn:b"].quantiles == alone["urn:a"].quantiles and "urn:other" not in alone    # b has not run at all
     many = learned(claims("urn:a", 0.7, 25), claims("urn:b", 1.1, 7))
-    assert many["urn:a"].quantiles["P50"] == 0.7 and many["urn:a"].count == 25
+    assert many["urn:a"].quantiles == many["urn:b"].quantiles and many["urn:a"].count == 32
 
 
 def test_into_variables_already_there_only_the_learned_variables_are_written():
