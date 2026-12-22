@@ -1,5 +1,5 @@
 """modlearn (plan D65; aas-model execution-model.md 17.11): runs from the trace, fitted to the authored Duration,
-written as LearnedDurations beside it."""
+written as the LearnedVariables of its Variables."""
 import json
 
 import numpy as np
@@ -110,6 +110,12 @@ class FakeServer:
         self.calls.append((method, path, body))
         if path.endswith("/submodel-refs"):
             self.items[path.rsplit("/", 1)[0]]["submodels"].append(body)
+        elif "/submodel-elements" in path:
+            sm, _, short = path.partition("/submodel-elements")
+            elements = self.items[sm]["submodelElements"]
+            if method == "PUT":
+                elements[:] = [e for e in elements if e["idShort"] != short.strip("/")]
+            elements.append(body)
         return 201
 
 
@@ -162,9 +168,10 @@ def test_the_learner_fits_the_authored_formula_and_writes_beside_it_keeping_what
     learned = learn(aas, moves + loads, "execution: test")
     assert {item.capability for item in learned if item.element} == {"MoveToPosition", "Loading"}
     write(aas, learned)
-    sid = "urn:shuttle/submodels/LearnedDurations"
+    sid = "urn:shuttle/submodels/Variables"
     sm = server.items[f"submodels/{b64(sid)}"]
-    by = {c["idShort"]: {e["idShort"]: e for e in c["value"]} for c in sm["submodelElements"]}
+    group = next(e for e in sm["submodelElements"] if e["idShort"] == "LearnedVariables")
+    by = {c["idShort"]: {e["idShort"]: e for e in c["value"]} for c in group["value"]}
     move = by["MoveToPosition"]
     assert move["Residual"]["value"] == "Difference" and move["FittedTo"]["value"].startswith(MOVE)
     replaced = {p["value"][0]["value"]["keys"][-2]["value"]: float(p["value"][1]["value"]) for p in move["Parameters"]["value"]}
@@ -175,5 +182,24 @@ def test_the_learner_fits_the_authored_formula_and_writes_beside_it_keeping_what
     # learning the moves again keeps Loading, and the shell's reference is not added twice
     write(aas, learn(aas, moves, "execution: test"))
     sm = server.items[f"submodels/{b64(sid)}"]
-    assert {c["idShort"] for c in sm["submodelElements"]} == {"MoveToPosition", "Loading"}
+    assert [e["idShort"] for e in sm["submodelElements"]] == ["LearnedVariables"]
+    assert {c["idShort"] for c in sm["submodelElements"][0]["value"]} == {"MoveToPosition", "Loading"}
     assert len(server.items[f"shells/{b64('urn:shuttle')}"]["submodels"]) == 1
+
+
+def test_into_variables_already_there_only_the_learned_variables_are_written():
+    from modreg.service import b64
+    sid = "urn:shuttle/submodels/Variables"
+    state = {"idShort": "State", "modelType": "SubmodelElementCollection", "value": []}
+    server = FakeServer({f"submodels/{b64(CD)}": _capability_description(),
+                         f"submodels/{b64(sid)}": {"id": sid, "idShort": "Variables", "submodelElements": [state]},
+                         f"shells/{b64('urn:shuttle')}": {"id": "urn:shuttle", "submodels": [_ref(("Submodel", sid))]}})
+    loads = [Run("urn:shuttle", "Loading", CD + "/AuxiliaryCapabilities/Loading", i * 10**9, 2.0, {}) for i in range(6)]
+    aas = Aas(server)
+    write(aas, learn(aas, loads, "execution: test"))
+    assert [(m, p.rsplit("/", 1)[-1]) for m, p, _ in server.calls] == [("POST", "submodel-elements")]
+    elements = server.items[f"submodels/{b64(sid)}"]["submodelElements"]
+    assert [e["idShort"] for e in elements] == ["State", "LearnedVariables"]
+    write(aas, learn(aas, loads, "execution: test"))
+    assert server.calls[-1][0] == "PUT" and server.calls[-1][1].endswith("/submodel-elements/LearnedVariables")
+    assert [e["idShort"] for e in server.items[f"submodels/{b64(sid)}"]["submodelElements"]] == ["State", "LearnedVariables"]

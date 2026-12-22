@@ -1,5 +1,5 @@
-"""The AAS side: a capability's authored Duration as its resource AAS states it, and the LearnedDurations submodel the
-learner writes beside it (execution-model.md 17.11)."""
+"""The AAS side: a capability's authored Duration as its resource AAS states it, and the LearnedVariables of its
+Variables the learner writes (execution-model.md 17.11)."""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,7 @@ from aas_pydantic import Key, ModelReference, convert_model_to_submodel
 from basyx.aas.adapter.json import AASToJsonEncoder
 
 from aas_model.submodel_templates import learned_durations as l
+from aas_model.submodel_templates.variables import LearnedVariablesGroup, Variables
 from modreg.service import AasServer, b64
 
 CD = "/submodels/CapabilityDescription"
@@ -103,20 +104,30 @@ class Aas:
         return found
 
     def write(self, aas_id: str, learned: dict[str, l.LearnedDuration]) -> str:
-        """Into the AAS's LearnedDurations (created where missing, referenced by its shell): `learned` by capability,
-        the capabilities not learned this time kept as they were."""
-        sid = f"{aas_id}/submodels/LearnedDurations"
-        sm = _json(convert_model_to_submodel(l.LearnedDurations(id=sid, LearnedDuration=learned)))
-        existing = self.server.get(f"submodels/{b64(sid)}")
-        if existing:
-            fresh = {c["idShort"] for c in sm["submodelElements"]}
-            sm["submodelElements"] += [c for c in children(existing) if c.get("idShort") not in fresh]
-        done = self.server.put("submodels", sm)
+        """Into the LearnedVariables of the AAS's Variables: `learned` by capability, the capabilities not learned this
+        time kept as they were. Only that element is written, the rest of the Variables left to whoever keeps it; an AAS
+        without Variables gets one holding only its LearnedVariables, referenced by its shell."""
         shell = self.server.get(f"shells/{b64(aas_id)}") or {}
-        if not any(r["keys"][0]["value"] == sid for r in shell.get("submodels") or []):
-            self.server.call("POST", f"shells/{b64(aas_id)}/submodel-refs",
-                             {"type": "ModelReference", "keys": [{"type": "Submodel", "value": sid}]})
-        return done
+        refs = [r["keys"][0]["value"] for r in shell.get("submodels") or []]
+        sid = next((r for r in refs if r.endswith("/submodels/Variables")), f"{aas_id}/submodels/Variables")
+        sm = _json(convert_model_to_submodel(Variables(id=sid, id_short="Variables",
+                                                       LearnedVariables=LearnedVariablesGroup(value=learned))))
+        existing = self.server.get(f"submodels/{b64(sid)}")
+        if existing is None:
+            done = self.server.put("submodels", sm)
+            if sid not in refs:
+                self.server.call("POST", f"shells/{b64(aas_id)}/submodel-refs",
+                                 {"type": "ModelReference", "keys": [{"type": "Submodel", "value": sid}]})
+            return done
+        group = child(sm, "LearnedVariables")
+        before = child(existing, "LearnedVariables")
+        if before is not None:
+            fresh = {c["idShort"] for c in children(group)}
+            group["value"] += [c for c in children(before) if c.get("idShort") not in fresh]
+            self.server.call("PUT", f"submodels/{b64(sid)}/submodel-elements/LearnedVariables", group)
+            return f"PUT {sid}#LearnedVariables"
+        self.server.call("POST", f"submodels/{b64(sid)}/submodel-elements", group)
+        return f"POST {sid}#LearnedVariables"
 
 
 def _json(obj) -> dict:

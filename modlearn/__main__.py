@@ -1,4 +1,4 @@
-"""modlearn: learn the line's durations from the execution trace into each resource's LearnedDurations.
+"""modlearn: learn the line's durations from the execution trace into each resource's Variables/LearnedVariables.
 
     python -m modlearn --basyx http://<host>:8081 [--influx http://<host>:8086] [--since 30d] [--dry-run]
 
