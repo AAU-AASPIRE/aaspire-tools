@@ -82,7 +82,7 @@ def shuttle(n: int) -> str:
 
 
 def asset(name: str) -> str:
-    return f"{BASE_URL}/assets/{name}"
+    return f"{BASE_URL}/aas/{name}"
 
 
 def spec(module: str, equipment: dict, skills: dict[str, Skill] | None = None) -> ModuleSpec:

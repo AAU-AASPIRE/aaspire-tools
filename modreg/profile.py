@@ -309,10 +309,11 @@ MODULE_METHODS = ["Reset", "Start", "Stop", "Abort", "Clear"]
 
 
 def identity(spec: ModuleSpec) -> tuple[str, str, str]:
-    """(idShort, id, globalAssetId) of the module's shell."""
+    """(idShort, id, globalAssetId) of the module's shell. The asset is named as its AAS, as aas-model names every
+    resource: so a line's node, which names an asset, finds the module however it was described (22 Dec 2026)."""
     id_short = spec.aas.id_short or f"{spec.module}Module"
-    return (id_short, spec.aas.id or f"{BASE_URL}/aas/{id_short}",
-            spec.aas.global_asset_id or f"{BASE_URL}/assets/{spec.module}Module")
+    aas_id = spec.aas.id or f"{BASE_URL}/aas/{id_short}"
+    return id_short, aas_id, spec.aas.global_asset_id or aas_id
 
 
 def browse_path(spec: ModuleSpec, path: str, namespace: int = 1) -> str:
@@ -332,7 +333,7 @@ def component_identity(spec: ModuleSpec, item: str) -> tuple[str, str, str, str]
     """(idShort, id, globalAssetId, assetType) of the AAS of a component: named after the module and
     the item, of the kind every component like it shares."""
     name = f"{spec.module}{item}"
-    return (name, f"{BASE_URL}/aas/{name}", f"{BASE_URL}/assets/{name}",
+    return (name, f"{BASE_URL}/aas/{name}", f"{BASE_URL}/aas/{name}",
             f"{model.RESOURCE}/Component/{spec.equipment[item].kind or item}")
 
 

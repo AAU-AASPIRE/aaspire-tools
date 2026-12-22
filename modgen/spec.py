@@ -549,7 +549,7 @@ class Aas(Model):
     ``id_short``, ``id`` and ``global_asset_id``."""
     id_short: str | None = Field(default=None, pattern=IDENT)   # default <Module>Module
     id: str | None = None                                       # default <base>/aas/<id_short>
-    global_asset_id: str | None = None                          # default <base>/assets/<Module>Module
+    global_asset_id: str | None = None                          # default the AAS's id
     asset_type: str | None = None
     # The Type AAS (aas-model's, D39) the module's AAS is derived from, by name (FillingModule) or id; default
     # Module. Its asset type is then the type's class or one below it (ontologies Vocabulary/types.ttl).

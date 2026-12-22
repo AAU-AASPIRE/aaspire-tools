@@ -134,7 +134,7 @@ def ids(element: dict) -> list[str]:
 def test_a_profile_is_small_and_gives_the_module_back(stoppering):
     spec, profile = stoppering
     assert profile["aas_type"] == "Module" and profile["id_short"] == "StopperingModule"
-    assert profile["global_asset_id"] == f"{BASE}/assets/StopperingModule"
+    assert profile["global_asset_id"] == f"{BASE}/aas/StopperingModule"
     text = json.dumps(profile)                                  # plain JSON
     full = model.asset(profile).model_dump(mode="json")
     assert len(text) < len(json.dumps(full)) / 3.5              # what the types say is not repeated
@@ -233,7 +233,7 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     shell = axis["assetAdministrationShells"][0]
     # What kind of component it is, every axis shares; which one it is, is its own.
     assert shell["assetInformation"]["assetType"] == f"{BASE}/Resource/Component/LinearAxis"
-    assert shell["assetInformation"]["globalAssetId"] == f"{BASE}/assets/StopperingLinearAxis"
+    assert shell["assetInformation"]["globalAssetId"] == f"{BASE}/aas/StopperingLinearAxis"
     # Beside its capabilities and skills, the states of its capabilities' terms are declared in it (Knowledge) and observed (the mapping).
     assert sorted(s["idShort"] for s in axis["submodels"]) == ["AssetInterfacesMappingConfiguration", "CapabilityDescription", "Skills", "Variables"]
     assert names(submodel(axis, "Variables")) == ["Knowledge"]
@@ -284,8 +284,8 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     # interest, which have none (ARSO 0.12).
     nodes = children(at(submodel(stoppering_all["StopperingModule"], "HierarchicalStructures"), "EntryNode"))
     assert [(n["idShort"], n["entityType"], n.get("globalAssetId")) for n in nodes] == [
-        ("LinearAxis", "SelfManagedEntity", f"{BASE}/assets/StopperingLinearAxis"),
-        ("Piston", "SelfManagedEntity", f"{BASE}/assets/StopperingPiston")]          # its points are coordinates
+        ("LinearAxis", "SelfManagedEntity", f"{BASE}/aas/StopperingLinearAxis"),
+        ("Piston", "SelfManagedEntity", f"{BASE}/aas/StopperingPiston")]          # its points are coordinates
 
 
 def test_a_step_is_connected_to_the_variables_of_its_command():
