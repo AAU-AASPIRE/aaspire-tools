@@ -8,13 +8,15 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from aas_model.submodel_templates import learned_durations as l
+from aas_model.submodel_templates.learned_durations import MIN_TAILS
 
-from .fit import Fit, correlations, fit_formula, fit_value
+from .fit import Fit, correlations, fit_formula, fit_value, rest
 from .formula import compile_formula
 from .model import Aas, Authored, duration_reference, now, reference, time_of
 from .trace import Run
 
 MIN_RUNS = 5   # fewer runs of a capability on a resource: nothing is written for it
+OWN_RUNS = MIN_TAILS   # fewer runs of a Formula on a resource: its residual too is that of the resources authored alike
 
 
 @dataclass
@@ -39,7 +41,8 @@ def _numbers(inputs: dict, prefix: str = "input.") -> dict[str, float]:
     return found
 
 
-def learn_one(authored: Authored, runs: list[Run]) -> tuple[Fit | None, list[str], str]:
+def learn_one(authored: Authored, runs: list[Run], own: str | None = None) -> tuple[Fit | None, list[str], str]:
+    """`own`: of a Formula fitted to several resources' runs, the one whose residual is kept."""
     seconds = np.array([r.seconds for r in runs])
     starts = np.array([r.start_ns for r in runs], dtype=float)
     if authored.text is None:
@@ -66,11 +69,16 @@ def learn_one(authored: Authored, runs: list[Run]) -> tuple[Fit | None, list[str
         columns = [c[keep] for c in columns]
         learnable = [i for i, a in enumerate(authored.arguments) if a.learnable]
         fit = fit_formula(evaluate, columns, learnable, seconds[keep], starts[keep])
+        runs = [r for r, k in zip(runs, keep) if k]
+        mine = np.array([own is None or r.resource == own for r in runs])
+        if not mine.all():
+            columns, runs = [c[mine] for c in columns], [r for r, m in zip(runs, mine) if m]
+            seconds, starts, keep = seconds[keep][mine], starts[keep][mine], np.ones(int(mine.sum()), dtype=bool)
+            fit = rest(evaluate, columns, fit, seconds, starts)
         args = list(columns)
         for i, v in fit.parameters.items():
             args[i] = v
         residuals = seconds[keep] - np.broadcast_to(evaluate(args), seconds[keep].shape)
-        runs = [r for r, k in zip(runs, keep) if k]
     features = defaultdict(list)
     for run in runs:
         for name, value in _numbers(run.inputs).items():
@@ -100,26 +108,50 @@ def element(authored: Authored, fit: Fit, runs: list[Run], query: str) -> l.Lear
         FittedAt=l.LearnedFittedAt(value=now()), Query=l.LearnedQuery(value=query))
 
 
+def _alike(authored: Authored) -> tuple:
+    """What two resources' Formulas share where one's runs tell of the other's: the Text and what each Argument is, a
+    constant with its authored value (three shuttles of one type; not one authored faster)."""
+    return (authored.capability, authored.text,
+            tuple((a.subject, a.meaning, a.value, a.learnable) for a in authored.arguments))
+
+
 def learn(aas: Aas, runs: list[Run], query: str, min_runs: int = MIN_RUNS) -> list[Learned]:
     groups: dict[tuple, list[Run]] = defaultdict(list)
     for run in runs:
         groups[(run.resource, run.capability_path)].append(run)
+    # A Formula says why the runs of one design differ (how far they go), so resources authored alike share what is fitted;
+    # what sets one apart is its own residual, once it has runs enough to show one.
+    together: dict[tuple, list[Run]] = defaultdict(list)
+    durations = {path: aas.authored(path) for _, path in groups}
+    for (_, path), group in groups.items():
+        if durations[path] is not None and durations[path].text is not None:
+            together[_alike(durations[path])] += group
     found = []
     for (resource, path), group in sorted(groups.items()):
-        group.sort(key=lambda r: r.start_ns)
-        name = path.rsplit("/", 1)[-1]
+        name, authored = path.rsplit("/", 1)[-1], durations[path]
+        group = sorted(group, key=lambda r: r.start_ns)
+        pooled, own = group, None
+        if authored is not None and authored.text is not None:
+            pooled = sorted(together[_alike(authored)], key=lambda r: r.start_ns)
+            if len(group) >= OWN_RUNS:
+                own = resource
+            else:
+                group = pooled
         if len(group) < min_runs:
             found.append(Learned(resource, name, None, skipped=f"{len(group)} runs"))
             continue
-        authored = aas.authored(path)
         if authored is None:
             found.append(Learned(resource, name, None, skipped="the capability is not in its AAS"))
             continue
-        fit, notes, skipped = learn_one(authored, group)
+        fit, notes, skipped = learn_one(authored, pooled, own)
         if fit is None:
             found.append(Learned(resource, name, None, skipped=skipped))
             continue
-        found.append(Learned(resource, authored.capability, fit, element(authored, fit, group, query), notes=notes))
+        shared, said = len({r.resource for r in pooled}), query
+        if shared > 1:
+            said = f"{query}; parameters of {len(pooled)} runs on {shared} resources authored alike"
+            notes = notes + [f"fitted to {len(pooled)} runs on {shared} resources authored alike"]
+        found.append(Learned(resource, authored.capability, fit, element(authored, fit, group, said), notes=notes))
     return found
 
 

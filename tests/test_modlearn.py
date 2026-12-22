@@ -199,6 +199,34 @@ def test_the_learner_fits_the_authored_formula_and_writes_beside_it_keeping_what
     assert len(server.items[f"shells/{b64('urn:shuttle')}"]["submodels"]) == 1
 
 
+def test_resources_authored_alike_share_the_parameters_one_with_runs_enough_has_its_own_residual():
+    from modreg.service import b64
+    def renamed(name, speed="500.0"):
+        return json.loads(json.dumps(_capability_description()).replace("urn:shuttle", name).replace('"500.0"', f'"{speed}"'))
+    names = ["urn:a", "urn:b", "urn:c"]
+    server = FakeServer({f"submodels/{b64(n + '/submodels/CapabilityDescription')}": renamed(n, "900.0" if n == "urn:c" else "500.0")
+                         for n in names})
+    args, seconds, _ = _moves(n=60)
+
+    def moves(name, which):
+        return [Run(name, "MoveToPosition", name + "/submodels/CapabilityDescription/AuxiliaryCapabilities/MoveToPosition",
+                    i * 10**9, float(seconds[i]) + (0.4 if name == "urn:b" else 0.0), {}, [
+                        {"id": name, "state": {LAB + "AbsoluteX": 0.0, LAB + "AbsoluteY": 0.0}},
+                        {"id": "urn:place", "state": {LAB + "AbsoluteX": float(args[2][i]), LAB + "AbsoluteY": 0.0}}])
+                for i in which]
+    few = {x.resource: x for x in learn(Aas(server), moves("urn:a", range(12)) + moves("urn:b", range(12, 15))
+                                        + moves("urn:c", range(15, 23)), "q")}
+    assert few["urn:a"].fit.count == few["urn:b"].fit.count == 15       # b's three runs alone would teach nothing
+    assert few["urn:a"].fit.parameters == few["urn:b"].fit.parameters
+    assert few["urn:c"].fit.count == 8                                  # authored faster: on its own
+    assert few["urn:b"].element.Parameters.value[0].Replaces.value.key[0].value.startswith("urn:b/")     # its own elements
+    many = {x.resource: x for x in learn(Aas(server), moves("urn:a", range(30)) + moves("urn:b", range(30, 35)), "q")}
+    assert many["urn:a"].fit.count == 30 and many["urn:b"].fit.count == 35
+    both = {x.resource: x.fit for x in learn(Aas(server), moves("urn:a", range(30)) + moves("urn:b", range(30, 60)), "q")}
+    assert both["urn:a"].parameters == both["urn:b"].parameters and both["urn:a"].count == both["urn:b"].count == 30
+    assert both["urn:b"].quantiles["P50"] - both["urn:a"].quantiles["P50"] == pytest.approx(0.4, abs=0.05)
+
+
 def test_into_variables_already_there_only_the_learned_variables_are_written():
     from modreg.service import b64
     sid = "urn:shuttle/submodels/Variables"
