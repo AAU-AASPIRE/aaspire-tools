@@ -205,7 +205,8 @@ def test_resources_authored_alike_share_the_parameters_one_with_runs_enough_has_
         return json.loads(json.dumps(_capability_description()).replace("urn:shuttle", name).replace('"500.0"', f'"{speed}"'))
     names = ["urn:a", "urn:b", "urn:c"]
     server = FakeServer({f"submodels/{b64(n + '/submodels/CapabilityDescription')}": renamed(n, "900.0" if n == "urn:c" else "500.0")
-                         for n in names})
+                         for n in names}
+                        | {f"shells/{b64(n)}": {"derivedFrom": _ref(("AssetAdministrationShell", "urn:type"))} for n in names})
     args, seconds, _ = _moves(n=60)
 
     def moves(name, which):
@@ -225,6 +226,30 @@ def test_resources_authored_alike_share_the_parameters_one_with_runs_enough_has_
     both = {x.resource: x.fit for x in learn(Aas(server), moves("urn:a", range(30)) + moves("urn:b", range(30, 60)), "q")}
     assert both["urn:a"].parameters == both["urn:b"].parameters and both["urn:a"].count == both["urn:b"].count == 30
     assert both["urn:b"].quantiles["P50"] - both["urn:a"].quantiles["P50"] == pytest.approx(0.4, abs=0.05)
+
+
+def test_a_value_is_shared_by_the_resources_of_a_type_until_one_has_runs_enough():
+    from modreg.service import b64
+    description = lambda n: json.loads(json.dumps(_capability_description()).replace("urn:shuttle", n).replace(
+        "MoveToPosition", "Claiming"))
+    items = {}
+    for n, design in (("urn:a", "urn:type"), ("urn:b", "urn:type"), ("urn:other", "urn:type2")):
+        sm = description(n)
+        capability = sm["submodelElements"][0]["value"][0]
+        relations = next(e for e in capability["value"] if e["idShort"] == "CapabilityRelations")
+        relations["value"] = [e for e in relations["value"] if e["idShort"] != "Duration"]
+        items[f"submodels/{b64(n + '/submodels/CapabilityDescription')}"] = sm
+        items[f"shells/{b64(n)}"] = {"derivedFrom": _ref(("AssetAdministrationShell", design))}
+
+    def claims(name, seconds, count):
+        return [Run(name, "Claiming", name + "/submodels/CapabilityDescription/AuxiliaryCapabilities/Claiming",
+                    i * 10**9, seconds, {}, []) for i in range(count)]
+    learned = lambda *runs: {x.resource: x.fit for x in learn(Aas(FakeServer(items)), sum(runs, []), "q")}
+    few = learned(claims("urn:a", 0.7, 6), claims("urn:b", 1.1, 7), claims("urn:other", 3.0, 6))
+    assert few["urn:a"].quantiles == few["urn:b"].quantiles and few["urn:a"].count == 13
+    assert few["urn:other"].quantiles["P50"] == 3.0 and few["urn:other"].count == 6     # another type: on its own
+    many = learned(claims("urn:a", 0.7, 25), claims("urn:b", 1.1, 7))
+    assert many["urn:a"].quantiles["P50"] == 0.7 and many["urn:a"].count == 25
 
 
 def test_into_variables_already_there_only_the_learned_variables_are_written():

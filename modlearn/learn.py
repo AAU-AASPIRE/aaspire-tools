@@ -16,7 +16,7 @@ from .model import Aas, Authored, duration_reference, now, reference, time_of
 from .trace import Run
 
 MIN_RUNS = 5   # fewer runs of a capability on a resource: nothing is written for it
-OWN_RUNS = MIN_TAILS   # fewer runs of a Formula on a resource: its residual too is that of the resources authored alike
+OWN_RUNS = MIN_TAILS   # fewer runs on a resource: its quantiles too are those of the resources of its type authored alike
 
 
 @dataclass
@@ -108,10 +108,10 @@ def element(authored: Authored, fit: Fit, runs: list[Run], query: str) -> l.Lear
         FittedAt=l.LearnedFittedAt(value=now()), Query=l.LearnedQuery(value=query))
 
 
-def _alike(authored: Authored) -> tuple:
-    """What two resources' Formulas share where one's runs tell of the other's: the Text and what each Argument is, a
-    constant with its authored value (three shuttles of one type; not one authored faster)."""
-    return (authored.capability, authored.text,
+def _alike(design: str, authored: Authored) -> tuple:
+    """What two resources share where one's runs tell of the other's: the type they derive from, and the Duration as
+    authored, a constant with its value (three carriers of one type; not one authored faster)."""
+    return (design, authored.capability, authored.value, authored.text,
             tuple((a.subject, a.meaning, a.value, a.learnable) for a in authored.arguments))
 
 
@@ -119,20 +119,22 @@ def learn(aas: Aas, runs: list[Run], query: str, min_runs: int = MIN_RUNS) -> li
     groups: dict[tuple, list[Run]] = defaultdict(list)
     for run in runs:
         groups[(run.resource, run.capability_path)].append(run)
-    # A Formula says why the runs of one design differ (how far they go), so resources authored alike share what is fitted;
-    # what sets one apart is its own residual, once it has runs enough to show one.
+    # Resources of one type authored alike are taken for equal until one has runs enough to show otherwise: on a few, the
+    # difference is noise, and a scheduler prefers whichever it favours. A Formula's Parameters stay shared (it says why
+    # runs differ, how far they go); what sets one apart is its residual.
     together: dict[tuple, list[Run]] = defaultdict(list)
     durations = {path: aas.authored(path) for _, path in groups}
-    for (_, path), group in groups.items():
-        if durations[path] is not None and durations[path].text is not None:
-            together[_alike(durations[path])] += group
+    alike = {(resource, path): _alike(aas.design(resource), durations[path])
+             for resource, path in groups if durations[path] is not None}
+    for at, key in alike.items():
+        together[key] += groups[at]
     found = []
     for (resource, path), group in sorted(groups.items()):
         name, authored = path.rsplit("/", 1)[-1], durations[path]
         group = sorted(group, key=lambda r: r.start_ns)
         pooled, own = group, None
-        if authored is not None and authored.text is not None:
-            pooled = sorted(together[_alike(authored)], key=lambda r: r.start_ns)
+        if authored is not None and (authored.text is not None or len(group) < OWN_RUNS):
+            pooled = sorted(together[alike[resource, path]], key=lambda r: r.start_ns)
             if len(group) >= OWN_RUNS:
                 own = resource
             else:
@@ -149,8 +151,8 @@ def learn(aas: Aas, runs: list[Run], query: str, min_runs: int = MIN_RUNS) -> li
             continue
         shared, said = len({r.resource for r in pooled}), query
         if shared > 1:
-            said = f"{query}; parameters of {len(pooled)} runs on {shared} resources authored alike"
-            notes = notes + [f"fitted to {len(pooled)} runs on {shared} resources authored alike"]
+            said = f"{query}; fitted to {len(pooled)} runs on {shared} resources of the type authored alike"
+            notes = notes + [f"fitted to {len(pooled)} runs on {shared} resources of the type authored alike"]
         found.append(Learned(resource, authored.capability, fit, element(authored, fit, group, said), notes=notes))
     return found
 

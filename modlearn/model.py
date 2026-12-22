@@ -59,6 +59,11 @@ class Aas:
             self._submodels[sid] = self.server.get(f"submodels/{b64(sid)}")
         return self._submodels[sid]
 
+    def design(self, aas_id: str) -> str:
+        """The type AAS a resource derives from; one that names none is a design of its own."""
+        keys = ((self.server.get(f"shells/{b64(aas_id)}") or {}).get("derivedFrom") or {}).get("keys") or []
+        return keys[-1]["value"] if keys else aas_id
+
     def element(self, keys: list[dict]) -> dict | None:
         found = self.submodel(keys[0]["value"])
         for key in keys[1:]:
