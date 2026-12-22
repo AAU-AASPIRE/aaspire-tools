@@ -159,6 +159,78 @@ def test_a_declined_recovery_and_one_without_a_plan_leave_it_open(aas, line):  #
     assert backend.calls == [] and backend.set == [] and o.deviations[0]["state"] == "Open"
 
 
+def another(o, n, at="2026-12-22T12:30:00+00:00", **more):
+    """A deviation of the recovery that failed before: about the same unit."""
+    task = f"{o.id}Recovery{n:02d}Process/tasks/1"
+    return {"id": f"{task}/deviation", "state": "Open", "raisedAt": at, "task": task, "unit": UNIT, "concerns": [SHUTTLE, UNIT], **more}
+
+
+def test_a_recovery_that_succeeds_closes_what_the_attempts_before_it_left_open(aas, line):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
+    earlier, unit, late = another(o, 1), another(o, 2, unit="urn:uuid:b"), another(o, 3, "2999-01-01T00:00:00+00:00")
+    o.deviations += [earlier, unit, late]
+    m.recover(1, d)
+    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
+    backend.task, m.planner.left = "done", recovery.Unresolved()
+    backend.raised[o.id][0]["state"] = "Closed"
+    m.poll()
+    assert [v["state"] for v in o.deviations if v["id"] == d] == ["Closed"] and earlier["state"] == "Closed"
+    assert earlier["closure"]["closedWith"] == d and "recovery" not in earlier
+    assert unit["state"] == late["state"] == "Open"                                   # another unit's, and a later one
+    assert backend.set == ["Approved", "Closed", "Closed"] and kept(aas, m).deviations == o.deviations
+
+
+def test_what_an_earlier_attempt_still_leaves_in_question_stays_open(aas, line, monkeypatch):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
+    o.deviations.append(earlier := another(o, 1))
+    m.recover(1, d)
+    monkeypatch.setattr(m.planner, "unresolved", lambda v, *_: recovery.Unresolved(None, [SHUTTLE] if v is earlier else []))
+    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
+    assert (o.deviations[0]["state"], earlier["state"]) == ("Closed", "Open")
+
+
+def test_a_person_closes_what_no_longer_applies_with_a_reason_and_nothing_moves(aas, line):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(None, [SHUTTLE]))
+    m.recover(1, d)
+    told = m.unresolved(1, d)
+    assert told == ["PlanarShuttle2 is Stopped, in Maintenance"]
+    for reason, shown, status in [(" ", told, 400), ("gone", None, 400), ("gone", [], 409)]:
+        with pytest.raises(OrderError) as refused:
+            m.close(1, d, reason, shown)
+        assert refused.value.status == status
+    assert backend.set == [] and o.deviations[0]["state"] == "Open"
+    m.close(1, d, " the vial is out ", told)
+    v = o.deviations[0]
+    assert v["state"] == "Closed" and v["recovery"]["result"] == "Declined"
+    assert v["closure"]["reason"] == "the vial is out" and v["closure"]["stillOpen"] == told
+    assert backend.set == ["Closed"] and backend.calls == [] and kept(aas, m).deviations == o.deviations
+    backend.raised[o.id][0]["state"] = "Closed"
+    m.unread.add(1)
+    m.poll()
+    assert o.deviations[0]["closure"]["reason"] == "the vial is out"                  # read again, it keeps its reason
+    with pytest.raises(OrderError):
+        m.close(1, d, "again", told)
+
+
+def test_a_deviation_whose_recovery_runs_or_the_store_does_not_take_is_not_closed(aas, line, monkeypatch):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
+
+    def down(*_):
+        raise RuntimeError("down")
+    with monkeypatch.context() as broken:
+        broken.setattr(backend, "set_deviation", down)
+        with pytest.raises(OrderError) as refused:
+            m.close(1, d, "gone", [])
+        assert refused.value.status == 503 and o.deviations[0]["state"] == "Open" and "closure" not in o.deviations[0]
+        assert kept(aas, m).deviations == o.deviations
+    m.planner.left = recovery.Unresolved(SHUTTLE, [SHUTTLE])
+    m.recover(1, d)
+    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
+    with pytest.raises(OrderError) as refused:
+        m.close(1, d, "gone", m.unresolved(1, d))
+    assert refused.value.reasons == ["its recovery runs"]
+
+
 def test_no_order_is_released_into_a_shuttle_in_the_way(aas, line, monkeypatch):  # noqa: F811
     m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
     monkeypatch.setattr(manager, "blocking", lambda *a: ["PlanarShuttle2 is in the way"])

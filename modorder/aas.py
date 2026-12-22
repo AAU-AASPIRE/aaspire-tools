@@ -60,6 +60,7 @@ def _deviation(v: dict) -> d.Deviation:
         Unit=d.DeviationUnit(value=v["unit"]) if v.get("unit") else None,
         Concerns=d.DeviationConcerns(value=[Property(value=c) for c in v["concerns"]]),
         Recovery=_recovery(v["recovery"]) if v.get("recovery") else None,
+        Closure=_closure(v["closure"]) if v.get("closure") else None,
         Cause=d.DeviationCause(**cause) if cause else None)
 
 
@@ -86,6 +87,23 @@ def _read_recovery(item: dict | None) -> dict | None:
             **{k: v for k, v in {"process": _target(fields.get("Process")), **{k: text(_capital(k)) for k in INSTANTS}}.items() if v}}
 
 
+def _closure(c: dict) -> d.DeviationClosure:
+    return d.DeviationClosure(
+        At=d.ClosureAt(value=c["at"]), Reason=d.ClosureReason(value=c["reason"]) if c.get("reason") else None,
+        StillOpen=d.ClosureStillOpen(value=[Property(value=s) for s in c["stillOpen"]]) if c.get("stillOpen") else None,
+        ClosedWith=d.ClosedWith(value=c["closedWith"]) if c.get("closedWith") else None)
+
+
+def _read_closure(item: dict | None) -> dict | None:
+    if item is None:
+        return None
+    fields = _by_name(item.get("value"))
+    text = lambda name: (fields.get(name) or {}).get("value")                                         # noqa: E731
+    found = {"at": text("At"), "reason": text("Reason"), "closedWith": text("ClosedWith"),
+             "stillOpen": [e.get("value") for e in text("StillOpen") or []]}
+    return {k: v for k, v in found.items() if v}
+
+
 def _read_deviation(item: dict) -> dict:
     fields = _by_name(item.get("value"))
     cause = _by_name((fields.get("Cause") or {}).get("value"))
@@ -93,7 +111,7 @@ def _read_deviation(item: dict) -> dict:
     found = {"id": text(fields.get("DeviationId")), "state": text(fields.get("State")) or "Open",
              "raisedAt": text(fields.get("RaisedAt")), "task": text(fields.get("Task")),
              "unit": text(fields.get("Unit")), "resource": _target(cause.get("Resource")),
-             "recovery": _read_recovery(fields.get("Recovery")),
+             "recovery": _read_recovery(fields.get("Recovery")), "closure": _read_closure(fields.get("Closure")),
              **{k: text(cause.get(_capital(k))) for k in CAUSE}}
     return {**{k: v for k, v in found.items() if v}, "concerns": [e.get("value") for e in text(fields.get("Concerns")) or []]}
 

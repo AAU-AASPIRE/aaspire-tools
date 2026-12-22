@@ -4,7 +4,8 @@
 still holds it, and the resources it concerns that the line can command and that do not run in Production. ``plan``
 has pddl-planner plan a task to that goal (aas-model's ``recovery_task``) from the store's state; which steps it takes
 follows from what the resources and the operator offer. Nothing unresolved, there is nothing to plan: a person's approval
-closes the deviation. The manager keeps the plan, its approval and its end with the deviation (``modorder.manager``)."""
+closes the deviation. ``in_words`` tells a person what is unresolved before they close one without a recovery. The
+manager keeps the plan, its approval and its end with the deviation (``modorder.manager``)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -69,6 +70,16 @@ def unresolved(deviation: dict, envs: list[dict], states: dict[str, dict], unit:
         elif s["state"] not in cycle:
             found.reasons.append(f"{_name(r)} is {s['state'].rsplit('PackML', 1)[-1]}: start it at the machine")
     return found
+
+
+def in_words(left: Unresolved, states: dict[str, dict]) -> list[str]:
+    """What is unresolved, for a person: one line for each."""
+    said = [f"the unit is still on {_name(left.unit_on)}"] if left.unit_on else []
+    for r in left.resources:
+        s = states.get(r) or {}
+        state, mode = _name(s.get("state") or "").removeprefix("PackML"), _name(s.get("mode") or "").removesuffix("Mode")
+        said.append(f"{_name(r)} is {state or 'in no known state'}" + (f", in {mode}" if mode else ""))
+    return said + list(left.reasons)
 
 
 def concerned(envs: list[dict], left: Unresolved) -> list[dict]:

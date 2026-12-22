@@ -18,6 +18,9 @@
     POST /orders/<n>/recovery/approve | decline    {"deviation", and to approve "plannedAt", of the plan the person saw}:
                                  it runs, or, with nothing left to put right, the deviation is closed; 409 where the
                                  line changed since (it is planned again, to be approved again)
+    POST /orders/<n>/recovery/unresolved    {"deviation"}: {"unresolved": [what of it is not in order now, in words]}
+    POST /orders/<n>/recovery/close    {"deviation", "reason", "unresolved": what the person was shown}: a deviation that no
+                                 longer applies closed without a recovery; nothing moves; 409 where that has changed since
     GET  /health
 """
 from __future__ import annotations
@@ -100,6 +103,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.answer(200, m.approve(number, deviation, body.get("plannedAt")).body())
                 if parts[3] == "decline":
                     return self.answer(200, m.decline(number, deviation).body())
+                if parts[3] == "unresolved":
+                    return self.answer(200, {"unresolved": m.unresolved(number, deviation)})
+                if parts[3] == "close":
+                    return self.answer(200, m.close(number, deviation, body.get("reason"), body.get("unresolved")).body())
             commands = {"release": m.release, "hold": m.hold, "unhold": m.unhold, "abort": m.abort}
             if len(parts) == 3 and method == "POST" and parts[2] in commands:
                 return self.answer(200, commands[parts[2]](number).body())

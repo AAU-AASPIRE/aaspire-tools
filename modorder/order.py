@@ -149,7 +149,8 @@ class Order:
     # Its deviations (D66), oldest first: one per task of it that failed, the readiness task's among them: id, state (Open,
     # Approved, Closed), raisedAt, task, concerns; where known unit, node, capability, resource, check, callStatus, error,
     # message, invocation; once planned its recovery (D66 (5)): process (none where nothing is left to put right), inPlace,
-    # steps, plannedAt, result (Planned, Declined, Running, Succeeded, Failed) and, as it goes, approvedAt, startedAt, endedAt.
+    # steps, plannedAt, result (Planned, Declined, Running, Succeeded, Failed) and, as it goes, approvedAt, startedAt, endedAt;
+    # closed without a recovery of its own its closure: at, and reason and stillOpen (by a person) or closedWith (a deviation).
     deviations: list[dict] = field(default_factory=list)
 
     @property
@@ -182,6 +183,13 @@ class Order:
 
     def open_deviations(self) -> list[dict]:
         return [d for d in self.deviations if d["state"] != "Closed"]
+
+    def settled_with(self, deviation: dict, before: str) -> list[dict]:
+        """The other open deviations that a recovery of ``deviation`` started at ``before`` may have put right too: raised
+        before it, about the same unit; where they are about none, about nothing that ``deviation`` does not concern."""
+        return [d for d in self.deviations if d is not deviation and d["state"] == "Open"
+                and instant(d["raisedAt"]) < instant(before) and d.get("unit") == deviation.get("unit")
+                and (d.get("unit") or set(d["concerns"]) <= set(deviation["concerns"]))]
 
     def units(self) -> list[dict]:
         """The order's units: its control recipe's tasks once scheduled, before that the units it will release, their

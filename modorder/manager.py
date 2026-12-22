@@ -14,7 +14,8 @@
 
 A task of it that failed raised a deviation (D66), kept in the order's AAS. Its recovery is planned on request
 (``modorder.recovery``), runs once a person has approved it, and closes it once the store shows it is in order again;
-one at a time, and never beside an order. No order is released while a shuttle in Maintenance stands at a station.
+one at a time, and never beside an order. It closes the order's other deviations about the same unit with it, and a
+person may close one that no longer applies without a recovery, with a reason. No order is released while a shuttle in Maintenance stands at a station.
 
 The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
 the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)).
@@ -31,7 +32,7 @@ from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PL
                     SCHEDULED, Order, OrderError, instant, now, requested)
 from .backends import StoreUnits
 from .planning import CATALOG, line_environments, on_line, resource_states
-from .recovery import HELD_BY, OCCUPANCY, blocking, unit_values
+from .recovery import HELD_BY, OCCUPANCY, blocking, in_words, unit_values
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
@@ -264,7 +265,7 @@ class Manager:
             recovery = deviation.get("recovery") or {}
             if recovery.get("result") != "Planned" or instant(recovery["plannedAt"]) != self._instant(planned_at):
                 raise OrderError(409, ["this is not the recovery planned last; look at it again"])
-            *_, basis = self._question(order, deviation)
+            envs, states, unit, _, basis = self._question(order, deviation)
             if basis != self.basis.get(deviation_id):
                 self.recover(number, deviation_id, recovery["inPlace"])
                 raise OrderError(409, ["the line has changed since this was planned; it is planned again: approve the new plan"])
@@ -285,6 +286,7 @@ class Manager:
             else:
                 recovery |= {"endedAt": now(), "result": "Succeeded"}
                 deviation["state"] = "Closed"
+                self._close_with(order, deviation, recovery["plannedAt"], envs, states, unit)
             deviation["recovery"] = recovery
             self._keep(order)
             return order
@@ -298,6 +300,63 @@ class Manager:
             deviation["recovery"]["result"] = "Declined"
             self._keep(order)
             return order
+
+    def unresolved(self, number: int, deviation_id: str) -> list[str]:
+        """What of a deviation is not in order now, in words: what a person is told before they close it."""
+        with self.lock:
+            order = self.get(number)
+            _, states, _, left, _ = self._question(order, order.deviation(deviation_id))
+            return in_words(left, states)
+
+    def close(self, number: int, deviation_id: str, reason, told) -> Order:
+        """A person closes a deviation that no longer applies, without a recovery: ``reason`` why, ``told`` what they were
+        told is still not in order (``unresolved``). Nothing moves, so it may be done while an order runs."""
+        reason = reason.strip() if isinstance(reason, str) else ""
+        if not reason:
+            raise OrderError(400, ["reason: why it is closed without a recovery"])
+        if not isinstance(told, list) or not all(isinstance(t, str) for t in told):
+            raise OrderError(400, ["unresolved: what was shown as not in order, a list"])
+        with self.lock:
+            order = self.get(number)
+            deviation = order.deviation(deviation_id)
+            if deviation["state"] == "Closed":
+                raise OrderError(409, [f"{deviation_id} is closed"])
+            if self.recovering == (number, deviation_id):
+                raise OrderError(409, ["its recovery runs"])
+            left = self.unresolved(number, deviation_id)
+            if set(left) != set(told):
+                raise OrderError(409, ["what is not in order has changed since this was shown; look at it again"])
+            before = dict(deviation)
+            deviation |= {"state": "Closed", "closure": {"at": now(), "reason": reason, **({"stillOpen": left} if left else {})}}
+            if (deviation.get("recovery") or {}).get("result") == "Planned":
+                deviation["recovery"] = {**deviation["recovery"], "result": "Declined"}
+            try:                                    # the record first: it alone has the reason
+                self._keep(order)
+                self.backend.set_deviation(deviation_id, "Closed")
+            except (OrderError, RuntimeError) as e:
+                deviation.clear()
+                deviation |= before
+                try:
+                    self._keep(order)
+                except OrderError:
+                    pass                            # the server does not answer; the next change writes it
+                if isinstance(e, OrderError):
+                    raise
+                raise OrderError(503, [f"the deviation is not closed: {e}"]) from e
+            return order
+
+    def _close_with(self, order: Order, deviation: dict, since: str, envs, states, unit) -> None:
+        """Close what the recovery of ``deviation``, begun at ``since``, put right too: those of the attempts before it."""
+        for other in order.settled_with(deviation, since):
+            if self.planner.unresolved(other, envs, states, unit):
+                continue
+            try:
+                self.backend.set_deviation(other["id"], "Closed")
+            except RuntimeError:
+                continue                            # it stays open; a person may close it
+            other |= {"state": "Closed", "closure": {"at": now(), "closedWith": deviation["id"]}}
+            if (other.get("recovery") or {}).get("result") == "Planned":
+                other["recovery"] = {**other["recovery"], "result": "Declined"}
 
     @staticmethod
     def _instant(text: str):
@@ -323,7 +382,8 @@ class Manager:
             if state == "running":
                 return None
             done = state == "done"
-            if done and self._question(order, deviation)[3]:
+            envs, states, unit, left, _ = self._question(order, deviation) if done else (None,) * 5
+            if left:
                 self.settling += 1
                 if self.settling < SETTLING:        # what the devices report reaches the store a moment later
                     return None
@@ -334,6 +394,7 @@ class Manager:
             return None                             # asked again at the next poll
         if done:
             deviation["state"] = "Closed"
+            self._close_with(order, deviation, deviation["recovery"]["startedAt"], envs, states, unit)
         else:
             self._reopen(deviation)
         deviation["recovery"] |= {"endedAt": now(), "result": "Succeeded" if done else "Failed"}
@@ -436,8 +497,8 @@ class Manager:
         moved = []
         for order in asked:
             deviations = sorted((d for b in order.batches() for d in found.get(b, [])), key=lambda d: (d["raisedAt"], d["id"]))
-            kept = {d["id"]: d["recovery"] for d in order.deviations if d.get("recovery")}     # only the record has it
-            deviations = [{**d, "recovery": kept[d["id"]]} if d["id"] in kept else d for d in deviations]
+            kept = {d["id"]: {k: d[k] for k in ("recovery", "closure") if d.get(k)} for d in order.deviations}
+            deviations = [{**d, **kept.get(d["id"], {})} for d in deviations]              # only the record has these
             # one the store no longer has stays as the record last had it
             deviations = [d for d in order.deviations if d["id"] not in {n["id"] for n in deviations}] + deviations
             if deviations != order.deviations:
