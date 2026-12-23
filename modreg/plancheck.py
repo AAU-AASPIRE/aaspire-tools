@@ -80,7 +80,8 @@ def step_fits(name: str, envs: list[dict], process: dict | None, resource: dict 
     offer = candidate.capability.container
     if not realizes(candidate):
         found.append(f"{name}: the capability {offer['idShort']} is not realized by {skill['idShort']}")
-    for asked, check in zip(requirement.properties, candidate.checks):
+    for check in candidate.checks:
+        asked = check.required
         given = next((p for p in candidate.capability.properties if p.meaning == asked.meaning), None)
         asked_for = {"range": f"{asked.min} to {asked.max}", "values": ", ".join(asked.values)}.get(asked.kind, asked.value)
         if check.status == "match":

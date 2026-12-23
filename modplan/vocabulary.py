@@ -130,6 +130,11 @@ class Vocabulary:
         found = self.graph.value(LAB[prop], LAB.valueType)
         return str(found) if found is not None else None
 
+    def compared_as(self, prop: str) -> str | None:
+        """How what a product requires of a property is compared with what a resource states of it (lab:comparedAs)."""
+        found = self.graph.value(LAB[prop], LAB.comparedAs)
+        return str(found) if found is not None else None
+
     def label(self, iri_name: str) -> str | None:
         found = self.graph.value(LAB[iri_name], RDFS.label)
         return str(found) if found is not None else None
