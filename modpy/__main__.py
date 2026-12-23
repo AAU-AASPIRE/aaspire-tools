@@ -30,7 +30,6 @@ from modgen import load
 from .devices import LivePoints
 from .points import SimPoints
 from .run import Runtime
-from .server import ModuleServer
 from .service import ModuleService
 
 log = logging.getLogger("modpy")
@@ -106,6 +105,7 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"{spec.module} has no target {args.target}: {', '.join(spec.targets)}")
         return serve(spec, args.target, args.data, args.port, args.simulate)
 
+    from .server import ModuleServer             # not above: the camera runs where no OPC UA is installed
     runtimes = []
     paths = [p for given in args.specs                           # a * itself: PowerShell does not expand it
              for p in (sorted(given.parent.glob(given.name)) if "*" in given.name else [given])]

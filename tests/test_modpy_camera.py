@@ -2,9 +2,12 @@
 fail, the images kept and sent, the evaluation, and the points over Modbus as FORTE reads them."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import re
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -383,3 +386,11 @@ def test_the_modules_aas_says_where_an_image_is_read():
     assert at(http, "EndpointMetadata", "base") == "http://store:8333/inspection"
     href = at(http, "InteractionMetadata", "properties", "SideCamera_Image", "forms", "href")
     assert href.replace("{ImageNo}", "7") == "/Inspection/SideCamera/7.jpg"
+
+
+def test_the_camera_command_runs_without_opc_ua():
+    """The camera's image on the Pi has no asyncua: only `modpy serve` needs it."""
+    code = ("import sys; sys.modules['asyncua'] = None; import modpy.__main__, modpy.camera_service, modpy.modbus; "
+            "modpy.__main__.main(['camera', '--help'])")
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1])
+    assert run.returncode == 0 and "--simulate" in run.stdout, run.stderr
