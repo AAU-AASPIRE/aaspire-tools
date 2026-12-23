@@ -1,4 +1,4 @@
-"""What kind each input of a Call is (D40, section 9 of aas-model's ``docs/execution-model.md``): inferred from what its operand
+"""What kind each input of a SkillInvocation is (D40, section 9 of aas-model's ``docs/execution-model.md``): inferred from what its operand
 links, never tagged.
 
 - **constant**: a ``Value``;
@@ -48,7 +48,7 @@ def kind(operand, capability: Capability) -> Optional[str]:
 
 
 def kinds(capability: Capability) -> dict[str, str]:
-    """Each input the capability's Call sends (the Operation variable's idShort) and its kind."""
+    """Each input the capability's SkillInvocation sends (the Operation variable's idShort) and its kind."""
     if capability.call is None:
         return {}
     return {i.variable: kind(i.operand, capability) for i in capability.call.inputs

@@ -149,7 +149,7 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("pre", "Position", "eq", "0.0"), ("pre", "Tared", "eq", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
     # The container on the shuttle whose mount the needle's depth follows from (D40), the shuttle at the Fill point. It ends with what
-    # the Call sends Filling's Volume (the required FillVolume), what Weigh measured (FillWeight, Weighed) and whether that is in
+    # the SkillInvocation sends Filling's Volume (the required FillVolume), what Weigh measured (FillWeight, Weighed) and whether that is in
     # the required tolerance (FillResult, which classifies FillWeight).
     assert terms(filling, "OfferedCapabilities", "Filling") == [
         ("end", "ContentVolume", "assign", "Volume"), ("end", "FillWeight", "assign", "FillWeight"), ("end", "Weighed", "assign", "true"),

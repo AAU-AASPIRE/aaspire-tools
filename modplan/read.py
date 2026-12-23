@@ -264,7 +264,7 @@ class _Terms:
     def element(self, operand, where: str) -> str:
         """The name of a property of the capability or of a parameter of the realizing skill that an operand refers to."""
         if isinstance(operand, model.Parameter):
-            # An input of the Operation is named by what the Call sends it (D40): a requirement by its meaning (FillVolume), a
+            # An input of the Operation is named by what the SkillInvocation sends it (D40): a requirement by its meaning (FillVolume), a
             # property of the capability by its name; else by the variable.
             required = self.required(operand)
             if required is not None:
@@ -284,7 +284,7 @@ class _Terms:
         raise self.refuse("an operand that is not a property of the capability or a parameter of its skill", where)
 
     def required(self, operand) -> str | None:
-        """The meaning of the requirement the Call sends an input of the Operation (FillVolume), if it sends one."""
+        """The meaning of the requirement the SkillInvocation sends an input of the Operation (FillVolume), if it sends one."""
         call = self.found.call
         if not isinstance(operand, model.Parameter) or operand.output or call is None:
             return None
@@ -365,7 +365,7 @@ class _Terms:
             self.add(kind, var, Expression("measured"))     # D40: what the call answered, known once it has run
         elif term.op == "assign":
             e = self.expression("=", term.operand, term.path)
-            # The property ends at the value the capability was given, unless the Call sends it what the product requires: then
+            # The property ends at the value the capability was given, unless the SkillInvocation sends it what the product requires: then
             # it ends at that requirement (= FillVolume), as the vocabulary's Post says.
             given = isinstance(term.operand, model.Parameter) and term.operand.operation == f"Skills/{self.cap.skill}/Start/Start" \
                 and self.required(term.operand) is None

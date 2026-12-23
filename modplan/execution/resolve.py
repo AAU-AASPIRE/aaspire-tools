@@ -1,4 +1,4 @@
-"""What the planner resolves of a Call (D40, 4.13 step 4): an input whose operand the behaviour tree cannot evaluate at run
+"""What the planner resolves of a SkillInvocation (D40, 4.13 step 4): an input whose operand the behaviour tree cannot evaluate at run
 time, as a coordinate's absolute position read through the frame chain (``lab:AbsoluteZ``: Filling's ``InsertPosition``,
 ``AxisOrigin - Mount - RimHeight + InsertDepth``), is evaluated for the action the planner plans, with the subjects it binds,
 and written into the plan as a parameter of the action; the tree sends the plan's value in place of the operand
@@ -36,7 +36,7 @@ def needs_plan(operand) -> bool:
 
 
 def planned(capability: Capability, envs: list[dict], bound: Mapping[int, str] | None = None) -> dict[str, float]:
-    """The inputs of ``capability``'s Call the planner resolves, and their values; ``envs``: the AAS environments (one AAS
+    """The inputs of ``capability``'s SkillInvocation the planner resolves, and their values; ``envs``: the AAS environments (one AAS
     each) of the line, ``bound``: subject index -> the id of the AAS the action binds it to (a fixed subject is its own)."""
     if capability.call is None:
         return {}

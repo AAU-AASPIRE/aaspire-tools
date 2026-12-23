@@ -60,8 +60,8 @@ RULES = {
     "declaration.kind": "more than one mapping sinks into the variable, or one into a derived variable",
     "declaration.missing": "the subject's property is not declared",
     "constraint.state": "a BasicConstraint names a state property",
-    "call.realized-by": "a capability with a Call is not realized by exactly one Operation",
-    "call.coverage": "the Call does not send exactly the inputs of the Operation, or names what is not its output",
+    "call.realized-by": "a capability with a SkillInvocation is not realized by exactly one Operation",
+    "call.coverage": "the SkillInvocation does not send exactly the inputs of the Operation, or names what is not its output",
     "call.range": "a free input's Range is not within the Minimum and Maximum of the input it is sent to",
     "level.widening": "a specialization widens or contradicts the capability it specializes",
     "level.incomplete": "a specialization lacks a term of the capability it specializes",
@@ -456,7 +456,7 @@ def _constrained(container: dict, model: _Model) -> list[Optional[str]]:
     return found
 
 
-# ── Calls and levels ──────────────────────────────────────────────────
+# ── SkillInvocations and levels ──────────────────────────────────────────────────
 
 def calls(model: _Model) -> list[Finding]:
     """[`call.realized-by`], [`call.coverage`] and [`call.range`] (section 9, D40): see ``execution_call``."""

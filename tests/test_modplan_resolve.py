@@ -1,4 +1,4 @@
-"""What the planner resolves of a Call (``modplan.execution.resolve``, D40, 4.13 step 4): an input read through the frame
+"""What the planner resolves of a SkillInvocation (``modplan.execution.resolve``, D40, 4.13 step 4): an input read through the frame
 chain, evaluated for the action with the subjects it binds; everything else is left to the tree."""
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_le
 
 
 def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
-    """The lab's filling module as modreg describes it (its Call written by meaning, call_form) and put on the line: the insert
+    """The lab's filling module as modreg describes it (its SkillInvocation written by meaning, call_form) and put on the line: the insert
     position is its needle axis's origin less the mount of the shuttle holding the unit (the planar table's), less the unit's
     rim (its product's), plus the station's insert depth."""
     import sys

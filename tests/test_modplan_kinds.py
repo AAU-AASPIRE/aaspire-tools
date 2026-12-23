@@ -1,10 +1,10 @@
-"""What kind each input of a Call is (``modplan.execution.kinds``, D40): inferred from what its operand links."""
+"""What kind each input of a SkillInvocation is (``modplan.execution.kinds``, D40): inferred from what its operand links."""
 from __future__ import annotations
 
 from test_modplan_execution import EXAMPLES, FIXTURES, _json                                     # noqa: E402
 
 from modplan.execution import (                                                                    # noqa: E402
-    Call, CallInput, Capability, CapabilityProperty, Element, FixedSubject, Fluent, FormulaOperand, Literal, RequirementSubject,
+    SkillInvocation, CallInput, Capability, CapabilityProperty, Element, FixedSubject, Fluent, FormulaOperand, Literal, RequirementSubject,
     RuntimeSubject, State, SubjectRef, kind, kinds, read,
 )
 
@@ -18,7 +18,7 @@ def capability(*inputs) -> Capability:
         (FixedSubject("This module", "aas"), RuntimeSubject("Unit", "LiquidProduct"), RequirementSubject("Volume", "FillVolume")),
         properties=(CapabilityProperty(f"{PROPS}/InsertDepth", "InsertDepth", "InsertDepth", Literal("number", 5.0)),
                     CapabilityProperty(f"{PROPS}/FlowRate", "FlowRate", "FlowRate", range=(0.1, 5.0))),
-        call=Call(tuple(CallInput(f"In{i}", f"Op/In{i}", operand) for i, operand in enumerate(inputs))))
+        call=SkillInvocation(tuple(CallInput(f"In{i}", f"Op/In{i}", operand) for i, operand in enumerate(inputs))))
 
 
 STATION = Element(f"{PROPS}/InsertDepth/Value")

@@ -784,7 +784,7 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
     control = at(submodel(env, "CapabilityDescription"), "ModuleControl")
     assert names(control) == ["Occupying", "Releasing"]
     for name, skill in (("Occupying", "Occupy"), ("Releasing", "Release")):
-        call = at(control, name, "CapabilityRelations", "Call")
+        call = at(control, name, "CapabilityRelations", "SkillInvocation")
         [sent] = children(at(call, "Inputs"))
         assert at(sent, "Variable")["value"]["keys"][1]["value"] == skill
         assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "3"          # the task, as its IRI (D50)
@@ -792,7 +792,7 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
         assert at(call, "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
     filling = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling", "CapabilityRelations")
     serves = [t for t in children(at(filling, "ConditionSet", "Invariant")) if t["description"][0]["text"] == "Serves the task"]
-    assert serves and at(filling, "Call", "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
+    assert serves and at(filling, "SkillInvocation", "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
 
 
 def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():

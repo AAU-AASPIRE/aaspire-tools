@@ -1,5 +1,5 @@
 """[`call.realized-by`], [`call.coverage`] and [`call.range`] of the execution model (section 9 of ``docs/execution-model.md``, D40):
-a capability with a Call is realized by exactly one Operation, and its Call fits that Operation: one Input for every input (and
+a capability with a SkillInvocation is realized by exactly one Operation, and its SkillInvocation fits that Operation: one Input for every input (and
 InOut) that is not optional, none for a variable it lacks, Success and ErrorCode name its outputs, and a free Input's Range lies
 within the Minimum and Maximum of the input it is sent to.
 """
@@ -14,7 +14,7 @@ from .environment import Environment, children
 
 
 def check(capability: Capability, environment: Environment) -> list[Finding]:
-    """[`call.realized-by`] and [`call.coverage`] for a capability with a Call."""
+    """[`call.realized-by`] and [`call.coverage`] for a capability with a SkillInvocation."""
     call = capability.call
     if call is None:
         return []

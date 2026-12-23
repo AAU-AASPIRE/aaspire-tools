@@ -3,7 +3,7 @@ model (``docs/execution-model.md``), and the findings where the model is not as 
 
 Every class that section 15 (the canonical reading) states has a ``to_canonical()`` that gives exactly that JSON: IRIs
 written with the prefixes ``lab:``, ``exec:`` and ``fixture:``, terms in idShort order. What the validator needs and the
-canonical reading leaves out (the ``path`` of every element, RealizedBy and GeneralizedBy, the Call, the property
+canonical reading leaves out (the ``path`` of every element, RealizedBy and GeneralizedBy, the SkillInvocation, the property
 set, the number of mappings that sink into a variable) is in the fields beside.
 """
 
@@ -451,7 +451,7 @@ class CapabilityProperty:
 
 @dataclass(frozen=True)
 class CallInput:
-    """One input of a Call (D40): the Operation's variable it is sent to (its idShort; ``target`` the variable's idShort path,
+    """One input of a SkillInvocation (D40): the Operation's variable it is sent to (its idShort; ``target`` the variable's idShort path,
     None where the reference resolves to nothing) and its operand; ``uuid`` where the uuid of the operand's IRI is sent."""
     variable: Optional[str]
     target: Optional[str]
@@ -461,7 +461,7 @@ class CallInput:
 
 
 @dataclass(frozen=True)
-class Call:
+class SkillInvocation:
     """How the behaviour tree calls the realizing Operation (D40, replacing the Lua Translation): an operand per input, the
     output and value that say it succeeded, the output with an error code (each an output's idShort path)."""
     inputs: tuple[CallInput, ...] = ()
@@ -489,7 +489,7 @@ class Capability:
     cost: Optional[Operand] = None                          # draft 2 (5.8)
     realized_by: tuple[ModelReference, ...] = ()
     generalized_by: tuple[ModelReference, ...] = ()
-    call: Optional[Call] = None
+    call: Optional[SkillInvocation] = None
     properties: tuple[CapabilityProperty, ...] = ()
 
     def to_canonical(self) -> dict:

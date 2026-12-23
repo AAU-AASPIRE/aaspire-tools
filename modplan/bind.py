@@ -1,4 +1,4 @@
-"""Binding a composite's inputs by meaning (D40, 4.13 step 3): what the Call of the capability a composite skill realizes
+"""Binding a composite's inputs by meaning (D40, 4.13 step 3): what the SkillInvocation of the capability a composite skill realizes
 sends each input of the composite's Operation, found from what the input means, never written by hand.
 
 In this order, the first that has the input's meaning wins:

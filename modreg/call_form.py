@@ -1,4 +1,4 @@
-"""The Call of a capability a composite skill realizes (D40, 4.13 step 3), written from what each input of the composite's
+"""The SkillInvocation of a capability a composite skill realizes (D40, 4.13 step 3), written from what each input of the composite's
 Operation means (``modplan.bind``): the unit's element of that meaning (a Fluent of the unit subject), else what the unit's
 product requires (a requirement subject), else what follows from where things are (where along the axis the input is handed
 to a tool's tip is InsertDepth below the unit's rim: the axis's origin less the mount of the shuttle holding the unit, less the
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
-    Call, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome,
+    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome,
     OutcomeCondition, PreTerms,
     RequirementSubject, SubjectElement, Subjects, TermValue, TermValueReference, condition, effect, fluent, individual,
     name_capability_terms, type_element, type_reference,
@@ -36,10 +36,10 @@ CARRIER_TYPE = "Shuttle"
 
 
 def sent_as(relations, sent: dict[str, ModelReference]) -> None:
-    """An End effect that assigns a property of the capability itself (written before the Call, from a constraint such as the
-    vocabulary's ``ContentVolume = FillVolume``) assigns what the Call sends for it: the Operation's input of the property's
+    """An End effect that assigns a property of the capability itself (written before the SkillInvocation, from a constraint such as the
+    vocabulary's ``ContentVolume = FillVolume``) assigns what the SkillInvocation sends for it: the Operation's input of the property's
     meaning (``sent``: property name -> input). The property may be a Range, which as an operand would be a free choice
-    (section 9), while the Call sends the requirement; the input is the one value both read."""
+    (section 9), while the SkillInvocation sends the requirement; the input is the one value both read."""
     end = relations.EffectSet.End if relations.EffectSet is not None else None
     for term in (end.term.values() if end is not None else ()):
         operand = getattr(term, "Term_01", None)
@@ -51,9 +51,9 @@ def sent_as(relations, sent: dict[str, ModelReference]) -> None:
 
 def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subject, variable) -> None:
     """The End effects on the unit that follow from what the composite runs, beside the capability's own (the vocabulary's,
-    written before the Call):
+    written before the SkillInvocation):
     - a result named after what the unit knows of itself (FillWeight) assigns the Operation's output to it, unless the End
-      already says what becomes of that property (ContentVolume, predicted as what the Call sends: the planner needs it before
+      already says what becomes of that property (ContentVolume, predicted as what the SkillInvocation sends: the planner needs it before
       the run);
     - what its steps' capabilities say of the product as a literal, in the order the steps run (Dosing: Weighed false, then
       Weighing: Weighed true), unless the End says it already;
@@ -190,7 +190,7 @@ def held_by_aas(components: list[dict]) -> dict[str, list[tuple[str, str]]]:
 
 def write_call(container, id_short: str, cls: str, composite_name: str, spec: ModuleSpec, parts: dict[str, ModelReference],
                held: dict[str, list[tuple[str, str]]] | None = None, axes: set[str] | None = None) -> None:
-    """Give the offered capability ``container`` (``id_short`` in the offered set, of the class ``cls``) the Call of the composite
+    """Give the offered capability ``container`` (``id_short`` in the offered set, of the class ``cls``) the SkillInvocation of the composite
     ``composite_name`` that realizes it; ``parts``: what the composite is made of (``capabilities.composition``); ``held``: the
     properties with a value of each part (``held_by_aas``; by default ``held_by_spec``); ``axes``: the equipment with an origin
     coordinate (``axes_by_aas``; by default ``axes_by_spec``)."""
@@ -302,7 +302,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     if not any(t == serves for t in held.term.values()):
         held.term[f"Term_{len(held.term):02d}"] = serves
     sets.Invariant, relations.ConditionSet = held, sets
-    relations.Call = Call.of(inputs, error_code=variable("ErrorID"))
+    relations.SkillInvocation = SkillInvocation.of(inputs, error_code=variable("ErrorID"))
     sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()})
     what_it_makes(relations, spec, composite_name, unit, subject, variable)
     stated = spec.capabilities.get(id_short)

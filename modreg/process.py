@@ -2,10 +2,10 @@
 planner writes into the product's recipe: per step, the module that carries it out, its skill and
 what each input of the skill is handed (a process parameter of the product, or a constant).
 
-What each input is handed follows from the Call of the capability the skill realizes (D40, 4.13 step 4): an input the
-Call sends a requirement of the product is bound to the process parameter of the step with that meaning. The rest of the
-Call is not copied: what the station holds (changed by reconfiguration), the unit's state and what the planner resolves
-per action, the tree reads or the plan gives. A capability without a Call keeps the recipe's bindings.
+What each input is handed follows from the SkillInvocation of the capability the skill realizes (D40, 4.13 step 4): an input the
+SkillInvocation sends a requirement of the product is bound to the process parameter of the step with that meaning. The rest of the
+SkillInvocation is not copied: what the station holds (changed by reconfiguration), the unit's state and what the planner resolves
+per action, the tree reads or the plan gives. A capability without a SkillInvocation keeps the recipe's bindings.
 
 The product's AAS is the general recipe and names no equipment; the process AAS binds it to one line.
 Until the planner writes the process AAS itself, the planner's bindings in the recipe are where this
@@ -132,9 +132,9 @@ def members(line: dict) -> set[str]:
 
 
 def call_bindings(resource: dict, skill: tuple[tuple[str, str], ...], process: dict | None) -> list[tuple[str, tuple]] | None:
-    """What the Call of the capability ``skill`` realizes hands its inputs from the product: (input, the keys of the process
-    parameter of the step, ``process``, with the requirement's meaning), in the Call's order. None: no capability the skill
-    realizes has a Call."""
+    """What the SkillInvocation of the capability ``skill`` realizes hands its inputs from the product: (input, the keys of the process
+    parameter of the step, ``process``, with the requirement's meaning), in the SkillInvocation's order. None: no capability the skill
+    realizes has a SkillInvocation."""
     from modplan.execution import RequirementSubject, SubjectRef, read
     from .plancheck import semantic_ids
     found = next((c for c in read(resource).capabilities
@@ -169,7 +169,7 @@ def process_of(product: dict, line: dict, resources: dict[str, dict], status: st
         given_by = children(at(step, "Bindings"))
         process = keys_of(at(step, "ProcessReference"))
         derived = call_bindings(by_id[resource[0][1]], skill, _element(product, process)) if resource[0][1] in by_id else None
-        if derived is not None:                     # from the Call: the product's process parameters
+        if derived is not None:                     # from the SkillInvocation: the product's process parameters
             given_by = [{"value": [{"idShort": "Name", "modelType": "Property", "value": name},
                                    {"idShort": "SourceElement", "modelType": "ReferenceElement", "value": {"keys": [
                                        {"type": t, "value": v} for t, v in (*process, ("SubmodelElementCollection", "ProductParameters"),

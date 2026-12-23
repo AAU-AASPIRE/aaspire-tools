@@ -39,7 +39,7 @@ def test_a_valid_fixture_has_no_findings(name):
     assert _findings(name) == []
 
 
-# What the shared fixtures test that is not modreg's: none since D40 (the Call is declarative, so modreg checks its coverage).
+# What the shared fixtures test that is not modreg's: none since D40 (the SkillInvocation is declarative, so modreg checks its coverage).
 NOT_MODREGS: set[str] = set()
 
 

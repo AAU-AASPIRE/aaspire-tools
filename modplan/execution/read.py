@@ -23,7 +23,7 @@ from aas_model.submodel_templates import execution as _templates
 from modplan.execution.model import (
     And, Capability, CapabilityProperty, Condition, Constraint, Derivation, Dynamics, Effect, Element, Exists, FixedSubject,
     Finding, Fluent, ForAll, FormulaOperand, Goal, Knowledge, Literal, Metric, MetricValue, ModelReference, Not, OneOf, Operand, Or,
-    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, Call, CallInput, Variable,
+    Outcome, Parameter, Preference, Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, SkillInvocation, CallInput, Variable,
     VariableRef, Violations, When, element_identity,
 )
 from modplan.execution.vocabulary import Vocabulary
@@ -408,8 +408,8 @@ class _Reader:
             duration=duration_operand, cost=cost_operand,
             features=_features(phases, duration_operand, cost is not None, cost_operand),
             **self._relations(relations, relations_path),
-            call=self._call(_find(relations, c.EXECUTION_CALL), f"{relations_path}/Call", context)
-            if _find(relations, c.EXECUTION_CALL) is not None else None,
+            call=self._call(_find(relations, c.EXECUTION_SKILL_INVOCATION), f"{relations_path}/SkillInvocation", context)
+            if _find(relations, c.EXECUTION_SKILL_INVOCATION) is not None else None,
             properties=self._properties(container, path))
 
     def _relations(self, relations: dict, path: str) -> dict:
@@ -421,17 +421,17 @@ class _Reader:
             elif _sid(child) == GENERALIZED_BY_SET:
                 found["generalized_by"] += [self._relation(g, f"{child_path}/{_named(g, j)}")
                                             for j, g in enumerate(_children(child)) if _sid(g) == GENERALIZED_BY]
-            elif _sid(child) == c.EXECUTION_CALL:
+            elif _sid(child) == c.EXECUTION_SKILL_INVOCATION:
                 found["call"] = child_path
         return {"realized_by": tuple(found["realized_by"]), "generalized_by": tuple(found["generalized_by"])}
 
-    def _call(self, element: dict, path: str, context: _Context) -> Call:
-        """A Call (D40): each Input's Variable and operand (a Value, ValueReference, Formula or Fluent), Success, ErrorCode."""
+    def _call(self, element: dict, path: str, context: _Context) -> SkillInvocation:
+        """A SkillInvocation (D40): each Input's Variable and operand (a Value, ValueReference, Formula or Fluent), Success, ErrorCode."""
         inputs = []
-        listed = _find(element, c.EXECUTION_CALL_INPUTS)
+        listed = _find(element, c.EXECUTION_SKILL_INVOCATION_INPUTS)
         for i, item in enumerate(_children(listed) if listed is not None else ()):
             item_path = f"{path}/{listed.get('idShort')}/{_named(item, i)}"
-            variable = _find(item, c.EXECUTION_CALL_VARIABLE)
+            variable = _find(item, c.EXECUTION_SKILL_INVOCATION_VARIABLE)
             target = self.resolve(_reference_value(variable)) if variable is not None else None
             if variable is None:
                 self.report("structure.operand", item_path)
@@ -441,17 +441,17 @@ class _Reader:
             operand = (self._fluent(fluent, f"{item_path}/{fluent.get('idShort')}", context) if fluent is not None
                        else self._operand(item, item_path, context, True))
             inputs.append(CallInput(target.path[-1] if target else None, target.text if target else None, operand,
-                                    c.EXECUTION_CALL_UUID in _supplemental(item), item_path))
-        success, code = _find(element, c.EXECUTION_CALL_SUCCESS), _find(element, c.EXECUTION_CALL_ERROR_CODE)
+                                    c.EXECUTION_SKILL_INVOCATION_UUID in _supplemental(item), item_path))
+        success, code = _find(element, c.EXECUTION_SKILL_INVOCATION_SUCCESS), _find(element, c.EXECUTION_SKILL_INVOCATION_ERROR_CODE)
         output = lambda holder: self.resolve(_reference_value(holder)) if holder is not None else None  # noqa: E731
         answered = None
         if success is not None:
             value = _find(success, c.EXECUTION_TERM_VALUE)
-            target = output(_find(success, c.EXECUTION_CALL_OUTPUT))
+            target = output(_find(success, c.EXECUTION_SKILL_INVOCATION_OUTPUT))
             answered = (target.text if target else None,
                         self._literal(value, f"{path}/{success.get('idShort')}/{value.get('idShort')}") if value else None)
         coded = output(code)
-        return Call(tuple(inputs), answered, coded.text if coded else (None if code is None else ""), path)
+        return SkillInvocation(tuple(inputs), answered, coded.text if coded else (None if code is None else ""), path)
 
     def _relation(self, element: dict, path: str) -> ModelReference:
         """What a RealizedBy or GeneralizedBy points at (its ``second``)."""

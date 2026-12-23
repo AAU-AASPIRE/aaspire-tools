@@ -1,5 +1,5 @@
 """modreg.process: a product's process AAS on a line, from the modules and skills the process sequence planner
-writes into the product's recipe, each input bound as the Call of the capability says; the reference vial on the
+writes into the product's recipe, each input bound as the SkillInvocation of the capability says; the reference vial on the
 example line, bound as the planner binds it."""
 import copy
 from pathlib import Path
@@ -104,7 +104,7 @@ def test_the_planners_bindings_make_the_process_aas_of_the_product_on_its_line(l
 
 
 def test_what_a_step_hands_its_skill_follows_from_the_call(line):
-    """D40: the planner only chooses the module and its skill; the Call of the capability the skill realizes says what the
+    """D40: the planner only chooses the module and its skill; the SkillInvocation of the capability the skill realizes says what the
     product hands it (Filling's Volume is the required FillVolume). A binding the planner wrote is not what counts."""
     resources, products, system = line
     unbound = {name: (module, skill, []) for name, (module, skill, _) in BOUND.items()}

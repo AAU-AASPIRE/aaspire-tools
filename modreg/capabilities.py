@@ -20,7 +20,7 @@ from aas_model.constants import LAB
 from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
 from aas_model.resource_template.operational import ready_for_production
 from aas_model.submodel_templates.execution import (
-    Call, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, Subjects, TermValue,
+    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, Subjects, TermValue,
     condition, effect, name_capability_terms, type_reference,
 )
 from aas_pydantic import Capability, Key, ModelReference, Qualifier
@@ -292,7 +292,7 @@ def module_control() -> model.ModuleCapabilitySet:
             ConditionSet=ConditionSet(Pre=PreTerms(term={f"Term_{i:02d}": t for i, t in enumerate(pre(this, shuttle, held, task))})),
             EffectSet=EffectSet(End=EndTerms(term={f"Term_{i:02d}": t for i, t in enumerate(end(this, shuttle, held, task))})),
             Duration=ExecutionDuration(Value=TermValue(value="2.0", value_type="xs:double")),      # nominal, s
-            Call=Call.of([(start("Session"), task)], error_code=start("ErrorID")))
+            SkillInvocation=SkillInvocation.of([(start("Session"), task)], error_code=start("ErrorID")))
         name_capability_terms(relations)
         capability = Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[f"{LAB}{name}"],
                                 display_name={"en": name}, description=f"{name}, realized by {skill}")

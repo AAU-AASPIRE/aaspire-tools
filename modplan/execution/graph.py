@@ -89,7 +89,7 @@ Keys = tuple[tuple[str, str], ...]          # a model reference's keys, (type, v
 
 @dataclass(frozen=True)
 class Input:
-    """A value handed to an input of the leaf's Call: a constant (``value``, what the planner resolved) or a product's
+    """A value handed to an input of the leaf's SkillInvocation: a constant (``value``, what the planner resolved) or a product's
     element (``source``), for the Operation's variable at ``variable`` in the resource's AAS (``<submodel idShort>#<path>``)."""
     name: str
     variable: str = ""
@@ -119,7 +119,7 @@ class BoundSubject:
 @dataclass(frozen=True)
 class Binding:
     """Who runs a leaf, the ``role`` whose instance does (D53), and with what: ``subjects`` (the capability's subject index
-    -> a BoundSubject) and the ``inputs`` handed to its Call."""
+    -> a BoundSubject) and the ``inputs`` handed to its SkillInvocation."""
     role: str
     subjects: tuple[tuple[int, BoundSubject], ...] = ()
     inputs: tuple[Input, ...] = ()
