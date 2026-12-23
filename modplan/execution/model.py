@@ -23,6 +23,7 @@ _VERSION = re.compile(r"/\d+/\d+$")
 SEVERITIES = {
     "structure.kind": "error", "structure.meaning": "error", "structure.operand": "error", "structure.rate": "error",
     "structure.not-arity": "error", "structure.placement": "error", "structure.subject-name": "error",
+    "structure.expected-outcome": "error",
     "reference.unresolved": "error", "reference.subject": "error", "reference.scope": "error",
     "formula.syntax": "error", "formula.argument": "error", "formula.argument-name": "error", "formula.unused": "warning",
 }
@@ -409,9 +410,10 @@ class Outcome:
     effects: tuple["Term", ...]
     path: str = ""
     condition: tuple["Term", ...] = ()                      # D40: what selects it, on the state after the action
+    expected: bool = False                                  # draft 25: the one that normally happens (ExpectedOutcome)
 
     def to_canonical(self) -> dict:
-        return {"id": self.id, "meaning": _compact(self.meaning),
+        return {"id": self.id, "meaning": _compact(self.meaning), **({"expected": True} if self.expected else {}),
                 **({"condition": [t.to_canonical() for t in self.condition]} if self.condition else {}),
                 "effects": [t.to_canonical() for t in self.effects]}
 
@@ -421,6 +423,11 @@ class OneOf:
     meaning: Optional[str]                                  # what is decided
     outcomes: tuple[Outcome, ...]
     path: str = ""
+
+    @property
+    def expected(self) -> Optional[Outcome]:
+        """The Outcome that normally happens, where the capability says one (draft 25)."""
+        return next((o for o in self.outcomes if o.expected), None)
 
     def to_canonical(self) -> dict:
         return {"oneOf": {"meaning": _compact(self.meaning), "outcomes": [o.to_canonical() for o in self.outcomes]}}

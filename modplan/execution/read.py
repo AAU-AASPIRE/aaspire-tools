@@ -694,10 +694,17 @@ class _Reader:
         def effects(o: dict) -> dict:
             return {**o, "value": [e for e in _children(o) if _sid(e) != c.EXECUTION_OUTCOME_CONDITION]}
 
+        def expected(o: dict) -> bool:
+            """Draft 25: the qualifier of the Outcome that normally happens."""
+            return any(_sid(q) == c.EXECUTION_EXPECTED_OUTCOME and str(q.get("value")).lower() == "true"
+                       for q in o.get("qualifiers") or ())
+
+        if sum(expected(o) for _, o in outcomes) > 1:
+            self.report("structure.expected-outcome", path)
         return OneOf((_meanings(element) or [None])[0], tuple(Outcome(
             _named(o, i), (_supplemental(o) or [None])[0],
             self._terms(effects(o), f"{path}/{_named(o, i)}", context, "effect", phase, True), f"{path}/{_named(o, i)}",
-            selects(o, f"{path}/{_named(o, i)}"))
+            selects(o, f"{path}/{_named(o, i)}"), expected(o))
             for i, o in outcomes), path)
 
     def _quantifier(self, element: dict, path: str, context: _Context, mode: str, phase: str, kind: str):

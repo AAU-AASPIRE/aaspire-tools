@@ -114,7 +114,7 @@ def _counterpart(term, offered: list, corresponding: dict[int, int]):
     widens or contradicts it where there is one; None where there is none to compare."""
     if not isinstance(term, (Condition, Effect)):
         mine = _renumbered(term.to_canonical(), corresponding)
-        return True if any(mine == other.to_canonical() for other in offered) else None
+        return True if any(mine in (said := other.to_canonical(), _without_expected(said)) for other in offered) else None
     comparable = None
     for other in offered:
         if type(other) is not type(term) or not _same_target(term, other, corresponding):
@@ -124,6 +124,13 @@ def _counterpart(term, offered: list, corresponding: dict[int, int]):
         if _comparable(term, other):
             comparable = comparable or other
     return comparable
+
+
+def _without_expected(canonical):
+    """A term without which Outcome of its OneOf is the expected one: a specialization may add that."""
+    if isinstance(canonical, dict):
+        return {key: _without_expected(value) for key, value in canonical.items() if key != "expected"}
+    return [_without_expected(item) for item in canonical] if isinstance(canonical, list) else canonical
 
 
 def _same_target(general, specific, corresponding: dict[int, int]) -> bool:

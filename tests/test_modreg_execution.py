@@ -63,9 +63,9 @@ def test_every_code_of_section_11_but_level_derived_has_a_fixture_and_modreg_che
     found = [_json(FIXTURES / n / "expected.json")["findings"][0]["code"] for n in INVALID]
     codes = set(found)
     # draft 10: reference.type-element, reference.meaning, declaration.type (d48 to d50)
-    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 42
+    assert codes == _codes_of_section_11() - {"level.derived"} and len(codes) == 43
     assert sorted(code for code in codes if found.count(code) > 1) == ["formula.linear", "operand.type", "structure.kind", "structure.operand"]   # d39, d45, d42, d44
-    assert len(INVALID) == 47
+    assert len(INVALID) == 48
     assert codes <= set(execution.RULES)
     assert {code for code in execution.SEVERITIES} | set(SEVERITIES) >= codes
 
@@ -180,6 +180,16 @@ def test_an_eq_true_in_a_specialization_is_met_by_eq_true_and_contradicted_by_a_
     assert _counterpart(fluent, [false], {0: 0}) is false
     assert _counterpart(fluent, [true], {0: 0}) is True
     assert _counterpart(fluent, [fluent], {0: 0}) is True
+
+
+def test_a_specialization_may_say_which_outcome_is_the_expected_one_and_keeps_the_one_its_general_capability_says():
+    from modreg.execution_levels import _counterpart
+    def classified(expected=None):
+        return OneOf("lab:FillResult", tuple(Outcome(o, None, (), expected=o == expected) for o in ("In", "Out")))
+    assert _counterpart(classified(), [classified("In")], {}) is True
+    assert _counterpart(classified("In"), [classified("In")], {}) is True
+    assert _counterpart(classified("In"), [classified()], {}) is None                    # it lacks what the general one says
+    assert _counterpart(classified("In"), [classified("Out")], {}) is None
 
 
 def test_an_interval_is_inside_another_at_its_open_and_closed_ends():

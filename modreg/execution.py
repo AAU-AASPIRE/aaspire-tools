@@ -40,6 +40,7 @@ RULES = {
     "structure.rate": "a Rate only on an End effect or a Process's effect",
     "structure.not-arity": "Not has exactly one term",
     "structure.placement": "condition kinds in conditions, effect kinds in effects, OneOf at End and not nested",
+    "structure.expected-outcome": "at most one Outcome of a OneOf is qualified ExpectedOutcome",
     "structure.subject-name": "every subject (a SubjectContainer, a Subjects item) has an English displayName",
     "reference.unresolved": "the reference does not resolve",
     "reference.subject": "a Fluent's Subject is a subject of its capability (SubjectSet, Subjects) or goal, or an enclosing quantifier's Variable",
