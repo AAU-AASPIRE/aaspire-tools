@@ -130,6 +130,13 @@ def class_defaults(cls: type) -> dict:
     return _DEFAULTS[cls]
 
 
+def wider_default(cls: type, field: str) -> bool:
+    """Whether a field's default is of another class than the one declared (an interface's
+    ``EndpointMetadata``): what is stated of it is read as the declared one, without that default."""
+    default, declared = cls.model_fields[field].default, cls.model_fields[field].annotation
+    return isinstance(default, BaseModel) and isinstance(declared, type) and type(default) is not declared
+
+
 _DEFAULTS: dict[type, dict] = {}
 SAME = object()
 ELEMENT = (aas_pydantic.SubmodelElement, aas_pydantic.Submodel, AAS)
@@ -182,6 +189,8 @@ def slim(node, dumped, known, declared=None, name=None):
         for field in type(node).model_fields:
             part = slim(getattr(node, field), dumped[field], start.get(field, SAME),
                         item_type(type(node), field) if isinstance(node, ELEMENT) else None, field)
+            if part is not SAME and new and wider_default(type(node), field):
+                part = dumped[field]                     # its reader does not start from that default
             if part is not SAME and not (field == "id_short" and part == name):
                 out[field] = part
         if "id" in out and "id_short" not in out:
