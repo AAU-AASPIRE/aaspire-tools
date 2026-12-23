@@ -361,3 +361,25 @@ def test_a_usb_camera_judges_a_new_frame_against_the_taught_vial(tmp_path, monke
     again = UsbEye({"source": 0}, tmp_path)                                 # the taught image is kept
     again.close()
     assert again.judge is not None
+
+
+def test_the_modules_aas_says_where_an_image_is_read():
+    """An HTTP interface beside the OPC UA one, whose address takes the ImageNo a capture reported, and is where the
+    camera service puts the image; without a store there is none."""
+    from modreg import model, profile
+    found = spec(targets={"pc": {"images": "http://store:8333/inspection"}, "bare": {}})
+
+    def interfaces(target):
+        env = model.build(profile.describe(found, target))
+        aid = next(s for s in env["submodels"] if s["idShort"] == "AssetInterfacesDescription")
+        return {e["idShort"]: e for e in aid["submodelElements"]}
+
+    def at(element, *path):
+        for name in path:
+            element = next(e for e in element["value"] if e["idShort"] == name)
+        return element["value"]
+    assert set(interfaces("bare")) == {"interface_opcua"}
+    http = interfaces("pc")["interface_http"]
+    assert at(http, "EndpointMetadata", "base") == "http://store:8333/inspection"
+    href = at(http, "InteractionMetadata", "properties", "SideCamera_Image", "forms", "href")
+    assert href.replace("{ImageNo}", "7") == "/Inspection/SideCamera/7.jpg"

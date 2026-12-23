@@ -56,12 +56,14 @@ from modgen.library import q
 from modgen.module import parameter_port
 from modgen.spec import (AllOf, AnyOf, Capability as CapabilitySpec, CapabilityProperty, Decision, ModuleSpec, Parallel,
                          Parameter, Step, walk)
+from modpy.images import IMAGE_NO, image_path
 from modsync.compare import Drift, expected, expected_values
 from modsync.device import Snapshot, literal
 
 from . import model
 from .derive import Offer, local, offers as derived_offers
 from .projection import project
+from aas_model.submodel_templates.aid.bindings.http import DmpHttpInterface
 from aas_model.submodel_templates.arso import control_configuration as cc, skills as arso
 from aas_model.submodel_templates.control_component_instance import OptionalVariable
 from aas_model.submodel_templates.coordinates import (
@@ -780,6 +782,30 @@ class Describer:
                                      description=point.description or f"{point.meaning} of the {spec.module} module")
         return Coordinates(coordinate=found)
 
+    def images(self, asset: Module) -> None:
+        """Where the images of the module's cameras are read (the target's ``images``, an S3 bucket): an HTTP
+        interface with a property for each camera, whose address takes the ``ImageNo`` its capture skill
+        reported (a URI variable). The program has no part in it: the camera service sends them there."""
+        store = self.spec.targets[self.target].images
+        cameras = [item for item, eq in self.spec.equipment.items() if "camera" in eq.device]
+        if not store or not cameras:
+            return
+        http = DmpHttpInterface(id_short="interface_http", title=wot.Title(value=f"Images of the {self.spec.module} module"))
+        http.EndpointMetadata.base = wot.Base(value=store)
+        http.EndpointMetadata.contentType = wot.ContentType(value="image/jpeg")
+        http.EndpointMetadata.securityDefinitions.nosec_sc = wot.nosec_sc(scheme=wot.Scheme(value="nosec"))
+        http.InteractionMetadata.properties = DmpProperties()
+        for item in cameras:
+            p = DmpProperty(uriVariables=wot.uriVariables(property_name={"ImageNo": wot.property_name_json_schema(
+                id_short="ImageNo", type=wot.Type(value="integer"), title=wot.Title(value=f"The {IMAGE_NO} of the capture"))}))
+            p.key, p.title = wot.Key(value=f"{item}_Image"), wot.Title(value=f"An image of {item}")
+            p.type, p.readOnly = wot.Type(value="string"), ReadOnly(value="true")
+            p.forms.href.value = image_path(self.spec.module, item, "{%s}" % IMAGE_NO)
+            p.forms.contentType = wot.ContentType(value="image/jpeg")
+            p.forms.htv_methodName = wot.HtvMethodName(value="GET")
+            put(http.InteractionMetadata.properties.property_name, f"{item}_Image", p)
+        asset.asset_interfaces_description.InterfaceTemplateForHTTP["interface_http"] = http
+
     def interface_and_data(self, asset: Module):
         """Put the actions, properties and data points described so far into ``asset``."""
         interface = asset.asset_interfaces_description.InterfaceTemplateForOPCUA["interface_opcua"]
@@ -984,6 +1010,7 @@ class Describer:
         interface.EndpointMetadata.contentType.value = "application/octet-stream"
         interface.EndpointMetadata.securityDefinitions.nosec_sc = wot.nosec_sc(scheme=wot.Scheme(value="nosec"))
         self.interface_and_data(asset)
+        self.images(asset)
         # Beside the measurement series, where the module and its points are.
         asset.variables.Measurements = asset.variables.Measurements or MeasurementsGroup()
         asset.variables.Measurements.value["Coordinates"] = self.coordinates()
