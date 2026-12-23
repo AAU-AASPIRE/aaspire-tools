@@ -26,6 +26,8 @@ import threading
 
 from aas_model.constants import BASE_URL, PRODUCT_ASSET_TYPE
 
+from modreg.service import b64
+
 from .aas import order_environment, read_order
 from .backends import Backend
 from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, REFUSED, RELEASED, RUNNING,
@@ -99,6 +101,14 @@ class Manager:
                               "name": names.get("en") or next(iter(names.values()), None) or shell.get("idShort")})
         return sorted(found, key=lambda p: p["name"] or "")
 
+    def _process(self, process_id: str) -> dict | None:
+        """The environment of a Process AAS on the server; None where it holds none (the backend then says so)."""
+        shell = self.aas.get(f"shells/{b64(process_id)}")
+        if shell is None:
+            return None
+        held = [self.aas.get(f"submodels/{b64(ref['keys'][0]['value'])}") for ref in shell.get("submodels") or []]
+        return {"assetAdministrationShells": [shell], "submodels": [sm for sm in held if sm]}
+
     def process_id(self, order: Order) -> str:
         return f"{self.base}/{order.id_short}Process"
 
@@ -121,21 +131,10 @@ class Manager:
             order.move(PLANNING, "the order's own Process AAS" if order.process else (self.planner.name if self.planner else ""))
             self._keep(order)
         reasons, warnings = [], []
-        if not order.process:
-            if self.planner is None:
-                reasons.append("no planner, and the order names no Process AAS")
-            else:
-                line = order.line or getattr(self.planner, "line", None)
-                envs = line_environments(self.aas)
-                planned = self.planner.plan(order, on_line(envs, line) if line else envs, self.process_id(order))
-                reasons += planned.reasons
-                warnings += planned.warnings
-                if planned.environment is not None:
-                    try:
-                        self.aas.publish(planned.environment)
-                        order.process, order.revision = planned.process, "0"
-                    except RuntimeError as e:
-                        reasons.append(f"the AAS server did not take the Process AAS: {e}")
+        try:
+            self._plan_or_match(order, reasons, warnings)
+        except RuntimeError as e:                    # the AAS server did not answer: refused, not left in Planning
+            reasons.append(str(e))
         if not reasons:
             found = self.backend.check(order)
             reasons += found.reasons
@@ -149,6 +148,32 @@ class Manager:
                 order.move(CHECKED, f"{order.process} for {self.backend.name}")
             self._keep(order)
             return order
+
+    def _plan_or_match(self, order: Order, reasons: list[str], warnings: list[str]) -> None:
+        """Its Process AAS, planned and published or the one it names, and who can run it (D76), into the order."""
+        if not order.process:
+            if self.planner is None:
+                reasons.append("no planner, and the order names no Process AAS")
+            else:
+                line = order.line or getattr(self.planner, "line", None)
+                envs = line_environments(self.aas)
+                planned = self.planner.plan(order, on_line(envs, line) if line else envs, self.process_id(order))
+                reasons += planned.reasons
+                warnings += planned.warnings
+                order.eligibility = planned.eligibility
+                if planned.environment is not None:
+                    try:
+                        self.aas.publish(planned.environment)
+                        order.process, order.revision = planned.process, "0"
+                    except RuntimeError as e:
+                        reasons.append(f"the AAS server did not take the Process AAS: {e}")
+        elif hasattr(self.planner, "match") and (process := self._process(order.process)) is not None:
+            line = order.line or getattr(self.planner, "line", None)            # one it names: who can run it (D76)
+            envs = line_environments(self.aas)
+            matched = self.planner.match(order, on_line(envs, line) if line else envs, process)
+            reasons += matched.reasons
+            warnings += matched.warnings
+            order.eligibility = matched.eligibility
 
     def release(self, number: int) -> Order:
         with self.lock:

@@ -144,6 +144,9 @@ class Order:
     # The control recipe (4.16 gaps 4 and 9): a task per unit, from Scheduled on: index, line, sampled, status, and
     # once a backend reports them task, unit.
     tasks: list[dict] = field(default_factory=list)
+    # Who can make it (D76), found when it is checked: {"steps": a verdict per step and resource (step, required, resource,
+    # capability, eligible, reasons), "roles": each role of its Process AAS -> the instances that may fill it}.
+    eligibility: dict = field(default_factory=dict)
     outcome: str | None = None            # once ended: Fulfilled or NotFulfilled against its goal (4.16 gap 6)
     late: bool | None = None              # once ended: whether after its due date
     # Its deviations (D66), oldest first: one per task of it that failed, the readiness task's among them: id, state (Open,

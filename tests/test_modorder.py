@@ -535,6 +535,17 @@ def test_an_order_that_names_its_process_aas_is_not_planned(aas):
     assert m.check(1).state == CHECKED and m.get(1).process == PROCESS and planner.asked == []
 
 
+def test_an_aas_server_that_fails_while_an_order_is_checked_refuses_it(aas, monkeypatch):
+    planner = FakePlanner(aas)
+    m = Manager(aas, FakeBackend(), planner)
+    m.submit({"product": PRODUCT, "quantity": 1})
+
+    def fail(*_):
+        raise RuntimeError("GET shells: HTTP 500")
+    monkeypatch.setattr("modorder.manager.line_environments", fail)
+    assert (m.check(1).state, m.get(1).reasons) == (REFUSED, ["GET shells: HTTP 500"])
+
+
 def test_one_order_runs_at_a_time_and_a_refused_one_never_does(aas):
     backend, planner = FakeBackend(), FakePlanner(aas)
     m = Manager(aas, backend, planner)
@@ -658,22 +669,6 @@ def _enhsp() -> bool:
     return (BESIDE / "pddl_planner").is_dir() and shutil.which("java") is not None
 
 
-def test_interchangeable_instances_are_planned_on_as_one_and_nests_all_stay():
-    from modorder.planning import representatives
-    from aas_model.id_injector import inject_ids
-    from aas_model.resource_instances.nests import NESTS
-    from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1, planar_shuttle_2
-    from modreg import model
-
-    def built(make):
-        asset = make()
-        inject_ids(asset)
-        return model.environment(asset)
-    envs = [built(planar_shuttle_2), built(planar_shuttle_1), *(built(f) for f in NESTS)]
-    kept = sorted(e["assetAdministrationShells"][0]["idShort"] for e in representatives(envs))
-    assert kept == sorted(["PlanarShuttle1", *(f().id_short for f in NESTS)])     # the first shuttle by id
-
-
 @pytest.mark.skipif(not _enhsp(), reason="pddl-planner is not beside aaspire-tools, or no java for ENHSP")
 def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests():
     from pathlib import Path
@@ -704,6 +699,9 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
         pytest.skip("another test imported the installed unified_planning; the planner needs pddl-planner's (run this file alone)")
     m = Manager(server, BtController("http://bt.test", server), Planner())
     o = m.check(m.submit({"product": PRODUCT, "quantity": 2}).number)      # no nests: the stations' (D57)
+    # Who can make it (D76): each step by the one module that offers it, and the shuttle role by every shuttle.
+    assert {(v["step"], v["eligible"]) for v in o.eligibility["steps"]} == {(s, True) for s in ("Filling", "Stoppering", "Capping", "Inspection")}
+    assert o.eligibility["roles"]["FillingModule"] == ["https://smartproductionlab.aau.dk/aas/FillingModule"]
     # Planned and published, and bt-controller can run it: it compiles each unit's tree from the graph (4.14 step 7).
     assert (o.state, o.reasons) == (CHECKED, [])
     shell = server.shells[o.process]

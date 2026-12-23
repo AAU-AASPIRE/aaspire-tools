@@ -3,8 +3,8 @@
 The product's Bill of Process and the order's high-level inputs are all it starts from: the Production Sequence gives
 one process per step, refining it (the Process AAS before planning, as aas-model's ``process_from_product`` makes it);
 pddl-planner plans one unit on the line's types to the goal the steps give (D58: PDDL 2.1, the cheapest plan by the
-capabilities' nominal durations, ENHSP's optimal search; interchangeable instances, a shuttle type's, as one, which
-instance runs a role being the scheduler's; the line at rest, not the store's state), the unit starting in the
+capabilities' nominal durations, ENHSP's optimal search; the instances of a class as one, and only what can meet the product
+(``modorder.eligibility``, D76), which instance runs a role being the scheduler's; the line at rest, not the store's state), the unit starting in the
 supply nest that holds the material the product's bill of material names and ending delivered, or rejected after an
 outcome the cheapest plan did not assume, each such continuation planned where it may happen (D57: the
 stations own their nests, the order names none; no such supply nest, and the order is refused); its exporter writes the
@@ -18,11 +18,12 @@ unified-planning and its engines: it depends on aaspire-tools, so aaspire-tools 
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
 
+from . import eligibility
 from .aas import order_environment
 from .order import Order, readiness_process
 
@@ -38,6 +39,7 @@ class Planned:
     task: dict | None = None                    # a task's Task AAS (D64 (4)), to publish beside it
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    eligibility: dict = field(default_factory=dict)     # who can make it (D76): {"steps": verdicts, "roles": role -> instances}
     steps: list[str] = field(default_factory=list)      # a recovery's (D66 (5)), for the person who approves it
 
 
@@ -135,41 +137,6 @@ def steps_of(product: dict) -> dict[str, str]:
     return {}
 
 
-def _capabilities(env: dict) -> frozenset[str]:
-    """The meanings of the capabilities an AAS offers (its Capability elements' semantic and supplemental ids)."""
-    found = set()
-
-    def walk(elements):
-        for e in elements or []:
-            if e.get("modelType") == "Capability":
-                found.update(k["value"] for ref in [e.get("semanticId"), *e.get("supplementalSemanticIds", [])] if ref
-                             for k in ref.get("keys", []))
-            if isinstance(e.get("value"), list):
-                walk(e["value"])
-    for submodel in env.get("submodels", []):
-        if submodel.get("idShort") == "CapabilityDescription":
-            walk(submodel.get("submodelElements"))
-    return frozenset(found)
-
-
-def representatives(envs: list[dict]) -> list[dict]:
-    """The line on types (D58): of instances that are interchangeable, the same type (derivedFrom) offering the same
-    capabilities (at least one), only the first by id; the others, and everything else, as they are. The plan's roles
-    are then filled per unit by the scheduler (D47), not by the planner. Nests share a type but offer nothing and play
-    different parts (supply, good, reject): all stay."""
-    seen, kept = set(), []
-    for env in sorted(envs, key=lambda e: e["assetAdministrationShells"][0]["id"]):
-        shell = env["assetAdministrationShells"][0]
-        offered = _capabilities(env)
-        derived = next((k["value"] for k in (shell.get("derivedFrom") or {}).get("keys", [])), None)
-        if shell.get("assetInformation", {}).get("assetKind") == "Instance" and derived and offered:
-            if (derived, offered) in seen:
-                continue
-            seen.add((derived, offered))
-        kept.append(env)
-    return kept
-
-
 class Planner:
     """pddl-planner as the order manager's planner. ``store`` is kept for the callers; the plan is made on the line at
     rest (D58), so it is not read."""
@@ -242,16 +209,54 @@ class Planner:
                             for k, (a, b) in enumerate(zip(nodes, nodes[1:]))))
         return write_graph(graph, env)
 
+    @staticmethod
+    def _judge(found: Planned, product: dict, envs: list[dict]) -> list:
+        """Match the product's steps (D76): the verdicts, what stops the order and its warnings into ``found``."""
+        judged = eligibility.verdicts(product, envs)
+        found.eligibility = {"steps": [asdict(v) for v in judged], "roles": {}}
+        found.reasons += eligibility.unmet(product, judged)
+        found.warnings += eligibility.notes(judged) if not found.reasons else []
+        return judged
+
+    @staticmethod
+    def _fill(found: Planned, process: dict, envs: list[dict], reading, out, planned: dict | None = None) -> None:
+        """The instances that may fill each role of the Process AAS's graph; a role none can stops the order."""
+        from modplan.execution import read_graph
+        for graph in read_graph(process).graphs:
+            able, reasons = eligibility.roles(graph, envs, reading, out, planned)
+            found.eligibility["roles"].update(able)
+            found.reasons += reasons
+
+    def match(self, order: Order, envs: list[dict], process: dict) -> Planned:
+        """Who can run an order on the Process AAS it names, which is not planned: the same matching."""
+        from modplan.execution import read
+        found = Planned()
+        product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
+        if product is None:
+            return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
+        try:
+            judged = self._judge(found, product, envs)
+            if not found.reasons:
+                self._fill(found, process, envs, read(merged(envs)), eligibility.barred(judged))
+        except Exception as e:  # noqa: BLE001 - as in plan: what cannot be matched is refused, and why is said
+            return Planned(reasons=[f"matching {process['assetAdministrationShells'][0]['id']}: {type(e).__name__}: {e}"])
+        return found
+
     def plan(self, order: Order, envs: list[dict], process_id: str) -> Planned:
         found = Planned()
         product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
         if product is None:
             return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
         try:
-            export, goal, problem = self._load()
             from modplan.execution import read
-            line = [*representatives(envs), order_environment(order)]
-            reading = read(merged(line))
+            whole = read(merged(envs))
+            judged = self._judge(found, product, envs)
+            if found.reasons:
+                return found
+            export, goal, problem = self._load()
+            out = eligibility.barred(judged)
+            line = [*eligibility.planned_on(envs, whole, out), order_environment(order)]
+            reading = eligibility.allowed(read(merged(line)), out)
             source = goal.supply_nest(reading, product)          # the material check (D57)
             steps = goal.product_steps(reading, product, delivered=True)
             initial = {(problem.UNIT_KEY, LAB + "HeldBy"): source}
@@ -259,7 +264,10 @@ class Planner:
                 reading, line, product, initial, formalism=problem.PDDL21_NUMERIC, steps=steps, assume=assume), self.engine)
             exported = export.export_branches(segments, line, reading, self.skeleton(order, process_id, product, steps))
         except Exception as e:          # the planner's refusals and failures: the order cannot be run as asked
-            return Planned(reasons=[f"{self.name}: {type(e).__name__}: {e}"])
+            return Planned(reasons=[f"{self.name}: {type(e).__name__}: {e}"], eligibility=found.eligibility)
+        self._fill(found, exported.environment, envs, whole, out, exported.planned)
+        if found.reasons:
+            return found
         found.process, found.environment = process_id, exported.environment
         found.warnings += [f"{f.code} {f.path}" for f in exported.findings]
         return found

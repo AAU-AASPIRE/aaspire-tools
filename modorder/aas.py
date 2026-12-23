@@ -4,7 +4,7 @@
 its goal (4.16 gap 6) and its order lines (the first version runs one: the product type, the quantity, the Process AAS
 it runs and its sampling); ``OrderStatus`` where it stands: the state, the progress (with the delivered and rejected
 units once the store tells), the outcome against its goal and whether it was late, the reasons, the warnings and the
-history; once scheduled its ``ControlRecipe``, a task per unit (4.16 gaps 4, 8 and 9); once a task of it failed its
+history; once checked its ``Eligibility``, who can make it (D76); once scheduled its ``ControlRecipe``, a task per unit (4.16 gaps 4, 8 and 9); once a task of it failed its
 ``Deviations`` (D66). No nests (D57), no unit's goal
 (generated from the product's steps, D51 (3)). The AAS is where an order is kept: ``read_order`` reads
 it back, so the manager starts again from the AAS server.
@@ -116,6 +116,30 @@ def _read_deviation(item: dict) -> dict:
     return {**{k: v for k, v in found.items() if v}, "concerns": [e.get("value") for e in text(fields.get("Concerns")) or []]}
 
 
+def _eligibility(e: dict) -> t.Eligibility:
+    return t.Eligibility(
+        Steps=t.EligibilitySteps(value=[t.StepEligibility(
+            Step=t.EligibilityStep(value=v["step"]), Required=t.EligibilityRequired(value=v["required"]), Resource=t.EligibilityResource(value=_shell(v["resource"])),
+            Capability=t.EligibilityCapability(value=v["capability"]), Eligible=t.Eligible(value=str(v["eligible"]).lower()),
+            Reasons=t.EligibilityReasons(value=[Property(value=r) for r in v["reasons"]]) if v["reasons"] else None)
+            for v in e.get("steps", [])]),
+        Roles=t.EligibilityRoles(value=[t.RoleEligibility(
+            Role=t.EligibilityRole(value=role),
+            Instances=t.EligibilityInstances(value=[t.EligibilityInstance(value=_shell(i)) for i in able]))
+            for role, able in e.get("roles", {}).items()]))
+
+
+def _read_eligibility(submodel: dict | None) -> dict:
+    if submodel is None:
+        return {}
+    lists = _by_name(submodel.get("submodelElements"))
+    items = lambda name: [_by_name(i.get("value")) for i in (lists.get(name) or {}).get("value") or []]           # noqa: E731
+    return {"steps": [{"step": f["Step"].get("value"), "required": f["Required"].get("value"), "resource": _target(f["Resource"]), "capability": f["Capability"].get("value"),
+                       "eligible": f["Eligible"].get("value") == "true",
+                       "reasons": [r.get("value") for r in (f.get("Reasons") or {}).get("value") or []]} for f in items("Steps")],
+            "roles": {f["Role"].get("value"): [_target(i) for i in f["Instances"].get("value") or []] for f in items("Roles")}}
+
+
 PROGRESS = ("admitted", "running", "finished", "failed", "delivered", "rejected")
 
 
@@ -157,6 +181,7 @@ def order_aas(order: Order) -> OrderAas:
                                  Tasks=t.RecipeTasks(value=[task(u) for u in order.tasks]))
     return OrderAas(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
                     order_information=information, order_status=status, control_recipe=recipe,
+                    eligibility=_eligibility(order.eligibility) if order.eligibility else None,
                     deviations=d.Deviations(Records=d.DeviationRecords(value=[_deviation(v) for v in order.deviations]))
                     if order.deviations else None)
 
@@ -216,7 +241,7 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
         state=value(m.get("State")), progress=progress, outcome=value(m.get("Outcome")),
         late={"true": True, "false": False}.get(value(m.get("Late"))),
         reasons=[e.get("value") for e in (m.get("Reasons") or {}).get("value") or []],
-        warnings=warnings, history=history, tasks=tasks,
+        warnings=warnings, history=history, tasks=tasks, eligibility=_read_eligibility(by_name.get("Eligibility")),
         deviations=[_read_deviation(item) for item in
                     (_by_name((by_name.get("Deviations") or {}).get("submodelElements")).get("Records") or {}).get("value") or []])
 
