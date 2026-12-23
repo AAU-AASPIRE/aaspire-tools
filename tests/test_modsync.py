@@ -344,6 +344,21 @@ def test_on_the_modules_own_computer_the_boot_file_is_written_locally(tmp_path, 
     assert sync.is_local("127.0.0.1") and not sync.is_local("192.0.2.1")           # a documentation address
 
 
+def test_watch_goes_on_when_an_answer_is_cut_off(monkeypatch):
+    forte = FakeForte(filling())
+    answers = iter([ProtocolError("no element found"), forte])
+
+    def connect(host, port, timeout):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(sync, "Client", connect)
+    seen, log = [], []
+    watch({("pi", 61499): candidates([FILLING])}, seen.append, interval=0, rounds=2, log=log.append)
+    assert log == ["pi:61499: offline (ProtocolError)"] and len(seen) == 1
+
+
 def test_watch_reports_a_module_when_it_comes_online_and_when_it_changes(monkeypatch):
     forte = FakeForte(filling())
     online = iter([False, True, True, True])

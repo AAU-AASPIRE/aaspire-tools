@@ -22,7 +22,7 @@ import subprocess
 import time
 
 from iec61499_mgmt.bootfile import boot_file, deployment
-from iec61499_mgmt.protocol import Client, Command, ManagementError
+from iec61499_mgmt.protocol import Client, Command, ManagementError, ProtocolError
 from iec61499_mgmt.sysfile import FlatApplication
 from modgen import load
 from modgen.fbxml import GENERIC
@@ -317,7 +317,7 @@ def watch(endpoints: dict[tuple[str, int], list[Candidate]], on_change, interval
             try:
                 with Client(host, port, timeout=5) as client:
                     status = inspect(client, host, port, cands)
-            except (OSError, ManagementError) as exc:
+            except (OSError, ManagementError, ProtocolError) as exc:      # ProtocolError: cut off in an answer
                 if last.get((host, port)) != "offline":
                     log(f"{host}:{port}: offline ({exc.__class__.__name__})")
                 last[(host, port)] = "offline"

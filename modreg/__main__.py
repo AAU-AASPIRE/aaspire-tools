@@ -213,7 +213,10 @@ def main(argv=None) -> int:
                 print(f"not read: {e or type(e).__name__}", flush=True)
             else:
                 if found != registered:
-                    registered = found if not act(args, found) else None
+                    try:
+                        registered = found if not act(args, found) else None
+                    except OSError as e:                              # the service is away: sent again next time
+                        print(f"not registered: {e or type(e).__name__}", flush=True)
             time.sleep(args.every)
     try:
         found = given(args)
