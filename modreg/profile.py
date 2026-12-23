@@ -49,7 +49,7 @@ from aas_pydantic import Capability, Key, ModelReference, Property, Qualifier, R
 from aas_pydantic.submodel_templates import asset_interfaces_description as wot
 from aas_pydantic.submodel_templates import capability_description as cd
 from aas_pydantic.submodel_templates.hierarchical_structures import ArcheType
-from aas_pydantic.submodel_templates.nameplate import ManufacturerProductDesignation, SerialNumber
+from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct, SerialNumber
 
 from modgen.library import q
 from modgen.module import parameter_port
@@ -1143,7 +1143,7 @@ class Describer:
         asset.specific_asset_ids = {k: v for k, v in (("serialNumber", spec.aas.serial_number),
                                                       ("location", spec.aas.location)) if v}
         plate = nameplate()
-        plate.ManufacturerProductDesignation = ManufacturerProductDesignation(
+        plate.ModelNameOfProduct = ModelNameOfProduct(
             value={"en": f"{spec.module} module (IEC 61499, Eclipse 4diac FORTE)"})
         if spec.aas.serial_number:
             plate.SerialNumber = SerialNumber(value=spec.aas.serial_number)

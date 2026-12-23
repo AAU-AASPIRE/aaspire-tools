@@ -37,7 +37,7 @@ from dataclasses import dataclass
 import re
 
 from aas_model.constants import BASE_URL
-from aas_pydantic.submodel_templates.nameplate import ManufacturerProductDesignation
+from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct
 
 from modgen.spec import Location, ModuleSpec, Parameter, Skill
 
@@ -190,7 +190,7 @@ class PlanarDescriber(Describer):
         built = super().build()
         module = built[0][0]
         module.skills.RuleSet = None
-        module.nameplate.ManufacturerProductDesignation = ManufacturerProductDesignation(value={"en": self.designation})
+        module.nameplate.ModelNameOfProduct = ModelNameOfProduct(value={"en": self.designation})
         return built
 
 
