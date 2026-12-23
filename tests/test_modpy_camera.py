@@ -1,5 +1,6 @@
 """The inspection module's camera (modpy.camera, images, modbus, camera_service): the points' logic, vials made to
 fail, the images kept and sent, the evaluation, and the points over Modbus as FORTE reads them."""
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 
 from modgen.spec import ModuleSpec
 from modgen.library import SKILL_STATES as S, STATES as M
-from modpy.camera import Camera, Judge, Look, SimEye, UsbEye, vial
+from modpy.camera import Camera, Look, SimEye, UsbEye, vial
 from modpy.camera_service import Cameras, health, http
 from modpy.images import S3, Images, Numbers
 from modpy.modbus import ModbusServer, PointsRegisters
@@ -101,7 +102,7 @@ def test_fail_next_rejects_the_next_vial_only_and_says_it_was_told_to():
     bench.run("FailNext")                                                  # already armed: still one vial
     first, second, third = (bench.run("Inspection") for _ in range(3))
     assert (first["Passed"], first["Forced"]) == (False, True)
-    assert (second["Passed"], second["Forced"]) == (False, False)          # bad by its own image
+    assert (second["Passed"], second["Forced"]) == (False, False)          # on the simulated camera's list
     assert (third["Passed"], third["Forced"]) == (True, False)
 
 
@@ -134,21 +135,14 @@ def test_a_look_cut_short_is_not_counted_and_done_waits_for_the_verdicts_points(
     assert not camera.read("Done") and camera.read("Passed")
 
 
-def test_the_evaluation_passes_good_vials_that_stand_a_little_off_and_rejects_what_is_missing():
-    judge = Judge(vial(seed=0))
-    assert all(judge(vial(seed=n)).passed for n in range(1, 8))
-    for wrong in ({"cap": False}, {"cap": False, "stopper": False}, {"fill": 0.2}):
-        look = judge(vial(seed=3, **wrong))
-        assert not look.passed and look.measured["difference"] > look.measured["limit"], wrong
-
-
 # The image store ----------------------------------------------------------------------------------------------
 
 class Store:
-    """A bucket in memory with S3's PUT and list; ``down``: it answers 503."""
+    """A bucket in memory with S3's PUT, GET, DELETE and list; ``down``: it answers 503. ``days``: how long ago it got
+    an object (0)."""
 
     def __init__(self):
-        self.objects, self.down, self.signed = {}, False, []
+        self.objects, self.down, self.signed, self.days = {}, False, [], {}
         store = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -160,8 +154,17 @@ class Store:
                 self._answer(503 if store.down else 200)
 
             def do_GET(self):
-                keys = "".join(f"<Contents><Key>{k}</Key></Contents>" for k in sorted(store.objects))
+                if self.path.count("/") > 1:
+                    data = store.objects.get(self.path.split("/", 2)[2])
+                    return self._answer(404 if data is None else 200, (data or b"").decode("latin-1"))
+                now = datetime.now(timezone.utc)
+                keys = "".join(f"<Contents><Key>{k}</Key><LastModified>{now - timedelta(days=store.days.get(k, 0)):%Y-%m-%dT%H:%M:%SZ}"
+                               "</LastModified></Contents>" for k in sorted(store.objects))
                 self._answer(503 if store.down else 200, f"<ListBucketResult xmlns='http://s3'><IsTruncated>false</IsTruncated>{keys}</ListBucketResult>")
+
+            def do_DELETE(self):
+                store.objects.pop(self.path.split("/", 2)[2], None)
+                self._answer(204)
 
             def _answer(self, code, body=""):
                 self.send_response(code)
@@ -212,9 +215,36 @@ def test_images_wait_on_the_disk_until_the_store_has_them(tmp_path, store):
     camera.close()
     assert sorted(store.objects) == [f"Inspection/SideCamera/{n}.{t}" for n in (1, 2) for t in ("jpg", "json", "png")]
     said = json.loads(store.objects["Inspection/SideCamera/1.json"])
-    assert (said["passed"], said["forced"], said["image"]["passed"]) == (False, True, True)     # its image was good
+    assert (said["verdict"], said["passed"], said["forced"], said["evaluation"]) == ("NOK", False, True, "simulated")
     assert store.objects["Inspection/SideCamera/2.png"].startswith(b"\x89PNG")
     assert re.match(r"AWS4-HMAC-SHA256 Credential=key/\d{8}/us-east-1/s3/aws4_request, SignedHeaders=host;", store.signed[-1])
+
+
+def test_the_images_of_good_vials_go_after_their_days_and_those_of_bad_ones_stay(tmp_path, store):
+    prefix = "Inspection/SideCamera"
+    for number, passed, days in ((1, True, 3), (2, False, 30), (3, True, 1), (4, None, 30)):
+        for kind in ("png", "jpg", "json"):
+            store.objects[f"{prefix}/{number}.{kind}"] = json.dumps({"passed": passed}).encode()
+            store.days[f"{prefix}/{number}.{kind}"] = days
+    store.objects[f"{prefix}/5.png"], store.days[f"{prefix}/5.png"] = b"", 30          # its JSON not there yet
+    before = set(store.objects)
+    numbers = Numbers(tmp_path / "last")
+    images = Images(tmp_path / "waiting", store.s3, prefix, numbers, retry=0.05, keep_passed_days=2)
+    soon(lambda: f"{prefix}/1.jpg" not in store.objects)                    # by itself, as it starts
+    images.close()
+    assert before - set(store.objects) == {f"{prefix}/1.png", f"{prefix}/1.jpg"}
+    assert images.sweep() == [] and numbers.next() == 6
+
+
+def test_images_stay_for_ever_unless_the_spec_says_how_long(tmp_path, store):
+    store.objects["Inspection/SideCamera/1.png"] = b""
+    store.objects["Inspection/SideCamera/1.json"] = b'{"passed": true}'
+    store.days = dict.fromkeys(store.objects, 1000)
+    images = Images(tmp_path / "waiting", store.s3, "Inspection/SideCamera", Numbers(tmp_path / "last"), retry=0.05)
+    soon(lambda: images.numbers.known)
+    time.sleep(0.1)
+    images.close()
+    assert len(store.objects) == 2
 
 
 def test_the_count_goes_on_after_what_the_store_holds_when_this_computer_has_none(tmp_path, store):
@@ -294,9 +324,6 @@ def test_the_service_says_how_the_camera_is_and_shows_what_it_sees(service):
             assert reply.headers["Content-Type"] == "image/jpeg" and reply.read(2) == b"\xff\xd8"
         with urllib.request.urlopen(f"{base}/health", timeout=5) as reply:
             assert json.loads(reply.read())["cameras"]["SideCamera"]["points"]["Ready"] is True
-        with pytest.raises(urllib.error.HTTPError) as refused:
-            urllib.request.urlopen(urllib.request.Request(f"{base}/SideCamera/teach", method="POST"), timeout=5)
-        assert refused.value.code == 409                                   # a simulated camera is not taught
     finally:
         server.shutdown()
         server.server_close()
@@ -307,7 +334,7 @@ def test_an_eye_that_fails_does_not_pass_the_vial():
         trouble = ""
 
         def start(self, now):
-            return lambda now: Look(False, "none", {"error": "no image"})
+            return lambda now: Look(False)
     camera = Camera("SideCamera", spec().equipment["SideCamera"], Broken())
     camera.write("Trigger", True)
     camera.tick(0.0)
@@ -315,7 +342,7 @@ def test_an_eye_that_fails_does_not_pass_the_vial():
     assert camera.read("Done") and not camera.read("Passed") and not camera.read("Forced")
 
 
-def test_a_usb_camera_judges_a_new_frame_against_the_taught_vial(tmp_path, monkeypatch):
+def test_a_usb_camera_takes_a_new_frame_and_passes_every_vial_it_has_an_image_of(monkeypatch):
     """OpenCV replaced by a camera of the test's: it shows ``shown`` and can be unplugged."""
     import sys
     import types
@@ -340,7 +367,7 @@ def test_a_usb_camera_judges_a_new_frame_against_the_taught_vial(tmp_path, monke
             pass
     monkeypatch.setitem(sys.modules, "cv2", types.SimpleNamespace(VideoCapture=Capture, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4))
     monkeypatch.setattr(UsbEye, "STALE", 0.3)
-    eye = UsbEye({"source": 0, "width": 960, "wait": 0.05}, tmp_path, retry=0.05)
+    eye = UsbEye({"source": 0, "width": 960, "wait": 0.05}, retry=0.05)
 
     def look():
         there = eye.start(0.0)
@@ -348,22 +375,18 @@ def test_a_usb_camera_judges_a_new_frame_against_the_taught_vial(tmp_path, monke
         return there(0.0)
     try:
         soon(lambda: eye.newest() is not None)
-        assert "taught" in eye.trouble and not look().passed               # nothing to compare with: not passed
-        assert eye.teach()["limit"] == 25.0 and eye.trouble == ""
-        shown["vial"] = vial(seed=4)
-        assert look().passed
+        assert eye.trouble == ""
         shown["vial"] = vial(seed=5, cap=False)
-        assert not look().passed
+        time.sleep(0.05)
+        seen = look()
+        assert seen.passed and seen.image.tobytes() == shown["vial"].tobytes()    # the vial there now, its image not judged
         shown["plugged"] = False
         soon(lambda: "no image" in eye.trouble)
-        assert not look().passed
+        assert look() == Look(False)                                       # no image: it does not pass
         shown.update(plugged=True, vial=vial(seed=6))
         soon(lambda: eye.trouble == "")                                     # plugged in again
     finally:
         eye.close()
-    again = UsbEye({"source": 0}, tmp_path)                                 # the taught image is kept
-    again.close()
-    assert again.judge is not None
 
 
 def test_the_modules_aas_says_where_an_image_is_read():

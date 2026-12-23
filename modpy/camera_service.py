@@ -5,14 +5,14 @@
 Each item with a ``device: {camera: ...}`` has its points served over Modbus at the address the spec gives
 them (``modbus: {host, port}``: this computer only), where FORTE reads and writes them as any other IO. Its
 images go to the target's ``images`` (an S3 bucket's URL), with the key in IMAGE_STORE_KEY and
-IMAGE_STORE_SECRET; without it they are not kept. ``--simulate``: drawn vials instead of the camera.
+IMAGE_STORE_SECRET; without it they are not kept. ``keep_passed_days`` in ``camera``: the images of vials that
+passed are deleted from the store after so many days (images.py). ``--simulate``: drawn vials instead of the camera.
 
 Over HTTP, for the person at the station (<Item> may be left out where there is one camera):
 
     GET  /health                 ok or down, the troubles, each camera's points and the images still to be sent
     GET  /<Item>/snapshot.jpg    what the camera sees now
     GET  /<Item>/stream.mjpg     ... live, as a moving JPEG
-    POST /<Item>/teach           the vial in front of the camera is a good one: ?limit=25&region=0.3,0.1,0.7,0.9
 """
 from __future__ import annotations
 
@@ -47,8 +47,10 @@ class Cameras(Points):
             numbers = Numbers(folder / "last")
             if store is None:
                 numbers.known = True                      # nothing kept anywhere: nothing to replace
-            images = Images(folder / "waiting", store, f"{spec.module}/{name}", numbers) if store else None
-            eye = SimEye(eq.sim.get("camera") or {}, draw=True) if simulate else UsbEye(eq.device["camera"], folder)
+            cfg = eq.device["camera"]
+            images = Images(folder / "waiting", store, f"{spec.module}/{name}", numbers,
+                            keep_passed_days=cfg.get("keep_passed_days")) if store else None
+            eye = SimEye(eq.sim.get("camera") or {}, draw=True) if simulate else UsbEye(cfg)
             self.cameras[name] = Camera(name, eq, eye, spec.module, numbers, images)
         if not self.cameras:
             raise ValueError(f"{spec.module}: no item with a camera (device: {{camera: ...}})")
@@ -78,7 +80,8 @@ def health(spec: ModuleSpec, points: Cameras) -> dict:
             problems.append(f"{name}: images: {images.trouble}")
         found[name] = {"points": {p: camera.read(p) for p in camera_points()}, "simulated": isinstance(camera.eye, SimEye),
                        "images": None if images is None else {"store": f"{images.store.url}/{images.prefix}/",
-                                                              "waiting": len(images.waiting())}}
+                                                              "waiting": len(images.waiting()),
+                                                              "keepPassedDays": images.keep_passed_days}}
     down = any(camera.trouble for camera in points.cameras.values())
     return {"module": spec.module, "status": "down" if down else "degraded" if problems else "ok", "problems": problems,
             "cameras": found}
@@ -113,25 +116,6 @@ def http(spec: ModuleSpec, points: Cameras, port: int, host: str = "0.0.0.0") ->
                     shot = self._shot(camera)
             except OSError:                                # the viewer has gone
                 pass
-
-        def do_POST(self):
-            url = urllib.parse.urlsplit(self.path)
-            camera, what = self._camera(url.path.strip("/"))
-            if camera is None or what != "teach":
-                return self._json(404, {"error": "POST /<camera>/teach"})
-            if not hasattr(camera.eye, "teach"):
-                return self._json(409, {"error": "a simulated camera is not taught"})
-            asked = dict(urllib.parse.parse_qsl(url.query))
-            try:
-                region = tuple(float(v) for v in asked["region"].split(",")) if "region" in asked else None
-                limit = float(asked["limit"]) if "limit" in asked else None
-                if region is not None and not (len(region) == 4 and 0 <= region[0] < region[2] <= 1 and 0 <= region[1] < region[3] <= 1):
-                    raise ValueError("region: left, top, right, bottom as fractions of the image")
-                return self._json(200, camera.eye.teach(limit, region))
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
-            except RuntimeError as e:
-                return self._json(503, {"error": str(e)})
 
         @staticmethod
         def _camera(path: str):

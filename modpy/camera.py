@@ -9,42 +9,39 @@ vial's verdict. Done goes off with Trigger. Trigger off before the verdict: the 
 
 Made to fail (to show or test how the line handles a reject): FailNext's rising edge arms the next vial
 (Armed), SetEvery's takes Every over (FailingEvery: every nth vial counted from then, 0 for none) and drops
-an armed one. Such a vial is not Passed and is Forced; what its image showed is still judged and kept with
-the image. A restart forgets both, so that a line does not go on rejecting good vials unseen.
+an armed one. Such a vial is not Passed and is Forced. A restart forgets both, so that a line does not go on rejecting good vials unseen.
 
-What looks (the ``eye``): ``SimEye`` passes every vial but those of its ``bad`` list and, if there is somewhere
-to keep them, draws an image of each; ``UsbEye`` keeps the newest frame of a USB camera (OpenCV) and has it
-judged by ``Judge``: compared with the image of a good vial taught at the station.
+The verdict is simulated: nothing in an image is judged. A vial passes unless it was made to fail; its image is
+real (``UsbEye``: the newest frame of a USB camera, through OpenCV) or drawn (``SimEye``, whose ``bad`` list names
+vials that do not pass either) and is kept with the verdict.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import io
 import json
 import logging
-from pathlib import Path
 import threading
 import time
 
 from modgen.spec import Equipment
 
-from .images import Images, Numbers, write
+from .images import Images, Numbers
 
 log = logging.getLogger(__name__)
 
 INPUTS = {"Ready", "Done", "Passed", "Forced", "Armed", "ImageNo", "FailingEvery"}
 OUTPUTS = {"Trigger", "FailNext", "SetEvery", "Every"}
+EVALUATION = "simulated"        # what an image's record says judged it
 SETTLE = 0.1                    # s between the verdict's points and Done (a Modbus point is read every 10 ms)
 
 
 @dataclass
 class Look:
-    """What came of one vial: the verdict on its image, what was measured, by which evaluation, the image."""
+    """What came of one vial: the verdict and its image."""
     passed: bool
-    evaluation: str
-    measured: dict = field(default_factory=dict)
     image: object = None        # a PIL image, or None: nothing to keep
 
 
@@ -128,55 +125,10 @@ class Camera:
         shown.save(small, "JPEG", quality=85)
         said = {"module": self.module, "camera": self.name, "imageNo": self.number,
                 "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                "passed": self.passed, "forced": self.forced,
-                "image": {"passed": look.passed, "evaluation": look.evaluation, "measured": look.measured},
+                "verdict": "OK" if self.passed else "NOK", "passed": self.passed, "forced": self.forced,
+                "evaluation": EVALUATION,
                 "sha256": hashlib.sha256(whole.getvalue()).hexdigest()}
         return {".png": whole.getvalue(), ".jpg": small.getvalue(), ".json": json.dumps(said, indent=1).encode()}
-
-
-# The evaluation -----------------------------------------------------------------------------------------------
-
-class Judge:
-    """Compares a vial's image with that of a good one, taught at the station. Both are made grey and small; the
-    image is shifted to where it fits best (a shuttle never stops quite the same), its brightness matched, and
-    the largest mean difference in a tile (0 to 255) is what a missing stopper or cap shows as. Passed when no
-    tile differs by more than ``limit``. ``region`` (left, top, right, bottom, as fractions) is where the vial is."""
-    NAME = "reference/1"
-    WIDTH, TILES, SHIFT = 160, 8, 6
-
-    def __init__(self, reference, limit: float = 25.0, region=(0.0, 0.0, 1.0, 1.0)):
-        self.region, self.limit = tuple(map(float, region)), float(limit)
-        self.reference = self._grey(reference)
-
-    def _grey(self, image):
-        import numpy as np
-        left, top, right, bottom = self.region
-        w, h = image.size
-        cut = image.convert("L").crop((round(left * w), round(top * h), round(right * w), round(bottom * h)))
-        return np.asarray(cut.resize((self.WIDTH, max(self.TILES, round(self.WIDTH * cut.height / cut.width)))), dtype=float)
-
-    def __call__(self, image) -> Look:
-        import numpy as np
-        seen, s = self._grey(image), self.SHIFT
-        if seen.shape != self.reference.shape:
-            return Look(False, self.NAME, {"error": "not the reference image's shape"}, image)
-        good = self.reference[s:-s, s:-s]
-
-        def shifted(dy, dx):
-            return seen[s + dy:seen.shape[0] - s + dy, s + dx:seen.shape[1] - s + dx]
-
-        def fit(part):
-            a, b = part - part.mean(), good - good.mean()
-            size = float(np.sqrt((a * a).sum() * (b * b).sum()))
-            return float((a * b).sum()) / size if size else 0.0
-
-        dy, dx = max(((y, x) for y in range(-s, s + 1) for x in range(-s, s + 1)), key=lambda at: fit(shifted(*at)))
-        best = shifted(dy, dx)
-        difference = np.abs(best + np.median(good) - np.median(best) - good)
-        rows = np.array_split(difference, self.TILES, axis=0)
-        worst = max(float(tile.mean()) for row in rows for tile in np.array_split(row, self.TILES, axis=1))
-        return Look(worst <= self.limit, self.NAME, {"difference": round(worst, 1), "limit": self.limit,
-                                                      "fit": round(fit(best), 3), "shift": [dx, dy]}, image)
 
 
 # The eyes -----------------------------------------------------------------------------------------------------
@@ -198,7 +150,7 @@ class SimEye:
                 return None
             self.looked += 1
             good = self.looked not in self.bad
-            return Look(good, "simulated", {}, vial(cap=good, seed=self.looked) if self.draw else None)
+            return Look(good, vial(cap=good, seed=self.looked) if self.draw else None)
         return look
 
     def newest(self):
@@ -242,18 +194,16 @@ def vial(cap: bool = True, stopper: bool = True, fill: float = 0.6, seed: int = 
 class UsbEye:
     """``device: {camera: {source: 0, width: 1280, height: 720, wait: 0.2, exposure: <value>}}``: a USB camera (UVC, as
     the FPV one is) through OpenCV. A thread keeps the newest frame, since a UVC camera hands out queued ones; a
-    vial is judged on the first frame taken ``wait`` seconds after Trigger, when the shuttle has come to rest.
+    vial's image is the first frame taken ``wait`` seconds after Trigger, when the shuttle has come to rest.
     ``exposure``: locked to this value if the camera's driver allows it. ``source``: its number or its device
-    (/dev/video0). Nothing is judged until a good vial's image has been taught (``teach``; kept in ``folder``)."""
+    (/dev/video0). Every vial it has an image of passes; one it has none of does not."""
     STALE = 2.0                 # s without a frame: the camera is gone
 
-    def __init__(self, cfg: dict, folder: Path, retry: float = 2.0):
-        self.cfg, self.folder, self.retry = cfg, folder, retry
+    def __init__(self, cfg: dict, retry: float = 2.0):
+        self.cfg, self.retry = cfg, retry
         self.wait = float(cfg.get("wait", 0.2))
         self.frame, self.taken, self.said = None, 0.0, "the camera has not delivered an image yet"
         self.fresh, self.stop = threading.Condition(), threading.Event()
-        self.judge: Judge | None = None
-        self._load()
         self.thread = threading.Thread(target=self._run, name="camera", daemon=True)
         self.thread.start()
 
@@ -261,7 +211,7 @@ class UsbEye:
     def trouble(self) -> str:
         if time.monotonic() - self.taken > self.STALE:
             return self.said or "the camera delivers no images"
-        return "" if self.judge else "no image of a good vial has been taught"
+        return ""
 
     def newest(self):
         """The newest frame as an image, or None."""
@@ -282,34 +232,9 @@ class UsbEye:
         with self.fresh:
             there = self.fresh.wait_for(lambda: self.taken >= after or self.stop.is_set(), timeout=self.wait + self.STALE)
         image = self.newest() if there else None
-        if image is None or self.judge is None:
-            return Look(False, "none", {"error": self.trouble or "no image"})
-        try:
-            return self.judge(image)
-        except Exception as e:                           # noqa: BLE001 (not judged is not passed)
-            log.exception("the evaluation")
-            return Look(False, self.judge.NAME, {"error": f"{type(e).__name__}: {e}"}, image)
-
-    def teach(self, limit: float | None = None, region=None) -> dict:
-        """The vial in front of the camera is a good one: later ones are compared with it."""
-        if (image := self.newest()) is None:
-            raise RuntimeError(self.trouble or "no image")
-        had = self.judge
-        judge = Judge(image, limit if limit is not None else had.limit if had else 25.0,
-                      region or (had.region if had else (0.0, 0.0, 1.0, 1.0)))
-        whole = io.BytesIO()
-        image.save(whole, "PNG")
-        write(self.folder / "reference.png", whole.getvalue())
-        write(self.folder / "reference.json", json.dumps({"limit": judge.limit, "region": judge.region}).encode())
-        self.judge = judge
-        return {"limit": judge.limit, "region": judge.region}
-
-    def _load(self) -> None:
-        from PIL import Image
-        if (self.folder / "reference.png").is_file():
-            said = json.loads((self.folder / "reference.json").read_text())
-            with Image.open(self.folder / "reference.png") as image:
-                self.judge = Judge(image, said["limit"], said["region"])
+        if image is None:
+            log.error("no image of the vial: %s", self.trouble or "none came in time")
+        return Look(image is not None, image)
 
     def close(self) -> None:
         self.stop.set()

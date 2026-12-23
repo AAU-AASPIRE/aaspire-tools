@@ -5,9 +5,13 @@ the store has it: neither the verdict nor the line waits for the store, and an i
 arrives later. Everything about one image has its number (``ImageNo``) in its name, below
 ``<bucket>/<Module>/<Item>/``:
 
-    <ImageNo>.png     the image as it was judged, lossless
+    <ImageNo>.png     the image as it was taken, lossless
     <ImageNo>.jpg     a small one to look at (the one an AAS links to)
-    <ImageNo>.json    when, the verdict, what was measured, by which evaluation, forced or not, the PNG's SHA-256
+    <ImageNo>.json    when, the verdict (OK, NOK), what judged it, forced or not, the PNG's SHA-256
+
+With ``keep_passed_days`` the two images of a vial that passed are deleted so many days after the store got
+them, by the store's clock (a Raspberry Pi has none of its own that keeps time without power). Its JSON stays, and
+everything of a vial that did not pass; so does an image whose JSON does not say it passed.
 
 A number is never given twice (``Numbers``), so no image replaces another. The requests are signed as S3 asks
 for (AWS Signature Version 4) with the standard library alone.
@@ -15,14 +19,17 @@ for (AWS Signature Version 4) with the standard library alone.
 from __future__ import annotations
 
 import datetime
+from email.utils import parsedate_to_datetime
 import hashlib
 import hmac
+import json
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,6 +40,7 @@ log = logging.getLogger(__name__)
 TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".json": "application/json"}
 LAST = 65535                    # the greatest number a register holds (ImageNo reaches FORTE over Modbus)
 IMAGE_NO = "ImageNo"           # the result of a capture that names its image
+SWEEP = 3600.0                  # s between two looks for images kept long enough
 ROOM = 500_000_000              # bytes left free on the disk: with less, new images are not kept
 
 
@@ -95,25 +103,36 @@ class S3:
             if e.code != 409:                             # it is there
                 raise
 
-    def names(self, prefix: str) -> list[str]:
-        found, more = [], {}
+    def get(self, name: str) -> bytes:
+        return self._request("GET", f"/{urllib.parse.quote(name)}", {})[0]
+
+    def delete(self, name: str) -> None:
+        self._request("DELETE", f"/{urllib.parse.quote(name)}", {})
+
+    def listing(self, prefix: str) -> tuple[datetime.datetime, dict[str, datetime.datetime]]:
+        """The store's time now, and every object's name with the time the store got it."""
+        found, more = {}, {}
         while True:
-            answer = ElementTree.fromstring(self._request("GET", "", {"list-type": "2", "prefix": prefix, **more}))
+            body, headers = self._request("GET", "", {"list-type": "2", "prefix": prefix, **more})
+            answer = ElementTree.fromstring(body)
             space = answer.tag.partition("}")[0] + "}" if answer.tag.startswith("{") else ""
-            found += [key.text or "" for key in answer.iter(f"{space}Key")]
+            for item in answer.iter(f"{space}Contents"):
+                at = item.findtext(f"{space}LastModified") or ""
+                found[item.findtext(f"{space}Key") or ""] = datetime.datetime.fromisoformat(at.replace("Z", "+00:00"))
             token = answer.findtext(f"{space}NextContinuationToken")
             if answer.findtext(f"{space}IsTruncated") != "true" or not token:
-                return found
+                return parsedate_to_datetime(headers["Date"]), found
             more = {"continuation-token": token}
 
-    def _request(self, method: str, path: str, query: dict, data: bytes = b"", headers: dict | None = None) -> bytes:
+    def _request(self, method: str, path: str, query: dict, data: bytes = b"", headers: dict | None = None):
+        """The answer's body and headers."""
         parts = urllib.parse.urlsplit(self.url + path)
         asked = "&".join(f"{urllib.parse.quote(k, safe='')}={urllib.parse.quote(v, safe='')}" for k, v in sorted(query.items()))
         sent = {**(headers or {}), **(self._signature(method, parts, asked, data) if self.key else {})}
         request = urllib.request.Request(f"{self.url}{path}{'?' + asked if asked else ''}", method=method, headers=sent,
                                          data=data if method == "PUT" else None)
         with urllib.request.urlopen(request, timeout=self.timeout) as reply:
-            return reply.read()
+            return reply.read(), reply.headers
 
     def _signature(self, method: str, parts, query: str, data: bytes) -> dict:
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -135,8 +154,11 @@ class S3:
 class Images:
     """One camera's images: kept in ``folder``, sent to ``store`` below ``prefix`` (``Inspection/SideCamera``)."""
 
-    def __init__(self, folder: Path, store: S3, prefix: str, numbers: Numbers, retry: float = 5.0):
+    def __init__(self, folder: Path, store: S3, prefix: str, numbers: Numbers, retry: float = 5.0,
+                 keep_passed_days: float | None = None):
         self.folder, self.store, self.prefix, self.numbers, self.retry = folder, store, prefix.strip("/"), numbers, retry
+        self.keep_passed_days = keep_passed_days   # None: for ever
+        self._kept: set[int] = set()               # old images looked at that stay
         self.trouble = ""                          # why the store has not taken the last image, if so
         folder.mkdir(parents=True, exist_ok=True)
         for part in folder.glob("*.part"):         # cut off while it was written
@@ -165,8 +187,35 @@ class Images:
         self.wake.set()
         self.thread.join(timeout=self.store.timeout + 1.0)
 
+    def sweep(self) -> list[int]:
+        """The images of vials that passed deleted once they are old enough; their numbers."""
+        now, there = self.store.listing(f"{self.prefix}/")
+        before = now - datetime.timedelta(days=self.keep_passed_days)
+        old = {int(m[1]) for name, at in there.items() if at < before and (m := re.search(r"/(\d+)\.(?:png|jpg)$", name))}
+        gone = []
+        for number in sorted(old - self._kept):
+            if self.stop.is_set():
+                break
+            name = f"{self.prefix}/{number}"
+            if f"{name}.json" not in there:                  # not sent yet: looked at again
+                continue
+            try:
+                good = json.loads(self.store.get(f"{name}.json"))["passed"] is True
+            except (ValueError, KeyError, TypeError):
+                good = False
+            if not good:
+                self._kept.add(number)
+                continue
+            for suffix in (".png", ".jpg"):
+                if name + suffix in there:
+                    self.store.delete(name + suffix)
+            gone.append(number)
+        if gone:
+            log.info("%s: %d images of vials that passed deleted after %g days", self.prefix, len(gone), self.keep_passed_days)
+        return gone
+
     def _run(self) -> None:
-        made = False
+        made, swept = False, None
         while not self.stop.is_set():
             self.wake.clear()
             try:
@@ -174,16 +223,19 @@ class Images:
                     self.store.make()
                     made = True
                 if not self.numbers.known:
-                    numbers = [int(m[1]) for name in self.store.names(f"{self.prefix}/") if (m := re.search(r"/(\d+)\.\w+$", name))]
+                    numbers = [int(m[1]) for name in self.store.listing(f"{self.prefix}/")[1] if (m := re.search(r"/(\d+)\.\w+$", name))]
                     self.numbers.start_after(max(numbers, default=0))
                 for path in self.waiting():
                     if self.stop.is_set():
                         return
                     self.store.put(f"{self.prefix}/{path.name}", path.read_bytes())
                     path.unlink()
+                if self.keep_passed_days is not None and (swept is None or time.monotonic() - swept >= SWEEP):
+                    self.sweep()
+                    swept = time.monotonic()
                 self.trouble = ""
-                self.wake.wait()
-            except (OSError, ElementTree.ParseError) as e:   # URLError and HTTPError are OSErrors
+                self.wake.wait(None if swept is None else max(0.0, swept + SWEEP - time.monotonic()))
+            except (OSError, ValueError, ElementTree.ParseError) as e:   # URLError and HTTPError are OSErrors
                 if str(e) != self.trouble:                    # each new trouble once, not every try
                     log.warning("%s: the image store %s: %s", self.prefix, self.store.url, e)
                 self.trouble = str(e) or type(e).__name__
