@@ -290,6 +290,8 @@ def device(name: str, eq: Equipment) -> Device | None:
         tcp = dict(tcp)
         messages, settle = tcp.pop("messages"), tcp.pop("settle", 0.5)
         return Gripper(name, eq, messages, settle, link_for(name, **tcp))
+    if "camera" in eq.device:
+        raise ValueError(f"{name}: a real camera is driven by the camera service (python -m modpy camera), beside FORTE")
     if eq.device:
         raise ValueError(f"{name}: a device modpy has no driver for: {sorted(eq.device)}")
     return None

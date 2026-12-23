@@ -3,6 +3,7 @@
     python -m modpy serve <spec.yaml> [<spec.yaml> ...] [--port 4840] [--speed 1] [--live [<item>,...]]
                           [--announce] [--manifest <manifest.json> [--manifest-port 8088]]
                           [--service-port 8000 [--data <folder>]]
+    python -m modpy camera <spec.yaml> [--target pi] [--data data] [--port 8001] [--simulate]
 
 Every module is below /Objects/<Module> of one OPC UA server, its devices simulated (``SimPoints``).
 ``--live`` drives the items that have a ``device`` in their spec instead (``LivePoints``: a robot over
@@ -11,6 +12,8 @@ the C3 Bridge, a gripper over TCP); ``--live Robot`` only those items, the rest 
 ``--manifest`` serves the modules' profiles where the service fetches them
 (http://<host>:8088/manifest.json, ``modreg manifest``). ``--service-port`` serves each module's own
 service as a Pi's (health, position; modpy.service), its positions kept in ``--data``.
+
+``camera`` runs only the module's cameras, beside the FORTE that runs the module (modpy.camera_service).
 """
 from __future__ import annotations
 
@@ -88,8 +91,20 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--service-port", type=int, help="serve the modules' own service (health, position) on this port")
     p.add_argument("--service-host", default="0.0.0.0", help="the address the service listens on (default: all)")
     p.add_argument("--data", type=Path, default=Path("data"), help="where the service keeps the modules' positions")
+    c = sub.add_parser("camera", help="serve a module's cameras to the FORTE beside it, over Modbus")
+    c.add_argument("spec", type=Path)
+    c.add_argument("--target", default="pi", help="the target of the spec this runs on (its Modbus server, its images)")
+    c.add_argument("--data", type=Path, default=Path("data"), help="where the taught image, the count and unsent images are kept")
+    c.add_argument("--port", type=int, default=8001, help="the service's own port (health, live picture, teach)")
+    c.add_argument("--simulate", action="store_true", help="drawn vials instead of the camera")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    if args.command == "camera":
+        from .camera_service import serve
+        spec = load(args.spec)
+        if args.target not in spec.targets:
+            parser.error(f"{spec.module} has no target {args.target}: {', '.join(spec.targets)}")
+        return serve(spec, args.target, args.data, args.port, args.simulate)
 
     runtimes = []
     paths = [p for given in args.specs                           # a * itself: PowerShell does not expand it

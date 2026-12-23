@@ -15,7 +15,7 @@ one test suite, one version.
 | <img src=".github/icons/modplan.png" alt="" width="40"> | `modplan` | Planning | Plans new skills for a module from its Capability Description: HTN planning with goal regression, parallel steps and a checker; PDDL and HDDL exported |
 | <img src=".github/icons/modsync.png" alt="" width="40"> | `modsync` | Reconfiguration | Keeps a running IEC 61499 program in step with its AAS: reads it back over the management protocol, verifies, changes it online and records what was built |
 | <img src=".github/icons/modlink.png" alt="" width="40"> | `modlink` | Integration | Runs a module's skills over its OPC UA server, as an orchestrator does, with the interface read from the module's AAS |
-| <img src=".github/icons/modpy.png" alt="" width="40"> | `modpy` | Execution | Runs a module in Python instead of IEC 61499, with the same OPC UA interface and state machines, for devices FORTE does not reach: the KUKA robots over the C3 Bridge, their grippers over TCP, each simulated until driven live. Serves the modules' service (health, position) as a Pi's does |
+| <img src=".github/icons/modpy.png" alt="" width="40"> | `modpy` | Execution | Runs a module in Python instead of IEC 61499, with the same OPC UA interface and state machines, for devices FORTE does not reach: the KUKA robots over the C3 Bridge, their grippers over TCP, each simulated until driven live. Serves the modules' service (health, position) as a Pi's does. `modpy camera` runs an inspection module's camera beside its FORTE: takes the image, judges it, serves the verdict over Modbus and sends the image to an S3 store |
 
 ## Install and test
 
@@ -45,6 +45,7 @@ python -m modsync pull --host 172.20.100.181                             # which
 python -m modsync reconfigure http://localhost:8081 --shell FillingModuleAAS --dry-run   # bring the module to its AAS
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840   # simulated
 python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated
+python -m modpy camera cell/modules/inspection.yaml --simulate                                         # the inspection module's camera, drawn vials
 python -m modreg manifest loading --with unloading scrapping --host 172.20.100.172                     # one manifest for a host serving several modules
 ```
 

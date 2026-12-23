@@ -3,7 +3,8 @@ reaches its IO points (Modbus, a GPIO line, a PWM channel) by name.
 
 ``SimPoints`` simulates every item in the process. An item with ``sim: {robot: ...}`` in its spec
 answers the robot program's contract (docs/demo-modules.md, section 3.1); any other input reads its
-``sim`` value; one with ``sim: {gripper: {seconds}}`` answers as a gripper (modpy.devices). The real
+``sim`` value; one with ``sim: {gripper: {seconds}}`` answers as a gripper (modpy.devices), one with
+``sim: {camera: {seconds, bad}}`` as a camera with its evaluation (modpy.camera). The real
 devices (the robots over the C3 Bridge, the grippers over TCP) are ``LivePoints`` (modpy.devices).
 """
 from __future__ import annotations
@@ -72,6 +73,9 @@ class SimPoints(Points):
         from .devices import Gripper           # (devices builds on this module)
         self.grippers = {name: Gripper(name, eq, {o.var: "" for o in eq.outputs.values()}, float(eq.sim["gripper"].get("seconds", 0.5)) / speed)
                          for name, eq in spec.equipment.items() if "gripper" in eq.sim}
+        from .camera import Camera, SimEye
+        self.cameras = {name: Camera(name, eq, SimEye(eq.sim["camera"] or {}, speed), spec.module)
+                        for name, eq in spec.equipment.items() if "camera" in eq.sim}
         self.values = {(name, i): bool(inp.sim) if inp.type == "BOOL" else float(inp.sim)
                        for name, eq in spec.equipment.items() for i, inp in eq.inputs.items()}
         self.outputs: dict[tuple[str, str], object] = {}
@@ -81,6 +85,8 @@ class SimPoints(Points):
         robot, gripper = self.robots.get(item), self.grippers.get(item)
         if gripper is not None:
             return gripper.read(name)
+        if item in self.cameras:
+            return self.cameras[item].read(name)
         return robot.inputs[name] if robot is not None and name in robot.inputs else self.values[(item, name)]
 
     def write(self, item: str, name: str, value) -> None:
@@ -92,9 +98,13 @@ class SimPoints(Points):
             robot.outputs[name] = value
         if (gripper := self.grippers.get(item)) is not None:
             gripper.write(name, value)
+        if (camera := self.cameras.get(item)) is not None:
+            camera.write(name, value)
 
     def tick(self, now: float) -> None:
         for robot in self.robots.values():
             robot.tick(now)
         for gripper in self.grippers.values():
             gripper.tick(now)
+        for camera in self.cameras.values():
+            camera.tick(now)
