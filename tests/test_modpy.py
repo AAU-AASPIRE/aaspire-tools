@@ -221,6 +221,7 @@ def test_two_robot_modules_on_one_server_run_as_generated_modules():
             try:
                 assert ua.call("Occupation/Occupy", a) == [True, 0]
                 assert ua.value("Occupation/Occupied") is True
+                assert ua.value("Occupation/OccupiedBy") == a                   # whom it serves: the occupant's session
                 assert ua.call("Module/Start", a) == [False, E["NotReady"]]
                 assert ua.call("Module/Reset", a) == [True, 0]
                 ua.expect("Module/State", M["Idle"], timeout=5)
@@ -234,6 +235,48 @@ def test_two_robot_modules_on_one_server_run_as_generated_modules():
                 ua.expect("Module/State", M["Stopped"], timeout=5)
             finally:
                 ua.close()
+
+
+def test_a_client_runs_a_skill_longer_than_a_call_may_take_and_stops_one_meanwhile():
+    """modlink's Module: a skill's Start is answered when its run has ended, long after a call's time limit (asyncua
+    gives up after 4 s); its run is followed to the end all the same, and a Stop goes out while it runs."""
+    pytest.importorskip("asyncua")
+    import time
+    from modlink import Link, Module, Refused, SkillState, discover
+    from modlink.codes import ErrorId
+
+    async def scenario(endpoint):
+        interface = await discover(endpoint, "Scrapping")
+        link = Link(endpoint, [interface], sampling_ms=50)
+        await link.start()
+        assert await link.wait_connected(20)
+        module = Module(link, interface.root, session=str(uuid.uuid4()))
+        skill = next(s for s in ("Rejecting", "Scrap") if f"Skills/{s}/Start" in interface.methods)
+        try:
+            await module.occupy()
+            await module.bring_to_execute(timeout=20)
+            began = time.monotonic()
+            run = await module.run(skill, timeout=30)
+            assert run.succeeded and time.monotonic() - began > 5                # longer than asyncua waits
+
+            began = time.monotonic()
+            assert (await module.skill(skill, "Start")).accepted
+            assert time.monotonic() - began < 2                                    # not at the run's end
+            with pytest.raises(Refused) as busy:                                      # nor kept for after it
+                await module.skill(skill, "Start")
+            assert busy.value.answer.error_id == ErrorId.BUSY
+            assert (await module.skill(skill, "Stop")).accepted
+            assert time.monotonic() - began < 3
+            ended = await module.wait_skill_end(skill, timeout=15)
+            assert (ended.state, ended.error_id) == (SkillState.FAILED, ErrorId.INTERRUPTED)
+            await asyncio.sleep(1.0)
+            assert module.skill_state(skill) == SkillState.FAILED                         # it does not run again
+            await module.release()
+        finally:
+            await link.stop()
+
+    with serving("scrapping", speed=1.0) as port:
+        asyncio.run(scenario(f"opc.tcp://127.0.0.1:{port}"))
 
 
 def test_a_client_puts_the_module_in_a_unit_mode_over_opc_ua():
@@ -294,7 +337,7 @@ def test_its_aas_and_its_robots_follow_the_resource_ontology(name):
     blueprint = Blueprint(Path(__file__).resolve().parents[2] / "ontologies" / "ARSO")
     built = [model.build(profile) for profile in pymodules.describe_all(load(ROBOTS / f"{name}.yaml"))]
     assert [env["assetAdministrationShells"][0]["idShort"] for env in built] == [
-        f"{name.capitalize()}ModuleAAS", f"{name.capitalize()}RobotAAS", f"{name.capitalize()}GripperAAS"]
+        f"{name.capitalize()}Module", f"{name.capitalize()}Robot", f"{name.capitalize()}Gripper"]
     for env in built:
         report = check(env, blueprint)
         assert report.ok, report.errors

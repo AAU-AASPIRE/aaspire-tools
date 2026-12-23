@@ -5,6 +5,7 @@ Needs the ``registration`` extra (aas-model, rdflib); skipped without it. The AA
 stand-in that records what is published; nothing here talks to the lab's.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re
 import json
 import gzip
 from pathlib import Path
@@ -20,7 +21,7 @@ pytest.importorskip("aas_model")
 pytest.importorskip("rdflib")
 
 from modgen import SPECS, load                                              # noqa: E402
-from modreg import profile as profiles                                      # noqa: E402
+from modreg import model, profile as profiles                               # noqa: E402
 from modreg.__main__ import main                                            # noqa: E402
 from modreg.ontology import Blueprint                                       # noqa: E402
 from modreg.service import AasServer, Refused, Registry, b64, send, serve   # noqa: E402
@@ -55,10 +56,14 @@ class FakeAasServer:
     def __init__(self):
         fake = self
         self.items: dict[tuple[str, str], dict] = {}
+        self.attachments: dict[tuple[str, str], bytes] = {}     # (submodel id, idShortPath): what was uploaded
         self.calls: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
             def handle_one(self):
+                url = urllib.parse.urlsplit(self.path)
+                if url.path.endswith("/attachment"):
+                    return self.attach(url.path)
                 kind, _, encoded = self.path.strip("/").partition("/")
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
                 key = (kind, encoded or b64(body["id"]))
@@ -70,6 +75,17 @@ class FakeAasServer:
                 if status in (201, 204):
                     fake.items.pop(key, None) if self.command == "DELETE" else fake.items.__setitem__(key, body)
                 self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def attach(self, path: str):
+                _, encoded, _, element, _ = path.strip("/").split("/")
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                fake.calls.append(f"{self.command} attachment")
+                known = ("submodels", encoded) in fake.items and self.command == "PUT"
+                if known:
+                    fake.attachments[(fake.items[("submodels", encoded)]["id"], urllib.parse.unquote(element))] = body
+                self.send_response(204 if known else 404)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -127,16 +143,16 @@ def test_registering_a_module_publishes_its_aas(service, aas_server, stoppering)
     url, registry = service
     profile = stoppering
     status, answer = send(url, profile)
-    assert status == 201 and answer["id_short"] == "StopperingModuleAAS" and not answer["unchanged"]
+    assert status == 201 and answer["id_short"] == "StopperingModule" and not answer["unchanged"]
     assert len(answer["submodels"]) == 7      # with the Capability Description, without what was built
     # Created on the AAS server: every submodel, then the shell.
     assert aas_server.calls.count("POST submodels") == 7 and aas_server.calls[-1] == "POST shells"
     shell = aas_server.items[("shells", b64(answer["id"]))]
     assert shell["assetInformation"]["globalAssetId"] == profile["global_asset_id"]
     # Kept by the service: the profile as sent and the AAS built from it.
-    assert get(f"{url}/profiles/StopperingModuleAAS/profile") == profile
-    assert [r["id_short"] for r in get(f"{url}/profiles")] == ["StopperingModuleAAS"]
-    assert get(f"{url}/profiles/StopperingModuleAAS/aas")["assetAdministrationShells"][0]["id"] == answer["id"]
+    assert get(f"{url}/profiles/StopperingModule/profile") == profile
+    assert [r["id_short"] for r in get(f"{url}/profiles")] == ["StopperingModule"]
+    assert get(f"{url}/profiles/StopperingModule/aas")["assetAdministrationShells"][0]["id"] == answer["id"]
 
     # The same profile again: answered from what is kept, nothing published.
     before = len(aas_server.calls)
@@ -148,12 +164,12 @@ def test_registering_a_module_publishes_its_aas(service, aas_server, stoppering)
               "submodelElements": [{"idShort": "ReadAt", "modelType": "Property", "valueType": "xs:string",
                                     "value": "2026-10-02T12:00:00+00:00"}]}
     with pytest.raises(urllib.error.HTTPError):
-        get(f"{url}/build/StopperingModuleAAS")
-    request = urllib.request.Request(f"{url}/build/StopperingModuleAAS", json.dumps(record).encode(), method="PUT",
+        get(f"{url}/build/StopperingModule")
+    request = urllib.request.Request(f"{url}/build/StopperingModule", json.dumps(record).encode(), method="PUT",
                                      headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as response:
-        assert json.loads(response.read()) == {"kept": "StopperingModuleAAS"}
-    assert get(f"{url}/build/StopperingModuleAAS") == record and len(aas_server.calls) == before
+        assert json.loads(response.read()) == {"kept": "StopperingModule"}
+    assert get(f"{url}/build/StopperingModule") == record and len(aas_server.calls) == before
 
     # A changed profile replaces the AAS.
     changed = json.loads(json.dumps(profile))
@@ -162,12 +178,30 @@ def test_registering_a_module_publishes_its_aas(service, aas_server, stoppering)
     assert status == 201 and renewed["digest"] != answer["digest"]
     assert aas_server.calls[before:].count("PUT submodels") == 7 and "POST submodels" not in aas_server.calls[before:]
 
-    request = urllib.request.Request(f"{url}/profiles/StopperingModuleAAS", method="DELETE")
+    request = urllib.request.Request(f"{url}/profiles/StopperingModule", method="DELETE")
     with urllib.request.urlopen(request, timeout=30) as response:
         assert len(json.loads(response.read())["published"]) == 8
     assert aas_server.items == {} and get(f"{url}/profiles") == []
     with pytest.raises(urllib.error.HTTPError):                    # the record goes with it
-        get(f"{url}/build/StopperingModuleAAS")
+        get(f"{url}/build/StopperingModule")
+
+
+def test_publishing_uploads_the_files_aas_model_ships(aas_server):
+    """A File naming a file aas-model ships (the AP2030 logo) has it uploaded as its attachment, so the server
+    serves it; a File naming anything else (a URL, a file uploaded on the server) is left as it is."""
+    from aas_model.attachments import packaged
+    from aas_model.resource_template.modules.submodels import AP2030_LOGO
+    logo = {"idShort": "CompanyLogo", "modelType": "File", "contentType": "image/png", "value": AP2030_LOGO}
+    nameplate = {"id": "urn:x:submodels/Nameplate", "idShort": "Nameplate", "modelType": "Submodel", "submodelElements": [
+        logo,
+        {"idShort": "Markings", "modelType": "SubmodelElementList", "value": [
+            {"modelType": "SubmodelElementCollection", "value": [{**logo, "idShort": "MarkingFile"}]}]},
+        {"idShort": "Manual", "modelType": "File", "contentType": "application/pdf", "value": "https://example.org/m.pdf"}]}
+    done = AasServer(aas_server.url).publish({"submodels": [nameplate], "assetAdministrationShells": []})
+    assert done == ["POST submodels urn:x:submodels/Nameplate", "ATTACH urn:x:submodels/Nameplate CompanyLogo",
+                    "ATTACH urn:x:submodels/Nameplate Markings[0].MarkingFile"]
+    uploaded = aas_server.attachments[("urn:x:submodels/Nameplate", "CompanyLogo")]
+    assert packaged(AP2030_LOGO) in uploaded and b'name="fileName"' in uploaded
 
 
 def test_the_skill_editor_has_the_capabilities_derived_anew(service, aas_server):
@@ -179,22 +213,25 @@ def test_the_skill_editor_has_the_capabilities_derived_anew(service, aas_server)
         assert send(url, profile)[0] == 201
 
     def derive() -> dict:
-        request = urllib.request.Request(f"{url}/capabilities/FillingModuleAAS", b"", method="POST")
+        request = urllib.request.Request(f"{url}/capabilities/FillingModule", b"", method="POST")
         with urllib.request.urlopen(request, timeout=60) as response:
             assert response.headers["Access-Control-Allow-Origin"] == "*"         # the web UI is another origin
             return json.loads(response.read())
 
     answer = derive()
-    assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == [("Filling", "Dispensing", None)]
+    assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == [("Filling", "Filling", None)]
     assert answer["stored"].endswith(": ")                                     # nothing changed, nothing put
-    edited = json.loads(gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()))
+    # Recorded before the skill was named after its capability and the AASs after their assets (21 Dec): as the editor
+    # saves it now.
+    edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1", gzip.decompress(
+        (Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8").replace('"Dispensing"', '"Filling"')))
     aas_server.items[("submodels", b64(edited["id"]))] = edited                 # as the skill editor saves it
     answer = derive()
-    assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == \
-           [("Filling", "Dispensing", None), ("Filling_DoubleDose", "DoubleDose", "AfterReconfiguration")]
+    assert sorted((c["idShort"], c["skill"], c.get("Availability") or "") for c in answer["capabilities"]) == \
+           [("Filling", "Filling", ""), ("Filling_DoubleDose", "DoubleDose", "AfterReconfiguration")]
     assert answer["stored"].endswith(": CapabilityDescription") and aas_server.calls[-1] == "PUT submodels"
     stored = aas_server.items[("submodels", b64(f"{profiles.identity(load(SPECS / 'filling.yaml'))[1]}/submodels/CapabilityDescription"))]
-    assert [box["idShort"] for box in stored["submodelElements"][0]["value"]] == ["Filling", "Filling_DoubleDose"]
+    assert sorted(box["idShort"] for box in stored["submodelElements"][0]["value"]) == ["Filling", "Filling_DoubleDose"]
 
 
 def test_checking_registers_nothing(service, aas_server):
@@ -220,7 +257,8 @@ def test_an_aas_that_breaks_the_ontology_is_refused(tmp_path, tiny, aas_server):
 
 
 def test_strict_refuses_what_the_ontology_does_not_describe(tmp_path, loose):
-    profile = {"aas_type": "ModuleTypeAAS", "id_short": "EmptyModuleAAS"}
+    # Derived from no type (as modreg's own modules still are): an empty module would not conform to the Module type.
+    profile = {"aas_type": "ModuleTypeAAS", "id_short": "EmptyModuleAAS", "derived_from": model.RESOURCE_TEMPLATE}
     registration = Registry(tmp_path / "lenient", loose).register(profile)
     assert len(registration.unknown) == len(registration.submodels) == 6       # the tiny ontology knows none of them
     with pytest.raises(Refused, match="is not in the ontology") as refused:
@@ -238,14 +276,14 @@ def test_an_unreachable_aas_server_refuses_the_registration(tmp_path):
 def test_the_command_line(service, tmp_path, capsys):
     url, _ = service
     assert main(["profile", "stoppering", "--target", "pi", "--out", str(tmp_path / "profiles")]) == 0
-    written = tmp_path / "profiles" / "StopperingModuleAAS.json"
+    written = tmp_path / "profiles" / "StopperingModule.json"
     assert json.loads(written.read_text(encoding="utf-8"))["aas_type"] == "Module"
     assert main(["build", str(written), "--out", str(tmp_path / "aas")]) == 0
-    assert len(json.loads((tmp_path / "aas" / "StopperingModuleAAS.json").read_text(encoding="utf-8"))["submodels"]) == 7
+    assert len(json.loads((tmp_path / "aas" / "StopperingModule.json").read_text(encoding="utf-8"))["submodels"]) == 7
     assert main(["register", str(written), "--service", url]) == 0
-    assert "registered: StopperingModuleAAS" in capsys.readouterr().out
+    assert "registered: StopperingModule" in capsys.readouterr().out
     assert main(["register", str(written), "--service", url]) == 0
-    assert "unchanged: StopperingModuleAAS" in capsys.readouterr().out
+    assert "unchanged: StopperingModule" in capsys.readouterr().out
 
 
 def test_modsync_registers_the_module_it_describes(service, aas_server, tmp_path, monkeypatch, capsys):
@@ -255,10 +293,10 @@ def test_modsync_registers_the_module_it_describes(service, aas_server, tmp_path
     monkeypatch.setattr("sys.argv", ["modsync", "describe", "stoppering", "--target", "pi", "--out", str(tmp_path / "aas"),
                                      "--register", url])
     modsync()
-    assert f"registration: registered StopperingModuleAAS at {url}" in capsys.readouterr().out
+    assert f"registration: registered StopperingModule at {url}" in capsys.readouterr().out
     # The module and, with it, the components whose skills it carries out.
     assert sorted(r["id_short"] for r in registry.registrations()) == [
-        "StopperingLinearAxisAAS", "StopperingModuleAAS", "StopperingPistonAAS"]
+        "StopperingLinearAxis", "StopperingModule", "StopperingPiston"]
     assert aas_server.calls[-1] == "POST shells"
 
 
@@ -279,26 +317,26 @@ def test_the_skill_editor_has_a_flow_checked_and_a_skill_planned(service, aas_se
     url, _ = service
     for profile in profiles.describe_all(load(SPECS / "filling.yaml"), "pi"):
         assert send(url, profile)[0] == 201
-    status, answer = post(f"{url}/check/FillingModuleAAS")
-    assert status == 200 and answer["skills"] == {"Dispensing": []}
-    # Dispensing as the editor holds it, without its first step (the needle down): dispensing then
+    status, answer = post(f"{url}/check/FillingModule")
+    assert status == 200 and answer["skills"] == {"Filling": []}
+    # Filling as the editor holds it, without its first step (the needle down): dispensing then
     # happens with the needle up, which the checker says, with what would fix it.
     skills_id = f"{profiles.identity(load(SPECS / 'filling.yaml'))[1]}/submodels/Skills"
     dispensing = next(e for e in aas_server.items[("submodels", b64(skills_id))]["submodelElements"]
-                      if e["idShort"] == "Dispensing")
+                      if e["idShort"] == "Filling")
     edited = json.loads(json.dumps(dispensing))
     steps = next(c for c in next(c for c in edited["value"] if c["idShort"] == "Start")["value"] if c["idShort"] == "Steps")
     steps["value"] = [s for s in steps["value"]
                       if not any(c["idShort"] == "Name" and c.get("value") == "NeedleDown" for c in s["value"])]
-    assert post(f"{url}/check/FillingModuleAAS", {"skill": {"value": []}})[0] == 400
-    status, answer = post(f"{url}/check/FillingModuleAAS", {"skill": edited})
-    assert status == 200 and list(answer["skills"]) == ["Dispensing"]
-    [finding] = answer["skills"]["Dispensing"]
-    assert finding["step"] == "Dispense" and finding["what"] == "needs LinearAxis_ActualPosition.Position >= 40.0, but it is 0.0"
+    assert post(f"{url}/check/FillingModule", {"skill": {"value": []}})[0] == 400
+    status, answer = post(f"{url}/check/FillingModule", {"skill": edited})
+    assert status == 200 and list(answer["skills"]) == ["Filling"]
+    [finding] = answer["skills"]["Filling"]
+    assert finding["step"] == "Dispense" and finding["what"] == "needs FillingLinearAxis.Position >= 40.0, but it is 0.0"
     assert finding["fix"] == ["MoveAxis(Position=40.0)"]
     # A skill planned and described on the server, then checked there with the others. Its values as
     # the skill editor may send them (text; one not given); what the module offers is derived anew.
-    status, answer = post(f"{url}/plan/FillingModuleAAS", {"capability": "Filling", "results": ["FillWeight"], "name": "FillTwo",
+    status, answer = post(f"{url}/plan/FillingModule", {"capability": "Filling", "results": ["FillWeight"], "name": "FillTwo",
                                                           "values": {"FillVolume": "2.0", "ContainerType": "vial", "GraspDiameter": None},
                                                           "write": True})
     assert status == 200 and [s["skill"] for s in answer["steps"]] == ["MoveAxis", "Dispense", "Home", "Weigh"]
@@ -310,9 +348,9 @@ def test_the_skill_editor_has_a_flow_checked_and_a_skill_planned(service, aas_se
     volume = next(v for p in next(c for c in two["value"] if c["idShort"] == "PropertySet")["value"] if p["idShort"] == "FillVolume"
                   for v in p["value"] if v["idShort"] == "Value")
     assert (volume["modelType"], volume.get("valueType"), volume.get("value")) == ("Property", "xs:double", "2.0")
-    status, answer = post(f"{url}/check/FillingModuleAAS")
-    assert answer["skills"] == {"Dispensing": [], "FillTwo": []}
-    assert post(f"{url}/plan/FillingModuleAAS", {"capability": "Filling", "values": {"FillVolume": 2.0},
+    status, answer = post(f"{url}/check/FillingModule")
+    assert answer["skills"] == {"Filling": [], "FillTwo": []}
+    assert post(f"{url}/plan/FillingModule", {"capability": "Filling", "values": {"FillVolume": 2.0},
                                                  "results": ["Nothing"]})[0] == 422
 
 
@@ -335,11 +373,11 @@ def test_the_web_ui_asks_which_resources_offer_what_a_step_requires(service, aas
     assert status == 200, answer
     [found] = answer["matches"]                              # the product offers nothing: not answered
     assert (found["aasId"], found["availability"], found["reconfigure"]) == (module, "Now", [])
-    assert found["capabilities"][0]["realizedBy"][0]["keys"][-1]["value"] == "Dispensing"
+    assert found["capabilities"][0]["realizedBy"][0]["keys"][-1]["value"] == "Filling"
     assert "FillVolume: required 2.0, offered 0.5–10.0 mL" in found["reasons"]
     assert answer["candidates"] == [module]
     assert answer["requirement"] == {"capability": "Filling", "values": {"FillVolume": 2.0, "ContainerType": "vial"}}
-    # The recipe's 12 mL in place of the required 2: Dispensing does not take it.
+    # The recipe's 12 mL in place of the required 2: Filling does not take it.
     twelve = {"name": "FillVolume", "semanticIds": [f"{LAB}/FillVolume"], "value": "12", "unit": "mL", "dataType": "xs:double"}
     status, answer = post(f"{url}/match", {"requirements": [step], "parameters": [twelve], "aasIds": [module, "nowhere"]})
     assert answer["matches"][0]["status"] == "mismatch" and answer["requirement"]["values"]["FillVolume"] == 12.0
@@ -358,7 +396,7 @@ def test_a_narrower_capability_is_planned_and_skills_are_checked_against_a_requi
     """What the process planner's Match and plan asks (6 Nov): which classes a required one narrows
     (BottomUpFilling is a Filling, so a module offering Filling is the one to plan it on); a plan for it
     there, the needle rising alongside the dose; and whether the module's skills keep what it requires
-    (Dispensing does not: the needle stays at 40 mm and the syringe's bottom is 59 mm down)."""
+    (Filling does not: the needle stays at 40 mm and the syringe's bottom is 59 mm down)."""
     pytest.importorskip("gtpyhop")
     url, _ = service
     for profile in profiles.describe_all(load(SPECS / "filling.yaml"), "pi"):
@@ -368,17 +406,17 @@ def test_a_narrower_capability_is_planned_and_skills_are_checked_against_a_requi
                                                "lineage": ["BottomUpFilling", "Filling"], "results": ["FillWeight"]}
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(f"{url}/vocabulary/Nothing")
-    status, answer = post(f"{url}/plan/FillingModuleAAS", {"capability": "BottomUpFilling", "values": SYRINGE, "results": ["FillWeight"]})
+    status, answer = post(f"{url}/plan/FillingModule", {"capability": "BottomUpFilling", "values": SYRINGE, "results": ["FillWeight"]})
     assert status == 200, answer
     assert [(s["skill"], s.get("along")) for s in answer["steps"]] == [
         ("MoveAxis", None), ("Dispense", None), ("MoveAxis", "Dosing"), ("Home", None), ("Weigh", None)]
     assert "parallel" in answer["flow"][1]
     # The needle at 40 mm starts 19 mm above the liquid and ends 12.6 mm in it: both bounds broken.
-    status, answer = post(f"{url}/check/FillingModuleAAS", {"capability": "BottomUpFilling", "values": SYRINGE})
-    assert status == 200 and [(f["step"], f["what"]) for f in answer["skills"]["Dispensing"]] == [
+    status, answer = post(f"{url}/check/FillingModule", {"capability": "BottomUpFilling", "values": SYRINGE})
+    assert status == 200 and [(f["step"], f["what"]) for f in answer["skills"]["Filling"]] == [
         ("Dispense", "BottomUpFilling keeps OutletImmersion >= -2.0, but it comes to -19.0"),
         ("Dispense", "BottomUpFilling keeps OutletImmersion <= 3.0, but it comes to 12.576")]
-    assert post(f"{url}/check/FillingModuleAAS", {"capability": "Nothing", "values": {}})[0] == 422
+    assert post(f"{url}/check/FillingModule", {"capability": "Nothing", "values": {}})[0] == 422
 
 
 def test_the_planner_has_the_process_aas_of_a_product_written(service, aas_server):
@@ -395,14 +433,14 @@ def test_the_planner_has_the_process_aas_of_a_product_written(service, aas_serve
     finally:
         sys.path.remove(str(EXAMPLES))
     url, registry = service
-    for env in [system, *resources.values(), planned(products["Vial2mLAAS"], BOUND)]:
+    for env in [system, *resources.values(), planned(products["Vial2mL"], BOUND)]:
         registry.server.publish(env)
-    status, answer = post(f"{url}/process/Vial2mLAAS")
+    status, answer = post(f"{url}/process/Vial2mL")
     assert status == 200, answer
-    assert answer["idShort"] == "Vial2mLOnFillingLineAAS" and answer["result"] == "Fits" and answer["findings"] == []
+    assert answer["idShort"] == "Vial2mLOnFillingLine" and answer["result"] == "Fits" and answer["findings"] == []
     held = aas_server.items[("shells", b64(answer["process"]))]
-    assert held["idShort"] == "Vial2mLOnFillingLineAAS"
+    assert held["idShort"] == "Vial2mLOnFillingLine"
     # A product whose recipe is bound to nothing yet has no process AAS.
-    registry.server.publish(products["Cartridge3mLAAS"])
-    status, answer = post(f"{url}/process/Cartridge3mLAAS")
+    registry.server.publish(products["Cartridge3mL"])
+    status, answer = post(f"{url}/process/Cartridge3mL")
     assert status == 422 and "no step" in answer["reasons"][0]

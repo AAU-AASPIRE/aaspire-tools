@@ -16,6 +16,7 @@ one test suite, one version.
 | <img src=".github/icons/modsync.png" alt="" width="40"> | `modsync` | Reconfiguration | Keeps a running IEC 61499 program in step with its AAS: reads it back over the management protocol, verifies, changes it online and records what was built |
 | <img src=".github/icons/modlink.png" alt="" width="40"> | `modlink` | Integration | Runs a module's skills over its OPC UA server, as an orchestrator does, with the interface read from the module's AAS |
 | <img src=".github/icons/modpy.png" alt="" width="40"> | `modpy` | Execution | Runs a module in Python instead of IEC 61499, with the same OPC UA interface and state machines, for devices FORTE does not reach: the KUKA robots over the C3 Bridge, their grippers over TCP, each simulated until driven live. Serves the modules' service (health, position) as a Pi's does. `modpy camera` runs an inspection module's camera beside its FORTE: takes the image, judges it, serves the verdict over Modbus and sends the image to an S3 store |
+| | `modorder` | Execution | The order manager (plan D56): takes orders for product AASs, plans each order's Process AAS (the precedence graph) from the product's Bill of Process and the order's nests with pddl-planner, releases it to bt-controller and follows it to its end; the order is kept in its Order AAS; sampling per order |
 
 ## Install and test
 
@@ -36,17 +37,18 @@ Run from a line's repository (the module specs in `cell/modules`, e.g. the asept
 ```powershell
 python -m modgen                                                        # every cell/modules/*.yaml -> cell/control/<project>
 python -m modreg profile filling --target pi                            # the profiles of a module and its components -> profiles/
-python -m modreg build profiles/FillingModuleAAS.json                   # the AAS a profile describes -> aas/
-python -m modreg check profiles/FillingModuleAAS.json --ontology ../ontologies/ARSO
+python -m modreg build profiles/FillingModule.json                   # the AAS a profile describes -> aas/
+python -m modreg check profiles/FillingModule.json --ontology ../ontologies/ARSO
 python -m modreg serve --ontology ../ontologies/ARSO --basyx http://localhost:8081 --discover   # the registration and skill service, :8090
 python -m modplan plan aas/ --capability Filling --value FillVolume=2.0 --name PlannedFilling --write
 python -m modplan export aas/ --capability Filling --value FillVolume=2.0 --as hddl --out planning/   # for ENHSP, Aries ([planners])
-python -m modsync pull --host 172.20.100.181                             # which module is this, and how does it drift from its spec?
-python -m modsync reconfigure http://localhost:8081 --shell FillingModuleAAS --dry-run   # bring the module to its AAS
+python -m modsync pull --host 192.168.0.203                             # which module is this, and how does it drift from its spec?
+python -m modsync reconfigure http://localhost:8081 --shell FillingModule --dry-run   # bring the module to its AAS
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840   # simulated
 python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated
 python -m modpy camera cell/modules/inspection.yaml --simulate                                         # the inspection module's camera, drawn vials
 python -m modreg manifest loading --with unloading scrapping --host 172.20.100.172                     # one manifest for a host serving several modules
+python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000 --store http://localhost:7878   # the order manager, :8096 (8095 is the agents' orders)
 ```
 
 ```python

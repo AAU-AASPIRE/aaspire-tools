@@ -19,8 +19,8 @@ import re
 LIBRARY = {
     "MOD_Occupation": "Who may command the module. A client first calls the OPC UA method Occupy with a session "
                       "id it chose; until it calls Release, only commands carrying that session id are accepted. "
-                      "Publishes Occupied (never the id) and tells every block of the module who the owner is.",
-    "MOD_OccupationIds": "Builds the OPC UA addresses (Occupy, Release, Occupied) and the local channel names of the "
+                      "Publishes Occupied and OccupiedBy (the owner's session id, empty when free) and tells every block of the module who the owner is.",
+    "MOD_OccupationIds": "Builds the OPC UA addresses (Occupy, Release, Occupied, OccupiedBy) and the local channel names of the "
                          "occupation from the module's name and OPC UA root.",
     "MOD_OccupationLogic": "Decides Occupy and Release: occupy when free (or again by the owner), release only by the "
                            "owner, and answer Accepted or an error code.",
@@ -71,6 +71,9 @@ LIBRARY = {
                   "once (only the module's owner; Start only with the module in Execute, the skill not running, the "
                   "values in range and the equipment free) and passes an accepted command on to SKILL_Control, as a "
                   "parent's command is passed on.",
+    "SKILL_StartAnswer": "Holds a client's accepted Start until the run it started ends, then answers it with the "
+                         "outcome, so that Start is a synchronous call (an action, D9); a refused Start is answered at "
+                         "once.",
     "SKILL_FailMerge": "Joins two failure events (with their error codes) into one, because a data input can only be "
                        "wired once.",
     "SKILL_Merge": "Where the two branches of a decision meet again: either branch's end goes on.",
@@ -142,7 +145,8 @@ INSIDE = {
         "Port": "The equipment as this skill sees it (EP_): its state in (to the contract), the commands from the run "
                 "(over the adapter AEquipment).",
         "UaStart": "The OPC UA method Start: a client's call arrives here with its session id and the parameters; "
-                   "Control's answer (Accepted, ErrorID) goes back to the client.",
+                   "Control's answer (Accepted, ErrorID, the results) goes back to the client: at once when the "
+                   "Start is refused, when the run ends when it is accepted.",
         "PubParams": "Writes the parameter values of the current run to OPC UA (Parameters/...).",
         "PubResults": "Writes the skill's results to OPC UA (Results/...) when a run succeeds.",
     },
@@ -177,6 +181,7 @@ INSIDE = {
         "PubOwner": "Tells every block of the module the owner, on the owner channel.",
         "SubQuery": "Answers a block that asks who the owner is (at its start).",
         "PubUa": "Writes Occupation/Occupied to OPC UA.",
+        "PubOwnerUa": "Writes Occupation/OccupiedBy (the owner's session) to OPC UA.",
     },
     "MOD_StateManager": {
         "Ids": "Builds the OPC UA addresses and channel names from the module's name.",
@@ -200,8 +205,9 @@ INSIDE = {
         "SubModeQuery": "Answers a block that asks for the unit mode (at its start).",
     },
     "SKILL_Core": {
-        "Gate": "Decides a client's Start, Stop, Abort and Reset and answers it; passes accepted ones, and the "
-                "parent's commands, on to Control.",
+        "Gate": "Decides a client's Start, Stop, Abort and Reset and answers it (an accepted Start through "
+                "Answer); passes accepted ones, and the parent's commands, on to Control.",
+        "Answer": "Holds a client's accepted Start until the run ends, then answers it with the outcome.",
         "Control": "The skill's state machine (SKILL_Control).",
         "Owner": "Knows who occupies the module: only the owner may command the skill over OPC UA.",
         "Mode": "Knows the module's state: a client may start the skill only in Execute; the skill stops when the "
@@ -342,7 +348,8 @@ def comment_sequence(net, path: str, spec, root: str, trail: list[str]) -> None:
                     "offers Stop, Abort and Reset there, starts Execute and runs Stop when the skill is stopped.")
         elif typ.startswith("SERVER_"):
             text = (f"The OPC UA method Start of {trail[0]}: a client's call (session id and parameters) arrives "
-                    "here; the parameters are checked, then Control answers Accepted or an error code.")
+                    "here; the parameters are checked, then Control answers: an error code at once when it refuses, "
+                    "else the outcome and the results when the run ends.")
         elif typ.startswith("SKILL_Param_"):
             limits = ", ".join(f"{k} {v}" for k, v in given.items() if k in ("Lower", "Upper"))
             text = (f"The parameter {name} of {trail[0]}: default {given.get('Default', '')}"

@@ -8,6 +8,7 @@ project: StopperingModule
 package: stoppering
 opcua_root: /Objects/Stoppering
 modbus: {host: 127.0.0.1, port: 1503, unit: 1, poll_ms: 10}   # 4diac/tools/module_sim.py
+aas: {derived_from: StopperingModule}   # its AAS: of aas-model's Type AAS StopperingModule (asset type its class)
 
 targets:
   pc: {host: localhost, io: modbus}

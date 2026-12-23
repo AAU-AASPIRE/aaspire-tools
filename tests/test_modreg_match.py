@@ -69,7 +69,7 @@ def aas(name: str, *containers: dict, held_in: str = "OfferedCapabilities") -> d
                               "value": list(containers)}]}]}
 
 
-def filling(name="Filling", skill="Dispensing", high=10.0, after=False, constrained=False, meaning="Filling", aas_="filling"):
+def filling(name="Filling", skill="Filling", high=10.0, after=False, constrained=False, meaning="Filling", aas_="filling"):
     return container(aas_, name, meaning, [element("FillVolume", unit="mL", low=0.5, high=high),
                                            element("ContainerType", kind="xs:string", items=["vial", "syringe"]),
                                            element("AbsoluteFillError", 0.05, "mL")], skill=skill, after=after, constrained=constrained)
@@ -115,6 +115,51 @@ def test_a_required_property_against_the_offered_one(wanted, given, status):
     assert compare(wanted, given).status == status
 
 
+@pytest.mark.parametrize("how, wanted, given, status", [
+    ("Setting", ("1", "3"), ("0.5", "10"), "match"),            # every value it may be set to is offered
+    ("Setting", ("1", "12"), ("0.5", "10"), "mismatch"),
+    ("Guarantee", ("0", "0.1"), ("0", "0.05"), "match"),        # what it achieves stays within what is allowed
+    ("Guarantee", ("0", "0.1"), ("0", "0.2"), "mismatch"),
+    ("Setting", ("1", "3"), ("10", "0.5"), "unknown"),          # an invalid range
+    (None, ("1", "3"), ("0.5", "10"), "unknown"),               # the vocabulary gives no direction
+])
+def test_two_ranges_compare_by_what_the_property_is(how, wanted, given, status):
+    assert compare(prop("range", low=wanted[0], high=wanted[1]), prop("range", low=given[0], high=given[1]), how).status == status
+
+
+def test_a_capability_is_known_by_its_element_whatever_else_its_semantic_id_says():
+    offering = aas("filling", filling())
+    capability = offering["submodels"][0]["submodelElements"][0]["value"][0]["value"][0]
+    for own in (ref("http://www.w3id.org/aau-ra/cssx#Filling"), None):
+        capability["semanticId"] = own
+        assert [c.name for c in offered(offering)] == ["Filling"]
+
+
+def test_a_single_value_compares_by_what_the_property_is_too():
+    assert compare(prop(value="0.05"), prop("range", low="0", high="0.1"), "Guarantee").status == "unknown"
+    assert compare(prop(value="0.1"), prop(value="0.05"), "Guarantee").status == "unknown"      # better or worse: not said
+    assert compare(prop(value="0.1"), prop(value="0.1"), "Guarantee").status == "match"
+    assert compare(prop("range", low="1", high="5"), prop(value="2"), "Setting").status == "mismatch"     # 1 to 5 is asked
+
+
+def test_each_check_names_the_property_it_is_about():
+    pytest.importorskip("rdflib")
+    wanted = aas("vial", container("vial", "Filling", "Filling", [element("Density", 1.0, "g/mL"), element("FillVolume", 20.0, "mL"),
+                                                                  element("ContainerType", "vial", kind="xs:string")],
+                                   role="Required", held_in="RequiredCapabilities"), held_in="RequiredCapabilities")
+    [found] = evaluate(need(wanted), offered(aas("filling", filling())))
+    assert [(local(c.required.meaning), c.status) for c in found.checks] == [("FillVolume", "mismatch"), ("ContainerType", "match")]
+
+
+def test_a_result_and_a_material_are_not_asked_of_a_resource():
+    pytest.importorskip("rdflib")
+    wanted = aas("vial", container("vial", "Filling", "Filling", [element("FillVolume", 2.0, "mL"), element("Density", 1.0, "g/mL"),
+                                                                  element("FillWeight", unit="g", low=1.9, high=2.1)],
+                                   role="Required", held_in="RequiredCapabilities"), held_in="RequiredCapabilities")
+    [found] = match([need(wanted)], [aas("filling", filling())])
+    assert found.status == "match" and len(found.reasons) == 1
+
+
 def test_a_property_the_offer_says_nothing_about_is_unknown_and_said_so():
     check = compare(prop(value="2"), None)
     assert (check.status, check.why, check.reason) == ("unknown", "undescribed", "FillVolume: property not described by the station")
@@ -128,14 +173,14 @@ def test_a_resource_matches_with_the_capability_and_its_skill():
     [found] = match([need()], [aas("filling", filling())])
     assert (found.aas_id, found.status, found.availability, found.reconfigure) == ("filling", "match", NOW, [])
     assert [c.name for c in found.capabilities] == ["Filling"]
-    assert found.capabilities[0].realized_by[0]["keys"][-1]["value"] == "Dispensing"
+    assert found.capabilities[0].realized_by[0]["keys"][-1]["value"] == "Filling"
     # The web UI's names.
     assert set(found.json()) == {"aasId", "status", "reasons", "capabilities", "availability", "reconfigure"}
     assert found.json()["capabilities"][0]["properties"][1]["values"] == ["vial", "syringe"]
 
 
 def test_one_offered_now_comes_before_one_offered_after_a_reconfiguration():
-    # 12 mL: Dispensing (up to 10 mL) does not take it; a described DoubleDose (up to 20 mL) would.
+    # 12 mL: Filling (up to 10 mL) does not take it; a described DoubleDose (up to 20 mL) would.
     twelve = Parameter("FillVolume", [f"{LAB}/FillVolume"], "12", "mL", "xs:double")
     module = aas("filling", filling(), filling("Filling_DoubleDose", "DoubleDose", 20.0, after=True))
     [found] = match([need()], [module], [twelve])

@@ -13,12 +13,15 @@ the reasons:
   value lies in a required range (at most so much fill error), or one of an offered list's does. A
   range against a range is unknown, and so is an offered property without a value: a state the
   capability's constraints are about. Numbers compare as numbers; strings, booleans and URIs as
-  written.
+  written. How the vocabulary says the property is compared (lab:comparedAs, plan D76) gives two
+  ranges a direction: a Setting's required range lies within the offered one, a Guarantee's offered
+  range within the required one. A Result (a fill weight) and a Material (a density) are not asked
+  of a resource at all.
 - **A capability** (``evaluate``): each offered capability of the required meaning, every required
   property against the offered one of its meaning, a recipe parameter of that meaning in place of a
   required value. Mismatch if a property is outside, unknown if one cannot be compared or either
-  capability states constraints (a ConstraintSet, a composition, a generalization: the planner's
-  checker runs those in time, not this), else match. ``narrower``: an offered class that narrows the
+  capability states constraints (a ConstraintSet: the planner's checker runs those in time, not
+  this), else match; what a capability is composed of or generalized by constrains nothing. ``narrower``: an offered class that narrows the
   required one counts too (a module that fills bottom-up fills), after one of the class itself.
 - **A resource** (``match``): per required capability the best of its offers (a match before an
   unknown before a mismatch, one offered now before one offered after a reconfiguration), whether
@@ -51,7 +54,9 @@ TEXT = {"xs:string", "xs:boolean", "xs:anyURI"}
 DATA = {"Property", "Range", "SubmodelElementList"}
 NOW, AFTER = "Now", "AfterReconfiguration"
 RANK = {"match": 0, "unknown": 1, "mismatch": 2}
-CONSTRAINING = ("ConstraintSet", "ComposedOfSet", "GeneralizedBySet")
+CONSTRAINING = ("ConstraintSet",)
+SETTING, GUARANTEE, CHARACTERISTIC = "Setting", "Guarantee", "Characteristic"      # lab:comparedAs
+NOT_COMPARED = {"Result", "Material"}
 CONSTRAINED = "Additional constraints need evaluation"
 
 
@@ -168,7 +173,7 @@ class Capability:
     name: str
     meanings: list[str]
     properties: list[Property] = field(default_factory=list)
-    constrained: bool = False                # it states constraints, a composition or a generalization
+    constrained: bool = False                # it states constraints (a ConstraintSet)
     role: str = "NotAssigned"
     availability: str = NOW                  # AfterReconfiguration: its skill is described, not built
     realized_by: list[dict] = field(default_factory=list)      # model references to the skills
@@ -191,8 +196,7 @@ def _keys(reference: dict | None) -> list[str]:
 def read(container: dict, aas_id: str = "", submodel: str = "", held_in: str = "") -> Capability | None:
     """The capability of a capability container (None if it holds none); ``aas_id``, ``submodel``
     (its id) and ``held_in`` (its capability set) say where it is, for the reference to it."""
-    capability = next((c for c in children(container) if c.get("modelType") == "Capability"
-                       and semantic_id(c) == idta("Capability")), None)
+    capability = next((c for c in children(container) if c.get("modelType") == "Capability"), None)
     if capability is None:
         return None
     marks = capability.get("qualifiers") or []
@@ -263,14 +267,16 @@ class Check:
     status: str
     detail: str
     why: str = ""
+    required: Property | None = field(default=None, compare=False, repr=False)      # the property asked for
 
     @property
     def reason(self) -> str:
         return f"{self.name}: {self.detail}"
 
 
-def compare(required: Property, offered: Property | None) -> Check:
-    """A required property against the offered property of its meaning (see the module's text)."""
+def compare(required: Property, offered: Property | None, compared_as: str | None = None) -> Check:
+    """A required property against the offered property of its meaning (see the module's text);
+    ``compared_as``: how the vocabulary says it is compared, None where it does not."""
     def unknown(why: str, detail: str) -> Check:
         return Check(required.name, "unknown", detail, why)
     if not required.meaning or offered is None:
@@ -283,7 +289,23 @@ def compare(required: Property, offered: Property | None) -> Check:
         return unknown("unit", "units differ; conversion has not been verified")
     kinds = (required.kind, offered.kind)
     if required.value_type in NUMERIC and offered.value_type in NUMERIC:
-        if kinds in (("value", "range"), ("range", "value")):
+        if kinds[0] == "value" and compared_as == GUARANTEE and not (kinds[1] == "value" and finite(required.value) is not None
+                                                                     and finite(required.value) == finite(offered.value)):
+            return unknown("rule", "a guarantee is required as a range, which what is offered lies in")
+        if kinds[0] == "range" and kinds[1] != "range" and compared_as == SETTING:
+            # Every value of the range may be asked for: values one by one cover it only where it is one value.
+            low, high = finite(required.min), finite(required.max)
+            given = [finite(v) for v in (offered.values if kinds[1] == "values" else [offered.value])]
+            if None in (low, high, *given) or low > high:
+                return unknown("invalid", "invalid numeric value or range")
+            matches = low == high and low in given
+        elif kinds == ("range", "range") and compared_as in (SETTING, GUARANTEE):
+            inner, outer = (required, offered) if compared_as == SETTING else (offered, required)
+            values = [finite(v) for v in (outer.min, inner.min, inner.max, outer.max)]
+            if None in values or values[1] > values[2] or values[0] > values[3]:
+                return unknown("invalid", "invalid numeric range")
+            matches = values[0] <= values[1] and values[2] <= values[3]
+        elif kinds in (("value", "range"), ("range", "value")):
             value, low, high = ((required.value, offered.min, offered.max) if kinds[0] == "value"
                                 else (offered.value, required.min, required.max))
             values = [finite(value), finite(low), finite(high)]
@@ -350,6 +372,12 @@ def _vocabulary():
 
 
 @functools.cache
+def compared_as(meaning: str) -> str | None:
+    """How the lab's vocabulary says a property is compared (lab:comparedAs), None where it does not."""
+    return _vocabulary().compared_as(local(meaning)) if meaning.startswith(LAB) else None
+
+
+@functools.cache
 def lineage(name: str) -> tuple[str, ...]:
     """A capability class and the classes of the lab's vocabulary it narrows, nearest first
     (BottomUpFilling, Filling)."""
@@ -397,9 +425,13 @@ def evaluate(requirement: Capability, offers: Iterable[Capability], parameters: 
             continue
         checks = []
         for prop in requirement.properties:
+            how = compared_as(prop.meaning)
+            if how in NOT_COMPARED:
+                continue
             given = effective(prop, parameters)
-            checks.append(given if isinstance(given, Check)
-                          else compare(given, next((p for p in offer.properties if p.meaning == prop.meaning), None)))
+            check = (given if isinstance(given, Check)
+                     else compare(given, next((p for p in offer.properties if p.meaning == prop.meaning), None), how))
+            checks.append(replace(check, required=prop))
         constrained = requirement.constrained or offer.constrained
         status = ("mismatch" if any(c.status == "mismatch" for c in checks) else
                   "unknown" if constrained or any(c.status == "unknown" for c in checks) else "match")

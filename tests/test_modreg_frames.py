@@ -1,4 +1,4 @@
-"""Where things are: a module's base, mounts, end effectors and points as coordinates in
+"""Where things are: a module's base, axis origins, end effectors and points as coordinates in
 its Variables, each relative to another by reference, composed up to the planar table's base."""
 import math
 from pathlib import Path
@@ -38,23 +38,25 @@ def test_poses_compose_and_invert():
 def test_a_modules_coordinates_are_where_its_spec_says():
     envs = [model.build(p) for p in profiles.describe_all(load(SPECS / "filling.yaml"), "pi")]
     found = coordinates(envs[0])
-    assert list(found) == ["ModuleBase", "LinearAxisMount", "LinearAxis", "Transfer", "Fill"]
+    assert list(found) == ["ModuleBase", "LinearAxisOrigin", "LinearAxis", "Transfer", "Fill"]
     transfer = found["Transfer"]
     assert transfer["semanticId"]["keys"][0]["value"] == f"{BASE}/variables/Coordinate/1/0"
     assert transfer["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/TransferPoint"
     assert at(transfer, "X")["semanticId"]["keys"][0]["value"] == "https://admin-shell.io/idta/cds/xframe/1"
     assert {q["type"]: q["value"] for q in at(transfer, "Yaw")["qualifiers"]} == {"Unit": "deg"}
+    origin = found["LinearAxisOrigin"]
+    assert origin["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/AxisOrigin"
     spec = load(SPECS / "filling.yaml")
     point = spec.points["Transfer"].location
-    assert close(where(envs, "FillingModuleAAS", "Transfer").position, (point.x, point.y, point.z))
+    assert close(where(envs, "FillingModule", "Transfer").position, (point.x, point.y, point.z))
     # Not placed yet: the module's base is the root of its own tree.
-    assert chain(envs, "FillingModuleAAS", "Transfer")[-1] == ("FillingModuleAAS", "ModuleBase")
-    # The needle: its mount is fixed (Z down the stroke), the end effector follows the axis' position.
+    assert chain(envs, "FillingModule", "Transfer")[-1] == ("FillingModule", "ModuleBase")
+    # The needle: its origin is fixed (Z down the stroke), the end effector follows the axis' position.
     needle = found["LinearAxis"]
     assert at(needle, "ZSource")["value"]["keys"][-1]["value"] == "LinearAxis_ActualPosition"
-    mount = where(envs, "FillingModuleAAS", "LinearAxisMount")
-    at_fill = mount @ Pose.of(z=40.0)                                    # the axis 40 mm down: in the vial
-    assert close(at_fill.position, where(envs, "FillingModuleAAS", "Fill").position)
+    origin = where(envs, "FillingModule", "LinearAxisOrigin")
+    at_fill = origin @ Pose.of(z=40.0)                                    # the axis 40 mm down: in the vial
+    assert close(at_fill.position, where(envs, "FillingModule", "Fill").position)
     # No point is a part: the bill of material has the components only.
     nodes = children(at(submodel(envs[0], "HierarchicalStructures"), "EntryNode"))
     assert [n["idShort"] for n in nodes] == ["LinearAxis", "Pump", "Scale"] and all("Frame" not in str(n) for n in nodes)
@@ -70,11 +72,11 @@ def test_a_module_put_on_the_table_reports_where_its_base_is():
     placed = place(envs[0], "ModuleBase", ("urn:t", "TableBase"), Location(x=240.0, y=720.0, rz=180.0))
     assert coordinates(envs[0])["ModuleBase"] != coordinates(placed)["ModuleBase"]          # a copy
     world = [table, placed]
-    pose = where(world, "FillingModuleAAS", "Transfer")                       # the module turned to face in
+    pose = where(world, "FillingModule", "Transfer")                       # the module turned to face in
     assert close(pose.position, (240.0, 660.0, 0.0)) and math.isclose(abs(pose.heading), 0.0, abs_tol=1e-6)
-    assert close(relative(world, ("T", "TableBase"), ("FillingModuleAAS", "Transfer")).position, pose.position)
+    assert close(relative(world, ("T", "TableBase"), ("FillingModule", "Transfer")).position, pose.position)
     with pytest.raises(KeyError):
-        where(world, "FillingModuleAAS", "Nowhere")
+        where(world, "FillingModule", "Nowhere")
 
 
 @pytest.fixture(scope="module")
@@ -94,7 +96,7 @@ def test_every_coordinate_of_the_line_is_in_one_tree(line_envs):
     """Rooted at the table's base: no other root, no circle."""
     roots = {chain(line_envs, env["assetAdministrationShells"][0]["idShort"], name)[-1]
              for env in line_envs for name in coordinates(env)}
-    assert roots == {("PlanarTableAAS", "TableBase")}
+    assert roots == {("PlanarTable", "TableBase")}
 
 
 def test_the_stations_are_the_simulated_tables(line_envs):

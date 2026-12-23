@@ -361,13 +361,14 @@ def make_occupation(p: Project):
     root = cat("UaRoot", lit("/Occupation/"))
     Simple(p, LIB, "MOD_OccupationIds", "OPC UA and local channel IDs of the occupation",
            {"INIT": (["Module", "UaRoot"], "EInit")},
-           {"INITO": (["IdOccupy", "IdRelease", "IdPub", "IdOwner", "IdQuery"], "EInit")},
+           {"INITO": (["IdOccupy", "IdRelease", "IdPub", "IdPubOwner", "IdOwner", "IdQuery"], "EInit")},
            {"Module": "WSTRING", "UaRoot": "WSTRING"},
-           {"IdOccupy": "WSTRING", "IdRelease": "WSTRING", "IdPub": "WSTRING", "IdOwner": "WSTRING",
-            "IdQuery": "WSTRING"},
+           {"IdOccupy": "WSTRING", "IdRelease": "WSTRING", "IdPub": "WSTRING", "IdPubOwner": "WSTRING",
+            "IdOwner": "WSTRING", "IdQuery": "WSTRING"},
            {"INIT": (f"IdOccupy := {ua('CREATE_METHOD', root, lit('Occupy'))};\n"
                      f"IdRelease := {ua('CREATE_METHOD', root, lit('Release'))};\n"
                      f"IdPub := {ua('WRITE', root, lit('Occupied'))};\n"
+                     f"IdPubOwner := {ua('WRITE', root, lit('OccupiedBy'))};\n"
                      f"IdOwner := {loc('Module', 'owner')};\nIdQuery := {loc('Module', 'owner', 'query')};", "INITO")},
            folder="Module/Base").write()
     e = ERRORS["NotPermitted"]
@@ -393,7 +394,7 @@ def make_occupation(p: Project):
 
     c = Composite(p, LIB, "MOD_Occupation",
                   "Module occupation: OPC UA methods Occupy(Session) and Release(Session) answer [Accepted, ErrorID]; "
-                  "publishes Occupied (never the session ID) and shares the owner on a local channel",
+                  "publishes Occupied and OccupiedBy (the owner's session, empty when free) and shares the owner on a local channel",
                   {"INIT": (["Module", "UaRoot", "UaEnable"], "EInit")}, {"INITO": ([], "EInit")},
                   {"Module": "WSTRING", "UaRoot": "WSTRING", "UaEnable": "BOOL"}, {}, folder="Module")
     c.fb("Ids", q("MOD_OccupationIds"))
@@ -403,13 +404,15 @@ def make_occupation(p: Project):
     c.fb("PubOwner", p.publish(1), QI="TRUE")
     c.fb("SubQuery", p.subscribe(0), QI="TRUE")
     c.fb("PubUa", p.publish(1))
-    c.chain("INIT", ["Ids", "Occupy", "Release", "PubOwner", "SubQuery", "PubUa"], ["PubUa.REQ", "INITO"])
+    c.fb("PubOwnerUa", p.publish(1))
+    c.chain("INIT", ["Ids", "Occupy", "Release", "PubOwner", "SubQuery", "PubUa", "PubOwnerUa"], ["PubOwnerUa.REQ", "INITO"])
     c.da("Module", "Ids.Module")
     c.da("UaRoot", "Ids.UaRoot")
-    c.da("UaEnable", "Occupy.QI", "Release.QI", "PubUa.QI")
+    c.da("UaEnable", "Occupy.QI", "Release.QI", "PubUa.QI", "PubOwnerUa.QI")
     c.da("Ids.IdOccupy", "Occupy.ID")
     c.da("Ids.IdRelease", "Release.ID")
     c.da("Ids.IdPub", "PubUa.ID")
+    c.da("Ids.IdPubOwner", "PubOwnerUa.ID")
     c.da("Ids.IdOwner", "PubOwner.ID")
     c.da("Ids.IdQuery", "SubQuery.ID")
     for m in ["Occupy", "Release"]:
@@ -419,9 +422,10 @@ def make_occupation(p: Project):
         c.da("Logic.Accepted", f"{m}.SD_1")
         c.da("Logic.ErrorID", f"{m}.SD_2")
     c.ev("SubQuery.IND", "Logic.QUERY_REQ")
-    c.ev("Logic.CHG", "PubOwner.REQ", "PubUa.REQ")
+    c.ev("Logic.CHG", "PubOwner.REQ", "PubUa.REQ", "PubOwnerUa.REQ")
     c.da("Logic.Owner", "PubOwner.SD_1")
     c.da("Logic.Occupied", "PubUa.SD_1")
+    c.da("Logic.Owner", "PubOwnerUa.SD_1")
     c.write()
 
 
@@ -817,6 +821,31 @@ def make_skill_control(p: Project):
            {"FAIL_1": ("Error := Error1;", "FAIL"), "FAIL_2": ("Error := Error2;", "FAIL")}, folder="Skills").write()
 
 
+def make_start_answer(p: Project):
+    """SKILL_StartAnswer: when a client's Start is answered. A refused one at once (DECIDED, not Accepted: [FALSE, why]);
+    an accepted one when its run ends (the skill Succeeded, Failed or Aborted: [TRUE, 0 or why it failed], an end without
+    a reason being Interrupted), so that the OPC UA method Start is a call that returns when the skill is done, with its
+    results (FORTE answers methods asynchronously, forte-runtime's patch 0011). A start by a parent is not answered."""
+    e, s = ERRORS, SKILL_STATES
+    b = Basic(p, LIB, "SKILL_StartAnswer",
+              "Answers a client's Start: a refusal at once, an accepted start when the skill's run ends (Succeeded, "
+              "Failed or Aborted) with why it failed",
+              {"DECIDED": ["Accepted", "StartError"], "SKILL_CHG": ["State", "ErrorID"]}, {"ANSWER": ["Answered", "AnswerError"]},
+              {"Accepted": "BOOL", "StartError": "UINT", "State": "USINT", "ErrorID": "UINT"},
+              {"Answered": "BOOL", "AnswerError": "UINT"}, folder="Skills/Base")
+    b.state("Wait")
+    b.state("Refused", "Answered := FALSE;\nAnswerError := StartError;", "ANSWER")
+    b.state("Running")
+    b.state("Ended", f"Answered := TRUE;\nIF State = {s['Succeeded']} THEN\n  AnswerError := 0;\n"
+            f"ELSIF ErrorID <> 0 THEN\n  AnswerError := ErrorID;\nELSE\n  AnswerError := {e['Interrupted']};\nEND_IF;", "ANSWER")
+    b.trans("Wait", "Refused", "DECIDED[NOT Accepted]")
+    b.trans("Wait", "Running", "DECIDED[Accepted]")
+    b.trans("Refused", "Wait", "1")
+    b.trans("Running", "Ended", f"SKILL_CHG[(State = {s['Succeeded']}) OR (State = {s['Failed']}) OR (State = {s['Aborted']})]")
+    b.trans("Ended", "Wait", "1")
+    b.write()
+
+
 def make_skill_core(p: Project):
     """SKILL_Core: what every skill has regardless of its parameters (primitive or module level skill).
 
@@ -824,7 +853,8 @@ def make_skill_core(p: Project):
     the module's owner and state, and the activity count. The Start method takes the skill's
     parameters, so it stays outside (a generic SERVER_2_n): its ID is StartMethodId, its call goes to
     START_REQ with the range check (ParamsInRange) and the equipment check (EquipmentFree), and
-    START_RSP answers it. At every end of a run it publishes Holder on the module's release channel
+    START_RSP answers it: a refusal at once, an accepted start when its run ends (SKILL_StartAnswer), with the
+    results the caller wires to the method. At every end of a run it publishes Holder on the module's release channel
     when ReleaseAll is set (a module level skill: everything it holds is given up).
     """
     iv = {"Module": "WSTRING", "UaRoot": "WSTRING", "UaPath": "WSTRING", "UaEnable": "BOOL", "Methods": "BOOL",
@@ -842,6 +872,7 @@ def make_skill_core(p: Project):
                   iv, {"StartMethodId": "WSTRING", "Accepted": "BOOL", "StartError": "UINT", "CalledByClient": "BOOL", "State": "USINT",
                        "ErrorID": "UINT"}, folder="Skills")
     c.fb("Gate", q("SKILL_Gate"))
+    c.fb("Answer", q("SKILL_StartAnswer"))
     c.fb("Control", q("SKILL_Control"))
     c.fb("Owner", q("MOD_OwnerView"))
     c.fb("Mode", q("MOD_StateView"))
@@ -867,9 +898,13 @@ def make_skill_core(p: Project):
     c.ev("START_REQ", "Gate.START_REQ")
     for v in ["Session", "ParamsInRange", "EquipmentFree"]:
         c.da(v, f"Gate.{v}")
-    c.ev("Gate.START_RSP", "START_RSP")
-    c.da("Gate.Accepted", "Accepted", *[f"Ua{m}.SD_1" for m in methods])
-    c.da("Gate.ResponseError", "StartError", *[f"Ua{m}.SD_2" for m in methods])
+    # A client's Start is answered when it is refused, or when the run it started ends.
+    c.ev("Gate.START_RSP", "Answer.DECIDED")
+    c.da("Gate.Accepted", "Answer.Accepted", *[f"Ua{m}.SD_1" for m in methods])
+    c.da("Gate.ResponseError", "Answer.StartError", *[f"Ua{m}.SD_2" for m in methods])
+    c.ev("Answer.ANSWER", "START_RSP")
+    c.da("Answer.Answered", "Accepted")
+    c.da("Answer.AnswerError", "StartError")
     for m in methods:
         c.da(f"Control.{m}MethodId", f"Ua{m}.ID")
         c.ev(f"Ua{m}.IND", f"Gate.{m.upper()}_REQ")
@@ -886,9 +921,9 @@ def make_skill_core(p: Project):
     for cmd in ["HALT", "ABORT", "RESET"]:
         c.ev(f"Gate.GO_{cmd}", f"Control.{cmd}")
     c.da("Control.StateId", "PubState.ID")
-    c.ev("Control.PUB", "PubState.REQ", "Gate.SKILL_CHG")
-    c.da("Control.State", "PubState.SD_1", "State", "Gate.State")
-    c.da("Control.ErrorID", "PubState.SD_2", "ErrorID")
+    c.ev("Control.PUB", "PubState.REQ", "Gate.SKILL_CHG", "Answer.SKILL_CHG")
+    c.da("Control.State", "PubState.SD_1", "State", "Gate.State", "Answer.State")
+    c.da("Control.ErrorID", "PubState.SD_2", "ErrorID", "Answer.ErrorID")
     c.da("Control.ActivityId", "Act.ID")
     c.ev("Control.ACT", "Act.REQ")
     c.da("Control.ActivityDelta", "Act.SD_1")
@@ -909,7 +944,7 @@ def make_skill_core(p: Project):
     c.da("Holder", "PubRelease.SD_1")
     c.ev("Control.RELEASE", "PubRelease.REQ")
     c.group("StateMachine", "The skill's states; in front of them the gate, which decides a client's command; "
-            "and when a Succeeded returns to Idle", ["Gate", "Control", "ToIdle"])
+            "when a client's Start is answered; and when a Succeeded returns to Idle", ["Gate", "Answer", "Control", "ToIdle"])
     c.group("ModuleViews", "The module's owner, state and unit mode in, the activity count out",
             ["Owner", "Mode", "UnitMode", "Act"])
     c.group("OpcUa", "The methods Stop, Abort and Reset, and the published State and ErrorID",
@@ -1199,6 +1234,7 @@ def make_library(p: Project):
     make_occupation(p)
     make_state_manager(p)
     make_skill_gate(p)
+    make_start_answer(p)
     make_skill_control(p)
     make_skill_core(p)
     make_skill_run(p)

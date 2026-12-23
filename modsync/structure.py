@@ -22,7 +22,7 @@ below, with numbers as numbers and durations in milliseconds, so the two compare
                 not offered has no instance, so all)
     procedures: {name: [step]}
     node:       a step, or (rule set 2) a parallel block or a decision:
-    step:       skill, name, bind {parameter: constant or the composite's parameter}
+    step:       skill, name, bind {parameter: constant, the composite's parameter, or a formula's text (D40)}
     parallel:   kind "parallel", name (its SKILL_Join), branches [[node]]
     decision:   kind "decision", name (its SKILL_Merge), condition, then [node], otherwise [node]
     condition:  {operand, op, value} (operand: a parameter of the skill or <step>.<result}), {all: [...]}
@@ -41,13 +41,15 @@ from defusedxml.ElementTree import parse
 from modgen.library import PARAM_RANGE, q
 from modgen.module import tlit
 from modgen.library import ALL_MODES
-from modgen.spec import AllOf, AnyOf, Comparison, Decision, ModuleSpec, Parallel, Parameter, Step, mode_mask
+from modgen.spec import (AllOf, AnyOf, Comparison, Decision, ModuleSpec, Parallel, Parameter, Step, mode_mask,
+                         walk as spec_walk)
 
 from .device import BOOT, literal
 
 CORE = q("SKILL_Core")
 LATCH = q("SKILL_Param_")
 JOIN, CONDITION, MERGE = q("SKILL_Join"), q("SKILL_Condition_"), q("SKILL_Merge")
+FORMULA = "::BF_"                       # a block that computes a formula a step is handed (D40, modgen.module.formula_type)
 # Where a block of a flow goes on when it is done, or a condition has been evaluated.
 ONWARD = (".SUCCESS", ".DONE", ".EO", ".YES", ".NO")
 # The inputs every skill primitive has (rule 2.3); its other inputs are its parameters.
@@ -93,11 +95,30 @@ def read_primitives(folder: str | Path) -> dict[str, dict]:
     return found
 
 
+def formulas_of(spec) -> dict[str, str]:
+    """The formula each formula block type of the module computes (``modgen.module.formula_type``, D40): type -> the text the spec
+    binds, as a step's binding reads back from the program."""
+    from modgen import binding
+    from modgen.module import formula_type, result_formula_type
+    found = {}
+    for owner, composite in spec.composites.items():
+        for r, v in composite.results.items():
+            if binding.kind(v, composite.parameters) == "formula":
+                found[f"{spec.package}::{result_formula_type(owner, 'Execute', r)}"] = v
+        for flow_name, flow_ in (("Execute", composite.execute), ("Stop", composite.stop)):
+            for step_ in spec_walk(flow_):
+                for p, v in step_.bind.items():
+                    if isinstance(v, str) and binding.kind(v, composite.parameters) == "formula":
+                        found[f"{spec.package}::{formula_type(owner, flow_name, step_.name, p)}"] = v
+    return found
+
+
 def structure(fbs: dict[str, str], connections, value: Callable[[str], str | None],
-              primitives: dict[str, dict]) -> dict:
+              primitives: dict[str, dict], formulas: dict[str, str] | None = None) -> dict:
     """The structure of the program with the instances ``fbs`` (name -> type), the ``connections``
     (source, destination) and the input values ``value(port)`` gives (None: not written).
-    ``primitives`` are its skill primitive types (``read_primitives``)."""
+    ``primitives`` are its skill primitive types (``read_primitives``); ``formulas`` what each formula block type computes
+    (``formulas_of``): a step input handed a block's OUT reads as that text (else as the block's type, in angle brackets)."""
     package = next(t.partition("::")[0] for t in fbs.values() if "::EQ_" in t or "::SK_" in t)
     primitive = f"{package}::SK_"
     driven = {d: s for s, d in connections}
@@ -124,6 +145,11 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
         bind = {}
         for p, decl in primitives[skill]["parameters"].items():
             source = driven.get(f"{name}.{p}")
+            typ = fbs.get(source.rpartition(".")[0], "") if source else ""
+            if FORMULA in typ:
+                # D40: a formula block computes it as the step starts
+                bind[p] = (formulas or {}).get(typ, f"<{typ}>")
+                continue
             # Rule 3: a parameter of the skill reaches a step from its latch's P.
             bind[p] = source.split(".")[-2] if source else (
                 decl["default"] if value(f"{name}.{p}") is None else literal(value(f"{name}.{p}")))
@@ -140,7 +166,20 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
         kind = lambda port: fbs.get(port.rpartition(".")[0], "")                                           # noqa: E731
         begins = lambda port: inside(port) and (port.endswith(".START") and (kind(port).startswith((primitive, JOIN)))  # noqa: E731
                                                 or port.endswith(".EVAL") and kind(port).startswith(CONDITION))
-        entry = list(dict.fromkeys(d for s_, d in connections if begins(d) and not s_.startswith(prefix + ".")))
+        def through(ports: list[str]) -> list[str]:
+            """The ports, a formula block's REQ taken as where its CNF leads (it fires before the step it feeds)."""
+            out, todo = [], list(ports)
+            while todo:
+                port = todo.pop(0)
+                if port.endswith(".REQ") and FORMULA in kind(port):
+                    todo[0:0] = targets.get(port[:-len(".REQ")] + ".CNF", [])
+                else:
+                    out.append(port)
+            return out
+
+        formula_start = lambda port: inside(port) and port.endswith(".REQ") and FORMULA in kind(port)  # noqa: E731
+        entry = list(dict.fromkeys(through([d for s_, d in connections if (begins(d) or formula_start(d))
+                                            and not s_.startswith(prefix + ".")])))
 
         def onward(instance: str) -> list[str]:
             return [d for out in ONWARD for d in targets.get(instance + out, [])]
@@ -227,7 +266,7 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
                     starts = targets.get(f"{name}.SUCCESS", [])
                 else:
                     break
-                starts = [p_ for p_ in starts if begins(p_) or p_ in ends]
+                starts = [p_ for p_ in through(starts) if begins(p_) or p_ in ends]
             return nodes
 
         return lane(entry, set())
@@ -246,7 +285,10 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
                                       value(f"{name}.{p}.Lower"), value(f"{name}.{p}.Upper")) for _, p in latches}
             # The results are published in the order the ID names them.
             published = [path.rpartition("/")[2] for path in (literal(value(f"{name}.PubResults.ID")) or "").strip("]").split(";")[1:]]
-            results = {published[int(d.rpartition("_")[2]) - 1]: ".".join(s.split(".")[-2:]).replace(".R_", ".")
+            # A result is a step's (<step>.R_<result>) or a formula block's OUT, read as the formula it computes.
+            results = {published[int(d.rpartition("_")[2]) - 1]:
+                       (formulas or {}).get(fbs.get(s.rpartition(".")[0], ""))
+                       or ".".join(s.split(".")[-2:]).replace(".R_", ".")
                        for s, d in connections if d.startswith(f"{name}.PubResults.SD_")}
             composites[name] = {"offered": literal(value(f"{name}.Control.Methods")) is True, "parameters": parameters,
                                 "execute": steps(f"{name}.Execute"), "stop": steps(f"{name}.Stop"),

@@ -10,6 +10,7 @@ application runs there, its Modbus IO pointed at the simulator on this machine.
 """
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -52,7 +53,7 @@ def at(element: dict, *path: str) -> dict:
     for step in path:
         element = next(c for c in children(element) if c.get("idShort") == step)
     return element
-DWELL = "Dispensing.Execute.Dispense.FlowRate"
+DWELL = "Filling.Execute.Dispense.FlowRate"
 
 
 @pytest.fixture
@@ -141,7 +142,7 @@ def test_a_parameter_changed_online_is_reported_described_and_pushed_back(module
     profiles = pytest.importorskip("modreg.profile")           # the registration extra
     from modreg import model
     env = model.build(profiles.describe(st.candidate.spec, "pc", st.snapshot, st.drift))
-    dispense = at(submodel(env, "Skills"), "Dispensing", "Start", "Steps", "Step_0001")
+    dispense = at(submodel(env, "Skills"), "Filling", "Start", "Steps", "Step_0002")
     assert at(dispense, "NodeId")["value"] == "Dispense"
     assert float(at(dispense, "Bindings", "Binding_0001", "Value")["value"]) == 2.5
     done = push(module.client, module.host, module.port, module.cand, overrides=module.overrides)
@@ -185,7 +186,7 @@ def test_the_unit_mode_is_set_while_stopped_and_gates_a_clients_start(module):
         module.client.execute(Command(op="write", resource="RES", destination="Tare.Control.Modes", value="1")
                               .inside(module.cand.container))
         assert ua.call("Skills/Tare/Start", a) == [False, ERRORS["WrongMode"]]
-        assert ua.call("Skills/Weigh/Start", a) == [True, 0]                # every mode
+        assert ua.call("Skills/Weigh/Start", a) == [True, 0, pytest.approx(2.0)]    # every mode; the simulated scale
         ua.expect("Skills/Weigh/State", SKILL_STATES["Succeeded"], timeout=10)
         assert ua.call("Module/Stop", a) == [True, 0]
         ua.expect("Module/State", STATES["Stopped"], timeout=30)
@@ -206,9 +207,9 @@ def test_a_new_module_level_skill_is_created_online_while_another_runs(module, t
     ua.expect("Module/State", STATES["Idle"], timeout=15)
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
-    dispensing = ua.record("Skills/Dispensing/State")
-    assert ua.call("Skills/Dispensing/Start", a, 1.0) == [True, 0]
-    ua.expect("Skills/Dispensing/State", S["Running"], timeout=1)
+    dispensing = ua.record("Skills/Filling/State")
+    filling = ua.start("Skills/Filling/Start", a, 1.0, 40.0)                # answers when the run has ended
+    ua.expect("Skills/Filling/State", S["Running"], timeout=1)
     new, deployer = composed("pc"), Recorder()
     done = push(module.client, module.host, module.port, new, deployer, overrides=module.overrides)
     assert done[0].startswith("create DoubleDose: ") and "verified by read-back" in done, done
@@ -217,10 +218,10 @@ def test_a_new_module_level_skill_is_created_online_while_another_runs(module, t
     while S["Succeeded"] not in dispensing and time.monotonic() < deadline:
         time.sleep(0.05)
     assert S["Succeeded"] in dispensing and S["Failed"] not in dispensing, dispensing
+    assert filling.result(10) == [True, 0, pytest.approx(2.0)]
     assert ua.value("Skills/DoubleDose/Parameters/Dose") == 0.5
-    assert ua.call("Skills/DoubleDose/Start", a, 20.0) == [False, ERRORS["OutOfRange"]]
-    assert ua.call("Skills/DoubleDose/Start", a, 0.6) == [True, 0]
-    ua.expect("Skills/DoubleDose/State", S["Succeeded"], timeout=10)
+    assert ua.call("Skills/DoubleDose/Start", a, 20.0)[:2] == [False, ERRORS["OutOfRange"]]
+    assert ua.call("Skills/DoubleDose/Start", a, 0.6) == [True, 0, pytest.approx(2.0)]
     assert ua.value("Skills/DoubleDose/Results/Weight") == pytest.approx(2.0)
     assert ua.value("Skills/DoubleDose/Parameters/Dose") == 0.6
     assert ua.value("Skills/DoubleDose/Execute/Dispense_2/State") in DONE
@@ -239,12 +240,12 @@ def test_cli_pull_writes_the_aas(module, tmp_path):
                          cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     # The test's Modbus endpoint differs from the spec's: reported as drift, needing a restart.
-    assert (f"Filling ({len(module.cand.app.fbs)} instances), {len(module.overrides)} differences from "
-            "cell/modules/filling.yaml target pc" in run.stdout)
+    assert re.search(rf"Filling \({len(module.cand.app.fbs)} instances\), {len(module.overrides)} differences from "
+                     r"\S*cell/modules/filling\.yaml target pc", run.stdout), run.stdout
     # What was built is the record's, outside the AAS.
-    written = json.loads((tmp_path / "FillingModuleAAS.json").read_text(encoding="utf-8"))
+    written = json.loads((tmp_path / "FillingModule.json").read_text(encoding="utf-8"))
     assert "ControlConfiguration" not in [sm["idShort"] for sm in written["submodels"]]
-    config = json.loads((tmp_path / "records" / "FillingModuleAAS.json").read_text(encoding="utf-8"))
+    config = json.loads((tmp_path / "records" / "FillingModule.json").read_text(encoding="utf-8"))
     assert at(config, "SyncState")["value"] == "Drift"
     assert at(config, "Runtime", "ManagementEndpoint")["value"] == f"{module.host}:{module.port}"
-    assert (tmp_path / "FillingPumpAAS.json").exists()          # the components' AASs are written with it
+    assert (tmp_path / "FillingPump.json").exists()          # the components' AASs are written with it

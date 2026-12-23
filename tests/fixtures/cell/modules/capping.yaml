@@ -9,6 +9,7 @@ project: CappingModule
 package: capping
 opcua_root: /Objects/Capping
 modbus: {host: 127.0.0.1, port: 1504, unit: 1, poll_ms: 10}   # cell/sim/module_sim.py
+aas: {derived_from: CappingModule}   # its AAS: of aas-model's Type AAS CappingModule (asset type its class)
 
 targets:
   pc: {host: localhost, io: modbus}

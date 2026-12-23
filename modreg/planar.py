@@ -11,7 +11,7 @@ describes a FORTE module, from a module spec made here:
   xbot is, is data (Equipment/Xbot/X, Y, Rz). It offers Transporting (its Capability Description),
   realized by MoveToPosition, to any pose on the table: its parameters mean TargetX, TargetY and
   TargetRz, so that the lab's agents bid with the shuttle as with a module.
-- ``PlanarTableAAS``, the table: its own commands (its Reset, Start, Stop, Abort and Clear reach the
+- ``PlanarTable``, the table: its own commands (its Reset, Start, Stop, Abort and Clear reach the
   shuttles), whether the PMC is connected, and in its Hierarchical Structures the shuttles (each
   found by its asset id) and the flyways (co-managed, meaning Flyway). Its coordinates (ARSO 0.13)
   are the root of a line's: the table's base, and each flyway's centre relative to it (the layout a
@@ -37,12 +37,12 @@ from dataclasses import dataclass
 import re
 
 from aas_model.constants import BASE_URL
-from aas_model.resource_template._helpers import put
-from aas_pydantic.submodel_templates.nameplate import ManufacturerProductDesignation
+from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct
 
 from modgen.spec import Location, ModuleSpec, Parameter, Skill
 
 from . import model
+from .authoring import put
 from aas_model.submodel_templates.arso import parameters as settings
 from aas_model.submodel_templates.arso import skills as arso
 from aas_model.submodel_templates.coordinates import Coordinates
@@ -96,16 +96,16 @@ def shuttle(n: int) -> str:
 
 
 def asset(name: str) -> str:
-    return f"{BASE_URL}/assets/{name}"
+    return f"{BASE_URL}/aas/{name}"
 
 
 def spec(module: str, equipment: dict, skills: dict[str, Skill] | None = None) -> ModuleSpec:
     """A module spec of one of the controller's modules, for describing it only (nothing is
-    generated from it): its AAS is ``<module>AAS``, its asset ``<module>``."""
+    generated from it): its AAS and its asset are both ``<module>``."""
     made = ModuleSpec.model_validate({
         "module": module, "project": module, "package": module.lower(), "opcua_root": f"/Objects/{module}",
         "targets": {"controller": {"io": "gpio"}}, "equipment": equipment,
-        "aas": {"id_short": f"{module}AAS", "global_asset_id": asset(module)}})
+        "aas": {"id_short": module, "global_asset_id": asset(module)}})
     # The controller names a skill's parameters like the xbot's pose (X, Y, Rz), which the
     # generator's rules forbid for a program it writes: given here past them.
     return made.model_copy(update={"skills": skills}) if skills else made
@@ -136,6 +136,8 @@ def table_spec() -> ModuleSpec:
 class PlanarDescriber(Describer):
     """The Describer, for a module of the planar controller."""
 
+    start_answers_run = False                  # the controller answers a Start at once; the move shows in State
+
     def __init__(self, spec: ModuleSpec, table: Table, designation: str):
         super().__init__(spec, "controller", None, None, None, table.endpoint)
         self.table = table
@@ -151,7 +153,7 @@ class PlanarDescriber(Describer):
 
     def skill(self, name: str) -> model.ModuleSkill:
         made = super().skill(name)
-        made.Conditions = made.Completion = None          # the controller decides when a move has ended
+        made.Conditions = made.Duration = made.Timeout = None   # the controller decides when a move has ended
         # An Operation's variables need names of their own (AASd-022): the results, where the move
         # ended, are Reached<X>; they show the controller's Results/<X> all the same (their meaning).
         for operation in made.Start.SkillOperation.values():
@@ -175,7 +177,9 @@ class PlanarDescriber(Describer):
                       [("Submodel", skills), ("SubmodelElementCollection", "MoveToPosition")])
         custody = [Offer(meaning("Receiving"), "", True, [Property(meaning("Capacity"), value=1.0)]),
                    Offer(meaning("Releasing"), "", True)]
-        return capability_description([offer, *custody], {}), {}
+        from .execution_form import Execution
+        self.written = Execution(frozenset(), identity(self.spec)[1])        # Holding and Occupancy are declared in the shuttle's AAS
+        return capability_description([offer, *custody], {}, execution=self.written), {}
 
     def errors(self, held: arso.Errors) -> None:
         super().errors(held)
@@ -186,7 +190,7 @@ class PlanarDescriber(Describer):
         built = super().build()
         module = built[0][0]
         module.skills.RuleSet = None
-        module.nameplate.ManufacturerProductDesignation = ManufacturerProductDesignation(value={"en": self.designation})
+        module.nameplate.ModelNameOfProduct = ModelNameOfProduct(value={"en": self.designation})
         return built
 
 
@@ -233,13 +237,23 @@ def table_parameters(table: Table) -> settings.Parameters:
     return settings.Parameters(id_short="Parameters", ParameterEntry={e.id_short: e for e in entries})
 
 
+# Where a shuttle holds the container it carries, above the table's surface: the face the container stands on in its nest.
+# Not measured yet: what the filling station's spec implies (its needle's origin 100 mm up, the nest 70 mm along the
+# axis), as the old station constant NestPosition of 70 mm was the same placeholder.
+MOUNT_Z = 30.0
+
+
 def shuttle_coordinates(table_aas: str) -> Coordinates:
     """The xbot, relative to the table's base (``table_aas``: the table's AAS id): its X, Y and
-    Yaw are the fields of the pose the controller measures (Measurements/Xbot)."""
+    Yaw are the fields of the pose the controller measures (Measurements/Xbot); and the mount, where it
+    holds what it carries, ``MOUNT_Z`` above it (D39, D40: a station's nest position follows from it)."""
     pose = {value: record_field_ref("Measurements", "Xbot", f"Xbot_{signal}")
             for value, signal in (("X", "X"), ("Y", "Y"), ("Yaw", "Rz"))}
-    return Coordinates(coordinate={"Xbot": coordinate(
-        "Xbot", "Mover", None, coordinate_ref("TableBase", table_aas), pose, description="Where the xbot is on the table")})
+    return Coordinates(coordinate={
+        "Xbot": coordinate("Xbot", "Mover", None, coordinate_ref("TableBase", table_aas), pose,
+                           description="Where the xbot is on the table"),
+        "Mount": coordinate("Mount", "Mount", Location(z=MOUNT_Z), coordinate_ref("Xbot"),
+                            description="Where the shuttle holds the container it carries: the face it stands on")})
 
 
 def describe_all(table: Table) -> list[dict]:

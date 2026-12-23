@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 
 from .fbxml import (STD, Basic, Composite, Project, Simple, SubNet, Wiring, arrange, connections, elem, fb,
                     hide_connections, publish, save, server, subapp, subscribe, wstr)
+from . import binding
 from .library import ALL_MODES, cat, lit, q, ua
 from .layout import Sizer, networks, place_new, relayout
 from .explain import comment_application
@@ -523,10 +524,12 @@ def used_inputs(skill: Skill, eq: Equipment | None) -> list[str]:
 
 
 def start_method(n: Wiring, params: dict[str, Parameter], latches: dict[str, str], start: dict,
-                 publish_params: dict, defaults: bool) -> tuple[list[str], str]:
+                 publish_params: dict, defaults: bool, results: list[str] = ()) -> tuple[list[str], str]:
     """The Start method of a skill whose core is the instance ``Control`` (SKILL_Core) in ``n``.
 
-    UaStart (Start(Session, parameters...)): each parameter latch checks its argument and passes
+    UaStart (Start(Session, parameters...) -> [Accepted, ErrorID, results...]): answered when it is refused, or when
+    the run it started ends, with the run's results (the outputs ``results`` names, in order). Each parameter latch checks
+    its argument and passes
     the result on, the last one to Control.START_REQ. Control.RUN latches the arguments (or the
     defaults, for a start from a parent) one after the other and PubParams publishes them.
     ``latches``: parameter -> latch instance; ``start``, ``publish_params``: parameter values of
@@ -534,12 +537,14 @@ def start_method(n: Wiring, params: dict[str, Parameter], latches: dict[str, str
     wires it). Returns the INIT chain after Control and the event that fires once the values are
     latched.
     """
-    n.fb("UaStart", server(2, 1 + len(params)), **start)
+    n.fb("UaStart", server(2 + len(results), 1 + len(params)), **start)
     n.da("Control.StartMethodId", "UaStart.ID")
     n.da("UaStart.RD_1", "Control.Session")
     n.ev("Control.START_RSP", "UaStart.RSP")
     n.da("Control.Accepted", "UaStart.SD_1")
     n.da("Control.StartError", "UaStart.SD_2")
+    for k, source in enumerate(results, 3):
+        n.da(source, f"UaStart.SD_{k}")
     if not params:
         n.ev("UaStart.IND", "Control.START_REQ")
         return ["UaStart"], "Control.RUN"
@@ -704,14 +709,15 @@ def make_skill(p: Project, pkg: str, name: str, skill: Skill, eq: Equipment | No
     ins = eq.inputs if eq else {}
     ov = {"State": "USINT", "ErrorID": "UINT", **{f"R_{r}": ins[s].type for r, s in skill.results.items()}}
     c = Composite(p, pkg, f"SK_{name}", f"Skill primitive {name}: {skill.description or name} (parameters: "
-                  f"{described(params)}). OPC UA Start(Session, parameters...)/Stop/Abort/Reset(Session) -> "
-                  "[Accepted, ErrorID]; START/HALT/ABORT/RESET from a parent -> SUCCESS or FAILURE(ErrorID)",
+                  f"{described(params)}). OPC UA Start(Session, parameters...) -> [Accepted, ErrorID, "
+                  "results...] when refused or when the run ends; Stop/Abort/Reset(Session) -> [Accepted, ErrorID]; START/HALT/ABORT/RESET from a parent -> SUCCESS or FAILURE(ErrorID)",
                   {"INIT": (list(iv), "EInit"), "START": list(params), "HALT": [], "ABORT": [], "RESET": []},
                   {"INITO": ([], "EInit"), "SUCCESS": [f"R_{r}" for r in results], "FAILURE": ["ErrorID"]},
                   iv, ov, folder="Skills")
     c.fb("Control", q("SKILL_Core"))
     c.fb("Contract", f"{pkg}::SC_{name}")
-    start, go = start_method(c, params, {x: f"Par_{x}" for x in params}, {}, {}, defaults=False)
+    start, go = start_method(c, params, {x: f"Par_{x}" for x in params}, {}, {}, defaults=False,
+                             results=[f"Contract.R_{r}" for r in results])
     if results:
         c.fb("PubResults", publish(len(results)))
     c.fb("Run", q("SKILL_Run"))
@@ -778,7 +784,9 @@ def make_skill(p: Project, pkg: str, name: str, skill: Skill, eq: Equipment | No
 
 
 def result_type(spec: ModuleSpec, steps: list[Step], source: str) -> str:
-    """Type of a sequence result ``<step>.<result>``: the equipment input behind the step's result."""
+    """Type of a sequence result ``<step>.<result>``: the equipment input behind the step's result; a formula's is LREAL."""
+    if not binding.RESULT.match(source):
+        return "LREAL"
     step_name, _, res = source.partition(".")
     skill = spec.skills[next(s for s in steps if s.name == step_name).skill]
     return spec.equipment[skill.equipment].inputs[skill.results[res]].type
@@ -787,6 +795,48 @@ def result_type(spec: ModuleSpec, steps: list[Step], source: str) -> str:
 # --------------------------------------------------------------------------------------------
 # Application and system
 # --------------------------------------------------------------------------------------------
+
+def result_pin(source: str) -> str:
+    """The output of a step's block that holds its result ``<step>.<result>``."""
+    step, _, result = source.partition(".")
+    return f"{step}.R_{result}"
+
+
+def formula_type(owner: str, flow_name: str, step: str, param: str) -> str:
+    """The block type that computes what a step of a module level skill's flow is handed by a formula."""
+    return f"BF_{owner}_{flow_name}_{step}_{param}"
+
+
+def result_formula_type(owner: str, flow_name: str, result: str) -> str:
+    """The block type that computes a result of a module level skill that is a formula."""
+    return formula_type(owner, flow_name, "Result", result)
+
+
+def make_formulas(p: Project, spec: ModuleSpec):
+    """BF_<skill>_<flow>_<step>_<input>: for each input of a step a formula is bound to (modgen.binding), a block that
+    computes it at REQ from its pins (the parameters and results it names) and gives it at CNF (OUT); the flow starts the
+    step on CNF."""
+    for owner, comp in spec.composites.items():
+        for flow_name, nodes in (("Execute", comp.execute), ("Stop", comp.stop)):
+            for step in walk(nodes):
+                for param, value in step.bind.items():
+                    if binding.kind(value, comp.parameters) != "formula":
+                        continue
+                    formula = binding.parse(value)
+                    pins = [binding.pin(n) for n in formula.names]
+                    Simple(p, spec.package, formula_type(owner, flow_name, step.name, param),
+                           f"{owner}: what {step.name}.{param} is handed, {value}",
+                           {"REQ": pins}, {"CNF": ["OUT"]}, {pin_: "LREAL" for pin_ in pins}, {"OUT": "LREAL"},
+                           {"REQ": (f"OUT := {binding.st(formula)};", "CNF")}, folder="Skills/Bindings").write()
+        for result, value in comp.results.items():
+            if binding.kind(value, comp.parameters) != "formula":
+                continue
+            formula = binding.parse(value)
+            pins = [binding.pin(n) for n in formula.names]
+            Simple(p, spec.package, result_formula_type(owner, "Execute", result), f"{owner}: its result {result}, {value}",
+                   {"REQ": pins}, {"CNF": ["OUT"]}, {pin_: "LREAL" for pin_ in pins}, {"OUT": "LREAL"},
+                   {"REQ": (f"OUT := {binding.st(formula)};", "CNF")}, folder="Skills/Bindings").write()
+
 
 def skill_instance(net, spec: ModuleSpec, step: Step, x, y, ua_path: str, token: str, top: bool, methods: bool,
                    ua_root: str):
@@ -884,8 +934,26 @@ def flow(net, spec: ModuleSpec, name: str, nodes: list, x, y, ua_prefix: str, to
     def node_block(node, row: int) -> Block:
         if isinstance(node, Step):
             skill_instance(inner, spec, node, at(), row, f"{ua_prefix}/{node.name}", holder, token is None, False, ua_root)
-            da.extend((v, f"{node.name}.{p_}") for p_, v in node.bind.items() if isinstance(v, str))
-            return Block([f"{node.name}.START"], [f"{node.name}.SUCCESS"], [(f"{node.name}.FAILURE", f"{node.name}.ErrorID")])
+            computed = []
+            for p_, v in node.bind.items():
+                how = binding.kind(v, params)
+                if how == "parameter":
+                    da.append((v, f"{node.name}.{p_}"))
+                elif how == "result":
+                    da.append((result_pin(v), f"{node.name}.{p_}"))
+                elif how == "formula":
+                    # Computed by a block of its own as the step starts (formula_type), from the parameters and results.
+                    calc = f"{node.name}_{p_}"
+                    fb(inner, calc, f"{spec.package}::{formula_type(token or '', name, node.name, p_)}", at(), row + 2500)
+                    da.extend((n_ if n_ in params else result_pin(n_), f"{calc}.{binding.pin(n_)}")
+                              for n_ in binding.parse(v).names)
+                    da.append((f"{calc}.OUT", f"{node.name}.{p_}"))
+                    computed.append(calc)
+            ev.extend((f"{a}.CNF", f"{b}.REQ") for a, b in zip(computed, computed[1:]))
+            if computed:
+                ev.append((f"{computed[-1]}.CNF", f"{node.name}.START"))
+            return Block([f"{computed[0]}.REQ" if computed else f"{node.name}.START"], [f"{node.name}.SUCCESS"],
+                         [(f"{node.name}.FAILURE", f"{node.name}.ErrorID")])
         if isinstance(node, Parallel):
             join, n = node.name, len(node.branches)
             fb(inner, join, q(f"SKILL_Join{n}"), at(), row)
@@ -928,7 +996,22 @@ def flow(net, spec: ModuleSpec, name: str, nodes: list, x, y, ua_prefix: str, to
 
     top = build(nodes, y)
     ev.extend(("START", s_) for s_ in top.starts)
-    ev.extend((d, "DONE") for d in top.done)
+    # A result that is a formula is computed by a block of its own once the flow is done, before DONE (result_formula_type).
+    computed = []
+    for r, src in results.items():
+        if binding.kind(src, params) != "formula":
+            continue
+        calc = f"Result_{r}"
+        fb(inner, calc, f"{spec.package}::{result_formula_type(token or '', name, r)}", at(), y + 2500)
+        da.extend((n_ if n_ in params else result_pin(n_), f"{calc}.{binding.pin(n_)}") for n_ in binding.parse(src).names)
+        da.append((f"{calc}.OUT", r))
+        computed.append(calc)
+    if computed:
+        ev.extend((d, f"{computed[0]}.REQ") for d in top.done)
+        ev.extend((f"{a}.CNF", f"{b}.REQ") for a, b in zip(computed, computed[1:]))
+        ev.append((f"{computed[-1]}.CNF", "DONE"))
+    else:
+        ev.extend((d, "DONE") for d in top.done)
     event, error = merged(top.failures, "Fail", y)
     ev.append((event, "FAILED"))
     da.append((error, "ErrorID"))
@@ -939,6 +1022,8 @@ def flow(net, spec: ModuleSpec, name: str, nodes: list, x, y, ua_prefix: str, to
         for e in ["HALT", "ABORT", "RESET"]:
             ev += [(e, f"{n_}.{e}") for n_ in names_]
     for r, src in results.items():
+        if binding.kind(src, params) == "formula":
+            continue
         st, _, res = src.partition(".")
         da.append((f"{st}.R_{res}", r))
     connections(inner, ev, da)
@@ -962,7 +1047,7 @@ def module_skill(net, spec: ModuleSpec, name: str, x, y):
          **({"Modes": str(mode_mask(comp.modes))} if mode_mask(comp.modes) != ALL_MODES else {}))
     params_id = ua_literal("WRITE", [f"{root}{path}/Parameters/{p}" for p in comp.parameters])
     start, go = start_method(n, comp.parameters, {p: p for p in comp.parameters}, {"QI": methods},
-                             {"QI": "TRUE", "ID": params_id}, defaults=True)
+                             {"QI": "TRUE", "ID": params_id}, defaults=True, results=[f"Execute.{r}" for r in comp.results])
     chain = ["Control", *start]
     if comp.results:
         n.fb("PubResults", publish(len(comp.results)), QI="TRUE",
@@ -1138,4 +1223,5 @@ def make_module(p: Project, spec: ModuleSpec):
         make_equipment_port(p, spec.package, name, eq)
     for name, skill in spec.skills.items():
         make_skill(p, spec.package, name, skill, spec.equipment[skill.equipment] if skill.equipment else None)
+    make_formulas(p, spec)
     make_system(p, spec)

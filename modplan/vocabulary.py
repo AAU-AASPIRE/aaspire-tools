@@ -101,6 +101,10 @@ class Vocabulary:
     def process(self, capability: str) -> bool:
         return self._below(LAB[capability], LAB.ProcessCapability)
 
+    def narrower(self, prop: str) -> set[str]:
+        """The properties narrower than ``prop`` (its subclasses: NestPosition, FillPosition of Position)."""
+        return {local(c) for c in self.graph.transitive_subjects(RDFS.subClassOf, LAB[prop])} - {prop}
+
     def characterizes(self, prop: str) -> set[str]:
         return {local(c) for c in self.graph.objects(LAB[prop], LAB.characterizes)}
 
@@ -113,12 +117,22 @@ class Vocabulary:
         found = self.graph.value(LAB[prop], LAB.rateOf)
         return local(found) if found is not None else None
 
+    def classifying(self, prop: str) -> list[str]:
+        """The properties that classify the measured property ``prop`` against the product's requirement (lab:classifies, 0.18:
+        FillResult of FillWeight)."""
+        return sorted(local(p) for p in self.graph.subjects(LAB.classifies, LAB[prop]))
+
     def unit(self, prop: str) -> str | None:
         found = self.graph.value(LAB[prop], LAB.unit)
         return str(found) if found is not None else None
 
     def value_type(self, prop: str) -> str | None:
         found = self.graph.value(LAB[prop], LAB.valueType)
+        return str(found) if found is not None else None
+
+    def compared_as(self, prop: str) -> str | None:
+        """How what a product requires of a property is compared with what a resource states of it (lab:comparedAs)."""
+        found = self.graph.value(LAB[prop], LAB.comparedAs)
         return str(found) if found is not None else None
 
     def label(self, iri_name: str) -> str | None:

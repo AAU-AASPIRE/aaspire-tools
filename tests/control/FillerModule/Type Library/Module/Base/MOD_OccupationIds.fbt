@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<FBType Name="MOD_OccupationIds" Comment="Builds the OPC UA addresses (Occupy, Release, Occupied) and the local channel names of the occupation from the module's name and OPC UA root. Technical: OPC UA and local channel IDs of the occupation">
+<FBType Name="MOD_OccupationIds" Comment="Builds the OPC UA addresses (Occupy, Release, Occupied, OccupiedBy) and the local channel names of the occupation from the module's name and OPC UA root. Technical: OPC UA and local channel IDs of the occupation">
   <Identification Standard="61499-2" />
   <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
   <CompilerInfo packageName="modlib" />
@@ -15,6 +15,7 @@
         <With Var="IdOccupy" />
         <With Var="IdRelease" />
         <With Var="IdPub" />
+        <With Var="IdPubOwner" />
         <With Var="IdOwner" />
         <With Var="IdQuery" />
       </Event>
@@ -27,6 +28,7 @@
       <VarDeclaration Name="IdOccupy" Type="WSTRING" Comment="OPC UA ID of the method Occupy" />
       <VarDeclaration Name="IdRelease" Type="WSTRING" Comment="OPC UA ID of the method Release" />
       <VarDeclaration Name="IdPub" Type="WSTRING" Comment="OPC UA ID of the published value" />
+      <VarDeclaration Name="IdPubOwner" Type="WSTRING" Comment="ID of the channel or OPC UA node of PubOwner" />
       <VarDeclaration Name="IdOwner" Type="WSTRING" Comment="Local channel of the owner" />
       <VarDeclaration Name="IdQuery" Type="WSTRING" Comment="Local channel that asks for the current value (a block that starts later)" />
     </OutputVars>
@@ -39,6 +41,7 @@
       <ST>IdOccupy := CONCAT(CONCAT(CONCAT("opc_ua[CREATE_METHOD;", CONCAT(UaRoot, "/Occupation/")), "Occupy"), "]");
 IdRelease := CONCAT(CONCAT(CONCAT("opc_ua[CREATE_METHOD;", CONCAT(UaRoot, "/Occupation/")), "Release"), "]");
 IdPub := CONCAT(CONCAT(CONCAT("opc_ua[WRITE;", CONCAT(UaRoot, "/Occupation/")), "Occupied"), "]");
+IdPubOwner := CONCAT(CONCAT(CONCAT("opc_ua[WRITE;", CONCAT(UaRoot, "/Occupation/")), "OccupiedBy"), "]");
 IdOwner := CONCAT(CONCAT("loc[", Module), "/owner]");
 IdQuery := CONCAT(CONCAT("loc[", Module), "/owner/query]");</ST>
     </Algorithm>

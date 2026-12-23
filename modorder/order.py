@@ -1,0 +1,301 @@
+"""An order, its sampling, its goal and its life (plan D56, 4.16 gaps 6 and 8)."""
+from __future__ import annotations
+
+import math
+import random
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+
+# The life of an order (D56 (1)); Refused and Aborted end it early.
+CREATED, PLANNING, CHECKED = "Created", "Planning", "Checked"
+SCHEDULED, RELEASED, RUNNING = "Scheduled", "Released", "Running"
+FINISHED, REFUSED, ABORTED, HELD = "Finished", "Refused", "Aborted", "Held"
+ENDED = (FINISHED, REFUSED, ABORTED)
+ACTIVE = (RELEASED, RUNNING, HELD)
+FULFILLED, NOT_FULFILLED = "Fulfilled", "NotFulfilled"
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def instant(text: str) -> datetime:
+    """An ISO 8601 time; one without a zone is UTC."""
+    t = datetime.fromisoformat(text)
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def readiness_process(order_id: str) -> str:
+    """The Process AAS of an order's readiness task (D64 (4))."""
+    return f"{order_id}ReadinessProcess"
+
+
+class OrderError(Exception):
+    """A request the manager does not take: an HTTP status, and why."""
+
+    def __init__(self, status: int, reasons: list[str]):
+        super().__init__("; ".join(reasons))
+        self.status, self.reasons = status, reasons
+
+
+@dataclass
+class Sampling:
+    """Which units of the order are sampled (D56 (3)): All (the default), Every ``every`` units from ``offset``,
+    or a rate, spread evenly (Systematic) or drawn (Random, reproducible from ``seed``)."""
+    kind: str = "All"
+    every: int = 1
+    offset: int = 0
+    rate: float = 1.0
+    method: str = "Systematic"
+    seed: int = 0
+
+    @classmethod
+    def read(cls, data: dict | None) -> "Sampling":
+        data = data or {}
+        unknown = set(data) - {"kind", "every", "offset", "rate", "method", "seed"}
+        if unknown:
+            raise OrderError(400, [f"sampling: unknown field(s) {', '.join(sorted(unknown))}"])
+        try:
+            sampling = cls(kind=str(data.get("kind", "All")), every=int(data.get("every", 1)),
+                           offset=int(data.get("offset", 0)), rate=float(data.get("rate", 1.0)),
+                           method=str(data.get("method", "Systematic")), seed=int(data.get("seed", 0)))
+        except (TypeError, ValueError) as e:
+            raise OrderError(400, [f"sampling: {e}"]) from e
+        problems = sampling.problems()
+        if problems:
+            raise OrderError(400, problems)
+        return sampling
+
+    def problems(self) -> list[str]:
+        if self.kind not in ("All", "Every", "Rate"):
+            return [f"sampling: kind is All, Every or Rate, not {self.kind}"]
+        if self.kind == "Every" and (self.every < 1 or not 0 <= self.offset < self.every):
+            return ["sampling: every is at least 1, and 0 <= offset < every"]
+        if self.kind == "Rate" and (not 0 < self.rate <= 1 or self.method not in ("Systematic", "Random")):
+            return ["sampling: rate is in (0, 1], method Systematic or Random"]
+        return []
+
+    def plan(self, quantity: int) -> list[bool]:
+        """Whether each unit, by its index in the order (0, 1, ...), is sampled."""
+        if self.kind == "All":
+            return [True] * quantity
+        if self.kind == "Every":
+            return [i % self.every == self.offset for i in range(quantity)]
+        if self.method == "Random":
+            draw = random.Random(self.seed)
+            return [draw.random() < self.rate for _ in range(quantity)]
+        # Systematic: a unit each time the running share crosses a whole number (rate 0.1: the 10th, 20th, ...).
+        return [math.floor((i + 1) * self.rate + 1e-9) > math.floor(i * self.rate + 1e-9) for i in range(quantity)]
+
+
+@dataclass
+class Goal:
+    """When the order is done and when it is fulfilled (4.16 gap 6), above each unit's goal (the product's steps, then
+    delivered; or rejected: D57). AllUnitsEnded (the default, D51 (6)): every unit it started ended, rejects count;
+    GoodUnits: as many delivered as the quantity, more started for the rejects. ``max_reject_rate``: the share of
+    rejected units above which it is not fulfilled. ``objective``: what the scheduler minimizes (Makespan, Tardiness)."""
+    target: str = "AllUnitsEnded"
+    max_reject_rate: float | None = None
+    objective: str | None = None
+
+    @classmethod
+    def read(cls, data: dict | None) -> "Goal":
+        data = data or {}
+        if not isinstance(data, dict):
+            raise OrderError(400, ["goal: a JSON object"])
+        problems = [f"goal: unknown field {k}" for k in sorted(set(data) - {"target", "max_reject_rate", "objective"})]
+        goal = cls(target=data.get("target") or "AllUnitsEnded", objective=data.get("objective") or None)
+        if goal.target not in ("AllUnitsEnded", "GoodUnits"):
+            problems.append(f"goal: target is AllUnitsEnded or GoodUnits, not {goal.target}")
+        if goal.objective not in (None, "Makespan", "Tardiness"):
+            problems.append(f"goal: objective is Makespan or Tardiness, not {goal.objective}")
+        rate = data.get("max_reject_rate")
+        if rate is not None:
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 <= rate <= 1:
+                problems.append("goal: max_reject_rate is a share, from 0 to 1")
+            else:
+                goal.max_reject_rate = float(rate)
+        if problems:
+            raise OrderError(400, problems)
+        return goal
+
+
+@dataclass
+class Order:
+    """What the GUI asked for, what the manager found, and where the order stands."""
+    number: int
+    id: str
+    product: str                          # the product type AAS's id
+    quantity: int
+    line: str | None = None               # the line's AAS id; any line where omitted
+    process: str | None = None            # the Process AAS it runs: planned for it when checked, or one asked for
+    revision: str | None = None           # the Process AAS's RecipeRevision when it was pinned
+    due: str | None = None                # ISO 8601
+    priority: int = 0
+    instances: int = 0                    # units at once (bt-controller's horizon; 0: all, each in its turn)
+    sampling: Sampling = field(default_factory=Sampling)
+    goal: Goal = field(default_factory=Goal)
+    state: str = CREATED
+    reasons: list[str] = field(default_factory=list)      # why it was refused or aborted
+    warnings: list[str] = field(default_factory=list)
+    progress: dict = field(default_factory=dict)          # admitted, running, finished, failed; delivered, rejected
+    history: list[dict] = field(default_factory=list)     # every change of state, with its time
+    # The control recipe (4.16 gaps 4 and 9): a task per unit, from Scheduled on: index, line, sampled, status, and
+    # once a backend reports them task, unit.
+    tasks: list[dict] = field(default_factory=list)
+    # Who can make it (D76), found when it is checked: {"steps": a verdict per step and resource (step, required, resource,
+    # capability, eligible, reasons), "roles": each role of its Process AAS -> the instances that may fill it}.
+    eligibility: dict = field(default_factory=dict)
+    outcome: str | None = None            # once ended: Fulfilled or NotFulfilled against its goal (4.16 gap 6)
+    late: bool | None = None              # once ended: whether after its due date
+    # Its deviations (D66), oldest first: one per task of it that failed, the readiness task's among them: id, state (Open,
+    # Approved, Closed), raisedAt, task, concerns; where known unit, node, capability, resource, check, callStatus, error,
+    # message, invocation; once planned its recovery (D66 (5)): process (none where nothing is left to put right), inPlace,
+    # steps, plannedAt, result (Planned, Declined, Running, Succeeded, Failed) and, as it goes, approvedAt, startedAt, endedAt;
+    # closed without a recovery of its own its closure: at, and reason and stillOpen (by a person) or closedWith (a deviation).
+    deviations: list[dict] = field(default_factory=list)
+
+    @property
+    def id_short(self) -> str:
+        return f"Order{self.number:04d}"
+
+    def move(self, state: str, note: str = "") -> None:
+        self.state = state
+        self.history.append({"state": state, "at": now(), **({"note": note} if note else {})})
+
+    def batches(self) -> list[str]:
+        """What its tasks run under on the backend: the order itself, its readiness task's Process AAS (D64 (4)) and those of
+        its deviations' recoveries (D66 (5)), the ones a recovery that failed raised a deviation under among them."""
+        recoveries = [(d.get("recovery") or {}).get("process") for d in self.deviations]
+        recoveries += [p for d in self.deviations if (p := d["task"].split("/tasks/")[0]).startswith(f"{self.id}Recovery")]
+        return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries)]))
+
+    def recovery_process(self) -> str:
+        """The Process AAS of the next recovery planned: of the last one again, where that has not run."""
+        ran = [int(m[1]) for d in self.deviations for p, run in (
+            ((d.get("recovery") or {}).get("process"), (d.get("recovery") or {}).get("startedAt")), (d["task"].split("/tasks/")[0], True))
+            if p and run and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
+        return f"{self.id}Recovery{max(ran, default=0) + 1:02d}Process"
+
+    def deviation(self, deviation_id: str) -> dict:
+        found = next((d for d in self.deviations if d["id"] == deviation_id), None)
+        if found is None:
+            raise OrderError(404, [f"{self.id_short} has no deviation {deviation_id}"])
+        return found
+
+    def open_deviations(self) -> list[dict]:
+        return [d for d in self.deviations if d["state"] != "Closed"]
+
+    def settled_with(self, deviation: dict, before: str) -> list[dict]:
+        """The other open deviations that a recovery of ``deviation`` started at ``before`` may have put right too: raised
+        before it, about the same unit; where they are about none, about nothing that ``deviation`` does not concern."""
+        return [d for d in self.deviations if d is not deviation and d["state"] == "Open"
+                and instant(d["raisedAt"]) < instant(before) and d.get("unit") == deviation.get("unit")
+                and (d.get("unit") or set(d["concerns"]) <= set(deviation["concerns"]))]
+
+    def units(self) -> list[dict]:
+        """The order's units: its control recipe's tasks once scheduled, before that the units it will release, their
+        index and whether they are sampled (D56 (3))."""
+        if self.tasks:
+            return self.tasks
+        return [{"index": i, "line": 0, "sampled": s} for i, s in enumerate(self.sampling.plan(self.quantity))]
+
+    def schedule(self) -> None:
+        """Write the control recipe: a task per unit, Scheduled (4.16 gaps 4 and 9)."""
+        self.tasks = [{**unit, "status": "Scheduled"} for unit in self.units()]
+
+    def mark(self, status: str, only: tuple[str, ...] = ("Scheduled",)) -> None:
+        """Move the tasks still in one of ``only`` to ``status``: as far as the backend's counts tell, no further."""
+        for task in self.tasks:
+            if task["status"] in only:
+                task["status"] = status
+
+    def follow(self, units: list[dict]) -> None:
+        """What each unit became, from the store (4.16 gap 8): the backend's units in the order it admitted them, each
+        with its unit and task IRIs and its status (Running, or how it ended), onto the control recipe's tasks in turn;
+        and of the ended ones, how many were delivered and how many rejected."""
+        for task, unit in zip(self.tasks, units):
+            task.update({k: unit[k] for k in ("unit", "task") if unit.get(k)}, status=unit["status"])
+        ended = [u["status"] for u in units]
+        self.progress = {**self.progress, "delivered": ended.count("Delivered"), "rejected": ended.count("Rejected")}
+
+    def judge(self, at: str | None = None) -> None:
+        """Whether the order, now ended, fulfilled its goal (4.16 gap 6), why not (into its reasons), and whether it was
+        late. The delivered and rejected counts come from the store; without them the reject rate is not judged."""
+        p, at = self.progress, at or now()
+        why = []                          # an aborted order says why where it was aborted
+        if p.get("failed"):
+            why.append(f"{p['failed']} unit(s) failed: their trees did not end")
+        known = "delivered" in p
+        if self.goal.target == "GoodUnits":
+            if not known:
+                why.append("how many units were delivered is not known (no state store)")
+            elif p["delivered"] < self.quantity:
+                why.append(f"{p['delivered']} of {self.quantity} units delivered")
+        if self.goal.max_reject_rate is not None:
+            if not known:
+                self.warnings.append("the reject rate is not judged: the rejects are not known (no state store)")
+            elif p.get("finished") and p["rejected"] / p["finished"] > self.goal.max_reject_rate:
+                why.append(f"{p['rejected']} of {p['finished']} units rejected, above the {self.goal.max_reject_rate:g} "
+                           "the goal allows")
+        self.outcome = NOT_FULFILLED if why or self.state == ABORTED else FULFILLED
+        self.reasons += why
+        self.late = instant(at) > instant(self.due) if self.due else None
+
+    def body(self) -> dict:
+        data = asdict(self)
+        data["idShort"] = self.id_short
+        data["sampled"] = sum(self.sampling.plan(self.quantity))
+        return data
+
+    @classmethod
+    def load(cls, data: dict) -> "Order":
+        data = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        data["sampling"] = Sampling(**data.get("sampling", {}))
+        data["goal"] = Goal(**data.get("goal", {}))
+        return cls(**data)
+
+
+REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal"}   # no nests (D57)
+
+
+def requested(number: int, order_id: str, request: dict) -> Order:
+    """An order from what the GUI sends; a request it cannot be is refused (400) with every reason found."""
+    if not isinstance(request, dict):
+        raise OrderError(400, ["the request is a JSON object"])
+    problems = [f"unknown field {k}" for k in sorted(set(request) - REQUEST)]
+    product = request.get("product")
+    if not isinstance(product, str) or not product:
+        problems.append("product: the product type AAS's id")
+    quantity = request.get("quantity")
+    if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
+        problems.append("quantity: a whole number, at least 1")
+    for name in ("line", "process", "due"):
+        if request.get(name) is not None and not isinstance(request[name], str):
+            problems.append(f"{name}: a string")
+    for name in ("priority", "instances"):
+        if not isinstance(request.get(name, 0), int) or request.get(name, 0) < 0:
+            problems.append(f"{name}: a whole number, at least 0")
+    if request.get("due"):
+        try:
+            datetime.fromisoformat(request["due"])
+        except ValueError:
+            problems.append("due: an ISO 8601 date and time")
+    try:
+        sampling = Sampling.read(request.get("sampling"))
+    except OrderError as e:
+        problems += e.reasons
+        sampling = Sampling()
+    try:
+        goal = Goal.read(request.get("goal"))
+    except OrderError as e:
+        problems += e.reasons
+        goal = Goal()
+    if problems:
+        raise OrderError(400, problems)
+    order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling, goal=goal,
+                  **{k: request.get(k) for k in ("line", "process", "due")},
+                  priority=request.get("priority", 0), instances=request.get("instances", 0))
+    order.move(CREATED)
+    return order

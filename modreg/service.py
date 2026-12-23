@@ -70,11 +70,15 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
+from aas_model.attachments import packaged
 from modsync import desired
 
 from . import match as matching, model
 from .offer import at as offer_at, capabilities, children as offer_children
+from .conformance import check as check_conformance
+from .execution import check as check_execution
 from .ontology import Blueprint, check
 from .profile import OFFERED_SET
 
@@ -98,6 +102,7 @@ class Registration:
     published: list[str] = field(default_factory=list)       # what was done on the AAS server
     unknown: list[str] = field(default_factory=list)         # elements the ontology does not describe
     summary: str = ""                                         # of the ontology check
+    warnings: list[str] = field(default_factory=list)        # of the execution model's check: what is not an error
     unchanged: bool = False                                   # the same profile was registered already
 
     def body(self) -> dict:
@@ -115,13 +120,18 @@ def b64(identifier: str) -> str:
 
 
 def mapped_last(items: list[dict]) -> list[dict]:
-    """AASs, or their profiles, in the order to publish them: those with a mapping configuration (a
-    module's AIMC, which refers to its components' Operations) after the others. The DMP resolves a
-    mapping when it reads the AIMC and does not come back to one whose references were missing."""
+    """AASs, or their profiles, in the order to publish them: those with a mapping configuration after the others, and of
+    those the module's last (its AIMC refers to its components' Operations; a component's, which keeps its observed state, reads the
+    module's interface). The DMP resolves a mapping when it reads the AIMC and does not come back to one whose references were
+    missing."""
     def holds(item: dict) -> bool:
         return (any(sm.get("idShort") == "AssetInterfacesMappingConfiguration" for sm in item.get("submodels", []))
                 or bool(item.get("asset_interfaces_mapping_configuration")))
-    return sorted(items, key=holds)
+
+    def module(item: dict) -> bool:                                  # only a module has an interface of its own
+        return (any(sm.get("idShort") == "AssetInterfacesDescription" for sm in item.get("submodels", []))
+                or bool(item.get("asset_interfaces_description")))
+    return sorted(items, key=lambda item: (holds(item), module(item)))
 
 
 def given(values) -> dict:
@@ -136,6 +146,21 @@ def given(values) -> dict:
             continue
         found[name] = value
     return found
+
+
+def files(elements: list[dict], prefix: str = "", listed: bool = False):
+    """Every File element among ``elements`` and those they hold, with its idShortPath (``Markings[0].MarkingFile``);
+    ``listed``: the elements are the items of a SubmodelElementList, addressed by index."""
+    for index, element in enumerate(elements):
+        path = f"{prefix}[{index}]" if listed else f"{prefix}.{element.get('idShort', '')}" if prefix else element.get("idShort", "")
+        kind = element.get("modelType")
+        if kind == "File":
+            yield path, element
+        children = (element.get("value") if kind in ("SubmodelElementCollection", "SubmodelElementList") else
+                    element.get("statements") if kind == "Entity" else
+                    element.get("annotations") if kind == "AnnotatedRelationshipElement" else None)
+        if isinstance(children, list):
+            yield from files(children, path, kind == "SubmodelElementList")
 
 
 class AasServer:
@@ -195,6 +220,35 @@ class AasServer:
         self.call("POST", kind, item)
         return f"POST {kind} {item['id']}"
 
+    def attach(self, submodel: dict, path: str, name: str, content_type: str, content: bytes) -> str:
+        """Upload ``content`` as the attachment of the File element at ``path`` (its idShortPath) in
+        ``submodel``; the server keeps it in its file store and sets the element's value to where."""
+        boundary = uuid.uuid4().hex
+        body = b"".join([
+            f'--{boundary}\r\nContent-Disposition: form-data; name="fileName"\r\n\r\n{name}\r\n'.encode(),
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            f"Content-Type: {content_type or 'application/octet-stream'}\r\n\r\n".encode(),
+            content, f"\r\n--{boundary}--\r\n".encode()])
+        url = (f"{self.url}/submodels/{b64(submodel['id'])}/submodel-elements/"
+               f"{urllib.parse.quote(path, safe='.')}/attachment?{urllib.parse.urlencode({'fileName': name})}")
+        request = urllib.request.Request(url, body, method="PUT",
+                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout):
+                return f"ATTACH {submodel['id']} {path}"
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"PUT {url}: HTTP {e.code} {e.read()[:300]!r}") from e
+        except OSError as e:
+            raise RuntimeError(f"PUT {url}: {e}") from e
+
+    def attachments(self, submodel: dict) -> list[str]:
+        """Upload the content of every File in ``submodel`` whose value names a file aas-model ships (the
+        AP2030 logo of a nameplate's CompanyLogo): published as JSON, a File is only a name, and the server
+        has nothing to serve for it."""
+        return [self.attach(submodel, path, element["value"], element.get("contentType", ""), content)
+                for path, element in files(submodel.get("submodelElements") or [])
+                if (content := packaged(element.get("value"))) is not None]
+
     def thumbnail(self, shell_id: str, picture: Path) -> None:
         """Store a picture (SVG) as the shell's default thumbnail: a file the server keeps with it."""
         mark = "modreg-thumbnail"
@@ -206,10 +260,10 @@ class AasServer:
             raise RuntimeError(f"{self.url} has no shell {shell_id}")
 
     def publish(self, env: dict) -> list[str]:
-        # Submodels first: a shell that is visible has its submodels. The mapping configuration last:
-        # the DMP resolves its references when it reads it (see ``mapped_last``).
+        # Submodels first, with the files their File elements name: a shell that is visible has its submodels.
+        # The mapping configuration last: the DMP resolves its references when it reads it (see ``mapped_last``).
         submodels = sorted(env.get("submodels", []), key=lambda sm: sm.get("idShort") == "AssetInterfacesMappingConfiguration")
-        return [*[self.put("submodels", sm) for sm in submodels],
+        return [*[done for sm in submodels for done in (self.put("submodels", sm), *self.attachments(sm))],
                 *[self.put("shells", shell) for shell in env.get("assetAdministrationShells", [])]]
 
     def remove(self, env: dict) -> list[str]:
@@ -260,6 +314,10 @@ class Registry:
             registration.summary = report.summary()
             registration.unknown = [str(f) for f in report.unknown]
             broken = [str(f) for f in report.errors] + (registration.unknown if self.strict else [])
+            # Conformance to its type first (D39), then the execution model's validator.
+            execution = [*check_conformance(env), *check_execution(env, partial=True)]
+            registration.warnings = [str(f) for f in execution if f.severity != "error"]
+            broken += [str(f) for f in execution if f.severity == "error"]
             if broken:
                 raise Refused(422, "check", broken)
         return env, registration

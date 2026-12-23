@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator, Callable, Iterable
 from asyncua import Client, Node, ua
 from asyncua.ua.uaerrors import UaError
 
+from .codes import ErrorId, SkillState, as_int
 from .interface import Interface, find_root
 
 LOGGER = logging.getLogger(__name__)
@@ -149,6 +150,7 @@ class Link:
         self._stop: asyncio.Event | None = None
         self._up: asyncio.Event | None = None
         self._call_lock: asyncio.Lock | None = None
+        self._starts: set[asyncio.Future] = set()   # skills' Starts not answered yet: their runs go on
         self._last_notification = 0.0
 
     # --- life ------------------------------------------------------------
@@ -164,6 +166,8 @@ class Link:
             return
         assert self._stop is not None
         self._stop.set()
+        for start in list(self._starts):
+            start.cancel()
         try:
             await asyncio.wait_for(task, timeout=5.0)
         except (asyncio.TimeoutError, asyncio.CancelledError):
@@ -253,7 +257,8 @@ class Link:
     async def call(self, root: str, path: str, *args: Any) -> Answer:
         """Call a method of a module; calls are serialised per connection.
 
-        Every method of a module answers ``[Accepted: Boolean, ErrorID: UInt16]``.
+        Every method of a module answers ``[Accepted: Boolean, ErrorID: UInt16]``. A skill's Start is
+        accepted once its run has started, whenever the module answers it (``_start``).
         """
         if not self.connected:
             return Answer(transport_error="not connected to the controller")
@@ -262,18 +267,43 @@ class Link:
         if node is None or owner is None:
             return Answer(transport_error=f"node '{path}' is not resolved")
         variants = [to_variant(arg) for arg in args]
+        skill, _, command = path.rpartition("/")
+        if command == "Start" and skill.startswith("Skills/") and f"{skill}/State" in self._nodes.get(root, {}):
+            return await self._start(root, f"{skill}/State", owner, node, variants)
         assert self._call_lock is not None
         async with self._call_lock:
-            try:
-                # On the parent object: open62541 refuses any other object with
-                # BadNodeClassInvalid.
-                answers = await asyncio.wait_for(owner.call_method(node.nodeid, *variants), self.call_timeout)
-            except asyncio.TimeoutError:
-                return Answer(transport_error="no answer from the controller")
-            except (UaError, OSError, ConnectionError) as exc:
-                return Answer(transport_error=f"{type(exc).__name__}: {exc}")
+            return await self._answer(owner, node, variants)
+
+    async def _answer(self, owner: Node, node: Node, variants: list[ua.Variant]) -> Answer:
+        try:
+            # On the parent object: open62541 refuses any other object with
+            # BadNodeClassInvalid.
+            answers = await asyncio.wait_for(owner.call_method(node.nodeid, *variants), self.call_timeout)
+        except asyncio.TimeoutError:
+            return Answer(transport_error="no answer from the controller")
+        except (UaError, OSError, ConnectionError) as exc:
+            return Answer(transport_error=f"{type(exc).__name__}: {exc}")
         accepted, error_id = _unpack(answers)
         return Answer(ok=True, accepted=accepted, error_id=error_id)
+
+    async def _start(self, root: str, state: str, owner: Node, node: Node, variants: list[ua.Variant]) -> Answer:
+        """A skill's Start: accepted once the module says so or the skill is seen running, whichever is first.
+
+        A module answers a Start when the run has ended (a refused one at once), which may be long after any
+        time limit of a call; one generated before 7 Dec answers it at once. It holds up no other call, so
+        a Stop or an Abort goes out while the skill runs. A skill that runs is not started again: the module would
+        keep the second Start until the run has ended, and then run it."""
+        if as_int(self.value(root, state)) in (SkillState.RUNNING, SkillState.STOPPING):
+            return Answer(ok=True, accepted=False, error_id=int(ErrorId.BUSY))
+        running = asyncio.ensure_future(self.wait_for(root, state, lambda v: as_int(v) == SkillState.RUNNING))
+        answer = asyncio.ensure_future(self._answer(owner, node, variants))
+        self._starts.add(answer)                    # it goes on after the skill is seen running
+        answer.add_done_callback(self._starts.discard)
+        try:
+            await asyncio.wait({running, answer}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            running.cancel()
+        return answer.result() if answer.done() else Answer(ok=True, accepted=True)
 
     # --- supervision -----------------------------------------------------
 

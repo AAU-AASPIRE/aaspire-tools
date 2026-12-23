@@ -1,8 +1,8 @@
 """A module's planning domain: its state, and its capabilities with what they need, do and keep.
 
-A **state variable** (``Var``) is a property of something: the data point of the module's
-Operational Data that a capability property names with SameProperty, the product in the module, or
-a component (ARSO 0.11, capabilities module). The capabilities of the module's components are the
+A **state variable** (``Var``) is a property of something: of the AAS of a resource (a component, or the
+module) or of the unit of the product (docs/execution-model.md: a Condition's or an Effect's subject and
+property, as ``modplan.read`` reads them). The capabilities of the module's components are the
 **actions**: each is realized by a primitive and states its preconditions (Pre), effects (Post)
 and invariants, each about one of its properties. An offered (process) capability is a **task**:
 its Pre and Post say what it needs of the product and does to it.
@@ -73,7 +73,9 @@ class Capability:
     results: dict[str, list[Constraint]] = field(default_factory=dict)   # a result and the state it needs
     variables: dict[str, Var] = field(default_factory=dict)        # a property that is a state, and which
     rates: dict[Var, str] = field(default_factory=dict)            # a state it changes at the rate a property says
-    after: Expression | None = None                                # how long it takes, if no rate says (seconds)
+    after: Expression | None = None                                # how long it takes (seconds): the skill's Completion After
+    stated: bool = False                                           # `after` is an explicit Duration, which wins over the rates (spec 5.7)
+    cost: Expression | None = None                                 # what one execution costs (spec 5.8): kept, modplan plans for time and ignores it
 
     def __post_init__(self):
         for c in (*self.pre, *self.post, *self.invariant):
@@ -112,10 +114,13 @@ class Capability:
         return self.lookup(name, args, state)
 
     def duration(self, state: dict, args: dict) -> float | None:
-        """How long it runs from ``state`` with ``args``, in seconds: the longest of the changes it makes
-        at a rate (a move's way at its speed, a dose at its flow rate), else what its skill's Completion
-        says (``after``); None if neither tells."""
+        """How long it runs from ``state`` with ``args``, in seconds. With a Duration (``stated``, spec 5.7): the Duration, whatever the
+        rates imply; else the longest of the changes it makes at a rate (a move's way at its speed, a dose at its flow rate). None if
+        nothing tells."""
         found = None
+        if self.stated and self.after is not None:
+            took = self.operand(self.after, args, state)
+            return float(took) if _number(took) else None
         if self.rates:
             end = effect(self, state, args)
             adds = {c.var: c for c in self.post if c.expression.op == "+="}
@@ -210,12 +215,15 @@ class Domain:
 
     def nonlinear(self) -> list[str]:
         """The constraints whose formula is not linear in the states the capabilities change: a
-        checker that looks at events only could not tell whether they hold in between."""
+        checker that looks at events only could not tell whether they hold in between. A ``min`` or ``max`` over such a state in an
+        Invariant is not linear either (spec 5.5: watched over time); in a Pre, a Post or a Duration it is read at one instant."""
         changed, found = self.changed(), []
         for cap in self.capabilities.values():
             varying = {name for name, var in cap.variables.items() if var in changed}
             for c in (*cap.pre, *cap.post, *cap.invariant):
-                if isinstance(c.expression.operand, Formula) and c.expression.operand.degree(varying) > 1:
+                if isinstance(c.expression.operand, Formula) and (
+                        c.expression.operand.degree(varying) > 1
+                        or c in cap.invariant and c.expression.operand.piecewise(varying)):
                     found.append(f"{cap.name}: {c} is not linear in {', '.join(sorted(varying & set(c.expression.names)))}")
         return found
 

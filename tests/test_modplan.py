@@ -3,7 +3,7 @@
 The domain is written here as the module's Capability Description is to state it: the vocabulary's
 constraints of each capability, and what holds on this module (the needle in the vial while the
 pump doses, out of it and still while the scale weighs). The module's own skills are the ground
-truth: Dispensing (the spec), DoubleDose, Checked and Ready (the tests of rule set 2).
+truth: Filling (the spec), DoubleDose, Checked and Ready (the tests of rule set 2).
 """
 import copy
 import math
@@ -69,7 +69,7 @@ def filling(dose: float = 10.0, needle_in_vial: bool = True, scale: bool = True)
                        post=[said("Post", "Weight", WEIGHT, "measured"), said("Post", "Weighed", WEIGHED, "= true")],
                        invariant=[said("Invariant", "NeedlePosition", AXIS, "unchanged")], after=parse("= 0.2")),
         ]
-    caps.append(Capability("Filling", "Filling", "Dispensing", None, parameters={"FillVolume": Parameter(0.5, 10.0)},
+    caps.append(Capability("Filling", "Filling", "Filling", None, parameters={"FillVolume": Parameter(0.5, 10.0)},
                            pre=[said("Pre", "ContentVolume", CONTENT, "= 0.0")],
                            post=[said("Post", "ContentVolume", CONTENT, "= FillVolume")],
                            results={"FillWeight": [said("Pre", "Weighed", WEIGHED, "= true")]}))
@@ -93,7 +93,7 @@ def test_the_rest_state_follows_from_the_reset_procedure():
 
 
 def test_filling_with_its_weight_is_planned_as_dispensing_is_written():
-    """T2: needle down, dispense, home (the needle out of the vial), weigh: the module's Dispensing."""
+    """T2: needle down, dispense, home (the needle out of the vial), weigh: the module's Filling."""
     domain = filling()
     steps = plan(domain, "Filling", {"FillVolume": 2.0}, ("FillWeight",))
     assert skills_of(steps, domain) == [("MoveAxis", {"Position": 40.0}), ("Dispense", {"Volume": 2.0, "FlowRate": 1.0}),
@@ -161,10 +161,10 @@ READY = {"execute": [{"parallel": [["Home"], ["Tare"]], "as": "Both"}]}
 
 
 def test_the_modules_skills_pass_the_check_but_checked():
-    """T8: Dispensing, DoubleDose and Ready need nothing that does not hold; Checked weighs with the
+    """T8: Filling, DoubleDose and Ready need nothing that does not hold; Checked weighs with the
     needle still in the vial (it was written to try decisions out)."""
     domain = filling()
-    assert check(domain, load(SPECS / "filling.yaml").composites["Dispensing"]) == []
+    assert check(domain, load(SPECS / "filling.yaml").composites["Filling"]) == []
     assert check(domain, Composite(**DOUBLE_DOSE)) == []
     assert check(domain, Composite(**READY)) == []
     found = check(domain, Composite(**CHECKED))
@@ -174,10 +174,10 @@ def test_the_modules_skills_pass_the_check_but_checked():
 
 
 def test_a_missing_step_is_found_with_the_step_that_makes_it_hold():
-    """T6: Dispensing without NeedleDown doses with the needle up; moving it to 40 mm first fixes it."""
+    """T6: Filling without NeedleDown doses with the needle up; moving it to 40 mm first fixes it."""
     domain = filling()
-    skill = load(SPECS / "filling.yaml").composites["Dispensing"]
-    without = Composite(**{**skill.model_dump(), "execute": [n.model_dump() for n in skill.execute[1:]]})
+    skill = load(SPECS / "filling.yaml").composites["Filling"]
+    without = Composite(**{**skill.model_dump(), "execute": [n.model_dump() for n in skill.execute if getattr(n, "name", None) != "NeedleDown"]})
     (finding,) = check(domain, without)
     assert finding.step == "Dispense" and "Position >= 40.0, but it is 0.0" in finding.what
     assert finding.fix == ("MoveAxis(Position=40.0)",)
@@ -233,11 +233,11 @@ def test_in_time_a_dose_that_is_in_before_the_needle_leaves_is_kept():
 
 
 def test_a_skill_takes_as_long_as_its_steps_in_time():
-    """Dispensing: 3.2 s down at 12.5 mm/s, 1 s to dose 1 mL, 3.2 s home, 0.2 s to weigh; the bottom-up
+    """Filling: 2 s to tare, 3.2 s down at 12.5 mm/s, 1 s to dose 1 mL, 3.2 s home, 0.2 s to weigh; the bottom-up
     skill's rising dose takes as long as its longer branch."""
     domain = filling()
-    _, took = timed(domain, load(SPECS / "filling.yaml").composites["Dispensing"])
-    assert took == pytest.approx(3.2 + 1.0 + 3.2 + 0.2)
+    _, took = timed(domain, load(SPECS / "filling.yaml").composites["Filling"])
+    assert took == pytest.approx(2.0 + 3.2 + 1.0 + 3.2 + 0.2)
     _, took = timed(domain, Composite(**BOTTOM_UP))
     assert took == pytest.approx(58 / 12.5 + max(1 / 0.7, 18 / 12.5) + 40 / 12.5 + 0.2)
 

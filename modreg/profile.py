@@ -34,44 +34,49 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import re
+from types import SimpleNamespace
 
-from aas_model.constants import AID_WOT_NAME, BASE_URL
+from aas_model.constants import AID_WOT_NAME, BASE_URL, LAB
 from aas_model.json_schema_aid import datapoint_from_schema
-from aas_model.resource_template import skill_operation
-from aas_model.resource_template._helpers import put
-from aas_model.resource_template.asset_interfaces_mapping_configuration import (
-    mapping_configuration, response_sink, response_source, series_segment_ref, sink, source,
-)
+from aas_model.resource_template.references import OPCUA_STATE_INTERVAL_S, series_segment_ref
 from aas_model.submodel_templates import (
     Aimc, AimcMappingConfigurations, DmpActionInput, DmpActionOutput, DmpProperty, OpcuaAction,
     DmpProperties, OpcuaActions, ReadOnly, Synchronous, UavComponentOf,
 )
+from aas_model.submodel_templates.aid import OpcuaForm
 from aas_pydantic import Capability, Key, ModelReference, Property, Qualifier, ReferenceElement
 from aas_pydantic.submodel_templates import asset_interfaces_description as wot
 from aas_pydantic.submodel_templates import capability_description as cd
 from aas_pydantic.submodel_templates.hierarchical_structures import ArcheType
-from aas_pydantic.submodel_templates.nameplate import ManufacturerProductDesignation, SerialNumber
+from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct, SerialNumber
 
 from modgen.library import q
 from modgen.module import parameter_port
 from modgen.spec import (AllOf, AnyOf, Capability as CapabilitySpec, CapabilityProperty, Decision, ModuleSpec, Parallel,
-                         Parameter, Step, walk)
+                         Parameter, Step, ms, walk)
 from modpy.images import IMAGE_NO, image_path
 from modsync.compare import Drift, expected, expected_values
 from modsync.device import Snapshot, literal
 
+from modgen import binding
+
 from . import model
+from .conditions import skill_conditions
+from .authoring import (
+    delegated, mapping_configuration, operation_log, put, record_field, response_sink, response_source, sink, source,
+    time_series,
+)
 from .derive import Offer, local, offers as derived_offers
 from .projection import project
-from aas_model.submodel_templates.aid.bindings.http import DmpHttpInterface
+from aas_model.submodel_templates.aid.bindings.http import DmpHttpInterface, HttpForm
 from aas_model.submodel_templates.arso import control_configuration as cc, skills as arso
 from aas_model.submodel_templates.control_component_instance import OptionalVariable
 from aas_model.submodel_templates.coordinates import (
     CoordinateRelativeTo, CoordinateSource, Coordinates, CoordinatePitch, CoordinateRoll, CoordinateX, CoordinateY,
     CoordinateYaw, CoordinateZ, RelativeCoordinate,
 )
-from aas_model.submodel_templates.time_series import operation_log, record_field, time_series
-from aas_model.submodel_templates.variables import LogGroup, MeasurementsGroup, StateGroup
+from aas_model.submodel_templates.variables import LogGroup, MeasurementsGroup, StateGroup, Variables
 from .lab import nameplate
 from .model import Component, Module
 
@@ -85,9 +90,12 @@ CAPABILITY = "https://admin-shell.io/idta/CapabilityDescription/Capability/1/0"
 OFFERED = "https://admin-shell.io/idta/CapabilityDescription/CapabilityRoleQualifier/Offered/1/0"
 OFFERED_SET = "OfferedCapabilities"
 SMC = "SubmodelElementCollection"
+# The value type of a state variable of a signal's IEC type (a signal the vocabulary does not type).
+VALUE_TYPES = {"BOOL": "boolean", "LREAL": "number"}
 XSD = {"BOOL": "xs:boolean", "LREAL": "xs:double", "INT": "xs:short", "DINT": "xs:int", "UINT": "xs:unsignedShort",
        "UDINT": "xs:unsignedInt", "USINT": "xs:unsignedByte", "WSTRING": "xs:string"}
 JSON = {"BOOL": "boolean", "LREAL": "number", "WSTRING": "string"}       # everything else is an integer
+RUN_TIMEOUT = "PT15M"     # the longest a skill's Start is waited for: BaSyx's limit for a delegated Operation, FORTE's own
 SKILL_STATES = "0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted"
 MODULE_STATES = "1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting"
 ERROR_CODES = {"PreconditionViolated": 1, "InvariantViolated": 2, "Timeout": 3, "NotReady": 4, "NotPermitted": 5,
@@ -250,12 +258,15 @@ def schema(parameters: dict[str, Parameter], argument=None) -> dict:
     return {"type": "object", "properties": fields}
 
 
-def answer(argument=None) -> dict:
-    """What every method answers: whether the command was accepted, and why not."""
+def answer(argument=None, results: dict[str, str] | None = None) -> dict:
+    """What every method answers: whether the command was accepted, and why not (or why its run
+    failed); a skill's Start also its results (name -> IEC type), in that order."""
     argument = argument or forte_argument
     return {"type": "object", "properties": {
         argument(1, "Accepted", True): {"type": "boolean", "title": "Accepted"},
-        argument(2, "ErrorID", True): {"type": "integer", "title": "ErrorID", "minimum": 0, "maximum": 65535}}}
+        argument(2, "ErrorID", True): {"type": "integer", "title": "ErrorID", "minimum": 0, "maximum": 65535},
+        **{argument(i, r, True): {"type": JSON.get(t, "integer"), "title": r}
+           for i, (r, t) in enumerate((results or {}).items(), 3)}}}
 
 
 def forte_argument(n: int, name: str, out: bool = False) -> str:
@@ -279,34 +290,49 @@ def declared_parameter(name: str, pr: Parameter, value) -> Property:
         qualifiers=[Qualifier(type_=k, value=text(v), kind="ConceptQualifier") for k, v in declared if v is not None])
 
 
-def stated(terms: dict) -> dict:
-    """The terms as properties, without those not given or plainly true."""
-    return {k: prop(v) for k, v in terms.items() if v is not None and v != "TRUE"}
+def signal_concept(item: str | None, signal: str) -> str:
+    """What the data point of an item's signal is (its concept): what a signal no vocabulary term means is meant by."""
+    return f"{BASE_URL}/variables/{item}/{signal}"
 
 
-def conditions(decl) -> arso.Conditions_2 | None:
-    """What has to hold when a primitive starts, when it has succeeded and while it runs, as the
-    module spec states it (``Conditions_2``: a decision's group of conditions is ``Conditions``)."""
-    terms = stated({"Precondition": decl.precondition, "Postcondition": decl.postcondition, "Invariant": decl.invariant})
-    return arso.Conditions_2(**terms) if terms else None
+FORMULA_NAME = re.compile(r"(?<![0-9A-Za-z_.$])[A-Za-z_][A-Za-z0-9_]*")
 
 
-def completion(decl) -> arso.Completion | None:
-    """How a primitive ends when no Postcondition ends it, and the longest it may run."""
-    # A time ends it by itself: the longest it may run is said only where a sensor ends it.
-    terms = stated({"After": decl.after if decl.postcondition is None else None,
-                    "Timeout": decl.timeout if decl.postcondition is not None else None})
-    return arso.Completion(**terms) if terms else None
+def ending(name: str, decl) -> dict:
+    """How a primitive ends (ARSO 0.15): the ``Duration`` it runs where a time ends it (the spec's ``after``: a number of seconds,
+    or a formula over its parameters, whose Arguments are the inputs of its Start Operation), else the ``Timeout`` its Postcondition
+    has (the spec's ``timeout``, in seconds). Both in the execution model's form of a Duration."""
+    from aas_model.submodel_templates.execution import ExecutionDuration, FormulaOperand, TermValue, formula_fields
+    from aas_model.submodel_templates.skills import SkillTimeout
+
+    def seconds(value: float) -> TermValue:
+        return TermValue(value=repr(float(value)), value_type="xs:double")
+
+    if decl.postcondition is None and decl.after is not None:
+        after = decl.after
+        try:
+            return {"Duration": ExecutionDuration(Value=seconds(float(after)))}
+        except (TypeError, ValueError):
+            pass
+        names = dict.fromkeys(n for n in FORMULA_NAME.findall(str(after)) if n not in ("pi", "min", "max", "sqrt"))
+        start = (Key(type_="Submodel", value=SKILLS), Key(type_=SMC, value=name), Key(type_=SMC, value="Start"),
+                 Key(type_="Operation", value="Start"))
+        return {"Duration": ExecutionDuration(**formula_fields(FormulaOperand.of(str(after), **{
+            n: ModelReference(key=(*start, Key(type_="Property", value=n))) for n in names}).typed(unit="s")))}
+    if decl.postcondition is not None and decl.timeout:
+        return {"Timeout": SkillTimeout(Value=seconds(ms(decl.timeout) / 1000))}
+    return {}
 
 
 MODULE_METHODS = ["Reset", "Start", "Stop", "Abort", "Clear"]
 
 
 def identity(spec: ModuleSpec) -> tuple[str, str, str]:
-    """(idShort, id, globalAssetId) of the module's shell."""
-    id_short = spec.aas.id_short or f"{spec.module}ModuleAAS"
-    return (id_short, spec.aas.id or f"{BASE_URL}/aas/{id_short}",
-            spec.aas.global_asset_id or f"{BASE_URL}/assets/{spec.module}Module")
+    """(idShort, id, globalAssetId) of the module's shell. The asset is named as its AAS, as aas-model names every
+    resource: so a line's node, which names an asset, finds the module however it was described (22 Dec 2026)."""
+    id_short = spec.aas.id_short or f"{spec.module}Module"
+    aas_id = spec.aas.id or f"{BASE_URL}/aas/{id_short}"
+    return id_short, aas_id, spec.aas.global_asset_id or aas_id
 
 
 def browse_path(spec: ModuleSpec, path: str, namespace: int = 1) -> str:
@@ -326,15 +352,21 @@ def component_identity(spec: ModuleSpec, item: str) -> tuple[str, str, str, str]
     """(idShort, id, globalAssetId, assetType) of the AAS of a component: named after the module and
     the item, of the kind every component like it shares."""
     name = f"{spec.module}{item}"
-    return (f"{name}AAS", f"{BASE_URL}/aas/{name}AAS", f"{BASE_URL}/assets/{name}",
+    return (name, f"{BASE_URL}/aas/{name}", f"{BASE_URL}/aas/{name}",
             f"{model.RESOURCE}/Component/{spec.equipment[item].kind or item}")
 
 
 def result_input(spec: ModuleSpec, skill: str, result: str):
     """The equipment input behind a skill's result (its type and unit); a composite's result is
-    the result of one of its execute steps."""
+    the result of one of its execute steps, or a formula: an LREAL in the unit the vocabulary gives
+    the property it is named after (ContentVolume: mL)."""
     if skill in spec.composites:
-        step_name, _, inner = spec.composites[skill].results[result].partition(".")
+        source = spec.composites[skill].results[result]
+        if binding.kind(source, spec.composites[skill].parameters) == "formula":
+            from .capabilities import vocabulary
+
+            return SimpleNamespace(type="LREAL", unit=vocabulary().unit(result))
+        step_name, _, inner = source.partition(".")
         step = next(s for s in walk(spec.composites[skill].execute) if s.name == step_name)
         return result_input(spec, step.skill, inner)
     decl = spec.skills[skill]
@@ -358,9 +390,18 @@ CONTROL_TYPE = q("SKILL_Core")
 class Describer:
     """Collects the interface while the skills and data points are described, then builds the model."""
 
+    # A skill's Start answers when its run has ended, with the run's results (an action, D9), as ModLib's
+    # skills and modpy's do; a server whose Start answers at once leaves the results to the skill's Results.
+    start_answers_run = True
+
     def __init__(self, spec: ModuleSpec, target: str, snap: Snapshot | None, drift: Drift | None,
                  spec_path: str | None, opcua: str | None):
         self.spec, self.target, self.snap, self.drift, self.spec_path = spec, target, snap, drift, spec_path
+        # What a capability needs and changes is written in the execution model (``execution_form``); ``written`` holds the
+        # declarations its terms make (the Knowledge of the AASs), once the capabilities are described.
+        self.written = None
+        self.signal_states = {}                                 # (item, variable) -> a signal a primitive's Conditions read
+        self.handed = {}                                        # (flow, "<step>.<result>") -> the Output a later step is handed
         self.opcua = opcua or f"opc.tcp://{spec.targets[target].host}:4840"
         self.namespace = 1                                      # of the module's nodes on its OPC UA server
         self.actions: dict[str, OpcuaAction] = {}
@@ -368,7 +409,8 @@ class Describer:
         self.datapoints: dict[str, tuple[str, str, str]] = {}    # data point -> (interface property, concept, title)
         self.named: dict[str, dict[int, str]] = {}                # data point -> the names its numbers are written as
         # Action of the interface -> (the Operation that invokes it, its arguments in call order)
-        self.operations: dict[str, tuple[ModelReference, list[str]]] = {}
+        self.operations: dict[str, tuple[ModelReference, list[str], list[str]]] = {}
+        self.runs: set[str] = set()                 # the actions answered when a run has ended (a skill's Start)
         # Block of the program -> (its type as the module's rules name it, the skill or step it is)
         self.instances: dict[str, tuple[str, ModelReference]] = {}
         self.module_id = identity(spec)[1]
@@ -396,16 +438,20 @@ class Describer:
         """The name the module's OPC UA server gives a method's ``n``th argument, ``name``: FORTE's."""
         return forte_argument(n, name, out)
 
-    def action(self, key: str, node: str, title: str, parameters: dict[str, Parameter] | None = None) -> str:
+    def action(self, key: str, node: str, title: str, parameters: dict[str, Parameter] | None = None,
+               results: dict[str, str] | None = None) -> str:
         href = browse_path(self.spec, node, self.namespace)
         # FORTE gives its nodes new numeric ids at every start, so the owning object is named by
         # its browse path, where OPC 10101 has its NodeId.
         action = OpcuaAction(uav_componentOf=UavComponentOf(value=href.rpartition("/")[0]))
         action.title = wot.Title(value=title)
-        # The call answers at once with Accepted and ErrorID; the skill's progress is its State.
+        # A synchronous call (an action, D9): a skill's Start answers when its run has ended, with
+        # Accepted, ErrorID and the run's results (refused: at once); every other command at once.
         action.synchronous = Synchronous(value="true")
         action.input = datapoint_from_schema(schema(parameters or {}, self.argument), cls=DmpActionInput)
-        action.output = datapoint_from_schema(answer(self.argument), cls=DmpActionOutput)
+        action.output = datapoint_from_schema(answer(self.argument, results), cls=DmpActionOutput)
+        if results is not None:
+            self.runs.add(key)
         action.forms.href.value = href
         action.forms.uav_browsePath = wot.UavBrowsePath(value=href)
         self.actions[key] = action
@@ -413,7 +459,7 @@ class Describer:
 
     def property(self, key: str, node: str, iec: str, title: str, unit: str | None = None) -> str:
         href = browse_path(self.spec, node, self.namespace)
-        p = DmpProperty()
+        p = DmpProperty(forms=OpcuaForm())
         p.key = wot.Key(value=key)
         p.title = wot.Title(value=title)
         p.type = wot.Type(value=JSON.get(iec, "integer"))
@@ -470,34 +516,34 @@ class Describer:
         """The Operation of a command: the session and ``inputs`` in; Accepted, ErrorID and
         ``outputs`` out. With ``key`` it invokes that action of the interface: the AAS server
         delegates the call to the DMP, which calls the method as the AIMC maps it."""
-        op = arso.SkillOperation(id_short="operation", qualifiers=skill_operation(key or "local", synchronous=True).qualifiers)
+        op = arso.SkillOperation(id_short="operation", qualifiers=delegated())
         if not key:
             op.qualifiers = []                      # nothing calls it: it only declares the variables
         op.semantic_id = meaning_id
         op.description = about
         op.in_output_variable = []
         op.input_variable = [self.variable("Session", "xs:string", "Occupation session of the caller", PROTOCOL_VARIABLE), *inputs]
-        # The method answers at once; the results come when the skill is done, so the answer leaves
-        # them out (the DMP requires every output not marked optional).
+        # Only a run that succeeded gives results: a refused or failed one leaves them out (the DMP
+        # requires every output not marked optional).
         for result in outputs:
             result.qualifiers = [*result.qualifiers, OptionalVariable()]
         op.output_variable = [self.variable("Accepted", "xs:boolean", "The command was accepted", PROTOCOL_VARIABLE),
                               self.variable("ErrorID", "xs:unsignedShort", f"Why it was refused or failed: {ERRORS}", PROTOCOL_VARIABLE),
                               *outputs]
         if key:
-            self.operations[key] = (at, [v.id_short for v in op.input_variable])
+            self.operations[key] = (at, [v.id_short for v in op.input_variable], [v.id_short for v in outputs])
         return op
 
     def command(self, made, name: str, where: str, at: tuple, meaning_id: str, about: str, key: str | None = None,
                 node: str = "", parameters: dict[str, Parameter] | None = None, inputs=(), outputs=(),
-                says: list[str] | None = None, interface: str = AID):
+                says: list[str] | None = None, interface: str = AID, results: dict[str, str] | None = None):
         """One command of a skill or of the module: ``made``, named ``name``, at ``at`` in the
         submodel ``where``. With ``key`` it is callable: an action of the interface (the method
         ``node``), the Operation that invokes it, and the reference to that action."""
         made.semantic_id = meaning_id
         made.description = about
         if key:
-            self.action(key, node, about.partition(";")[0], parameters)
+            self.action(key, node, about.partition(";")[0], parameters, results)
             # The action says which command it carries out, beside the id every action has.
             self.actions[key].supplemental_semantic_ids = [AID_WOT_NAME, *(says or [meaning_id])]
             made.InterfaceReference = arso.InterfaceReference(value=path(
@@ -526,6 +572,50 @@ class Describer:
         below = lambda id_short, *more: (*inside, (SMC, "Steps"), (SMC, id_short), *more)    # noqa: E731
         everything = list(walk(self.spec.composites[owner.split(".")[0]].execute)) if owner.split(".")[0] in self.spec.composites else []
         parameters = self.spec.composites[owner.split(".")[0]].parameters if owner.split(".")[0] in self.spec.composites else {}
+        # The results of steps that a later step is handed (D40: <step>.<result>, or named in a formula): each is an Output of
+        # the step that gives it, which the binding refers to (self.handed: (owner, "<step>.<result>") -> that Output).
+        used = {name for s in walk(sequence) for v in s.bind.values()
+                for name in ([v] if binding.kind(v, parameters) == "result" else
+                             binding.parse(v).names if binding.kind(v, parameters) == "formula" else ())
+                if name not in parameters}
+
+        def computed(v: str, unit):
+            """The execution model's Formula of the spec's formula ``v`` over the command's parameters and steps' Outputs."""
+            from aas_model.submodel_templates.execution import FormulaOperand, formula_term
+
+            formula = binding.parse(v)
+            written = binding.DOTTED.sub(lambda m: binding.pin(m.group(0)), v)
+            source = lambda name: own(name) if name in parameters else self.handed[(owner, name)]  # noqa: E731
+            made_ = formula_term(FormulaOperand.of(written, **{binding.pin(n): source(n) for n in formula.names}).typed(unit=unit))
+            for argument, name in zip(made_.Arguments.value, formula.names):
+                argument.display_name = {"en": name}                       # as the spec writes it (Weigh.Weight)
+            return made_
+
+        # A result that is a formula is an Output of the last step whose result it names (of the last step if it names none),
+        # computed as that step has ended.
+        top = [s for s in self.spec.composites[owner.split(".")[0]].execute if isinstance(s, Step)] if everything else []
+        computed_at = {}
+        for output, v in (results or {}).items():
+            if binding.kind(v, parameters) == "formula":
+                named = [n.partition(".")[0] for n in binding.parse(v).names if n not in parameters]
+                computed_at[output] = max(named, key=[s.name for s in everything].index) if named else top[-1].name
+
+        def handed(step_, p, v, declared_):
+            """The StepBinding of the input ``p`` of ``step_``, handed ``v``: a Value, a SourceElement (a parameter of the
+            command, an earlier step's Output) or a Formula over those."""
+            bound = arso.StepBinding(Name=arso.Name(value=p), InputReference=arso.InputReference(value=of_skill(step_.skill, p)))
+            how = binding.kind(v, parameters) if isinstance(v, str) else "constant"
+            source = lambda name: own(name) if name in parameters else self.handed[(owner, name)]  # noqa: E731
+            if how in ("parameter", "result"):
+                bound.SourceElement = arso.SourceElement(value=source(v))
+            elif how == "formula":
+                bound.Formula = computed(v, declared_[p].unit)
+            else:
+                # As the module runs it, else as bound (not the skill's default).
+                bound.Value = arso.Value(
+                    value=text(current(f"{owner}.{step_.name}.{p}", declared_[p].model_copy(update={"default": v}), self.snap)),
+                    value_type=XSD[declared_[p].type])
+            return bound
 
         def condition(c, order: int | None = None) -> arso.FlowCondition:
             """A comparison, or a group of them (all, any), in the planner's elements."""
@@ -596,26 +686,29 @@ class Describer:
             made.supplemental_semantic_ids = [f"{concept}/{step.name}"]
             bindings = arso.Bindings()
             for p, v in step.bind.items():
-                bound = arso.StepBinding(Name=arso.Name(value=p), InputReference=arso.InputReference(value=of_skill(step.skill, p)))
-                if isinstance(v, str):
-                    bound.SourceElement = arso.SourceElement(value=own(v))
-                else:
-                    # As the module runs it, else as bound (not the skill's default).
-                    bound.Value = arso.Value(
-                        value=text(current(f"{owner}.{step.name}.{p}", declared[p].model_copy(update={"default": v}), self.snap)),
-                        value_type=XSD[declared[p].type])
-                put(bindings.StepBinding, f"Binding_{len(bindings.StepBinding):04d}", bound)
+                put(bindings.StepBinding, f"Binding_{len(bindings.StepBinding):04d}", handed(step, p, v, declared))
             if bindings.StepBinding:
                 made.Bindings = bindings
             outputs = arso.Outputs()
+            # What the command gives of the step (OutputId: its output), then what only later steps are handed (no OutputId).
+            given = [(output, source) for output, source in (results or {}).items()
+                     if output not in computed_at and source.partition(".")[0] == step.name]
+            given += [("", name) for name in sorted(used) if name.partition(".")[0] == step.name and name not in dict(given).values()]
+            for output, source in given:
+                inner = source.partition(".")[2]
+                io = result_input(self.spec, step.skill, inner)
+                oid = f"Output_{len(outputs.StepOutput):04d}"
+                put(outputs.StepOutput, oid, arso.StepOutput(
+                    OutputId=arso.OutputId(value=output), Name=arso.Name(value=output or source),
+                    DataType=arso.DataType(value="boolean" if io.type == "BOOL" else "number"),
+                    Unit=arso.Unit(value=io.unit or ""), ResultReference=arso.ResultReference(value=of_skill(step.skill, inner))))
+                self.handed[(owner, source)] = path(where, *at, *inside, (SMC, "Steps"), (SMC, id_short), (SMC, "Outputs"), (SMC, oid))
             for output, source in (results or {}).items():
-                of, _, inner = source.partition(".")
-                if of == step.name:
-                    io = result_input(self.spec, step.skill, inner)
+                if computed_at.get(output) == step.name:
+                    unit = result_input(self.spec, owner.split(".")[0], output).unit
                     put(outputs.StepOutput, f"Output_{len(outputs.StepOutput):04d}", arso.StepOutput(
-                        OutputId=arso.OutputId(value=output), Name=arso.Name(value=output),
-                        DataType=arso.DataType(value="boolean" if io.type == "BOOL" else "number"),
-                        Unit=arso.Unit(value=io.unit or ""), ResultReference=arso.ResultReference(value=of_skill(step.skill, inner))))
+                        OutputId=arso.OutputId(value=output), Name=arso.Name(value=output), DataType=arso.DataType(value="number"),
+                        Unit=arso.Unit(value=unit or ""), Formula=computed(source, unit)))
             if outputs.StepOutput:
                 made.Outputs = outputs
             self.step_variables(step, f"{node}/{step.name}", f"{key}_{step.name}", f"{concept}/{step.name}")
@@ -686,8 +779,11 @@ class Describer:
             if offered:
                 key = self.property(f"{name}_Result_{r}", f"{node}/Results/{r}", source.type, f"{name} result {r}", source.unit)
                 self.observe(f"{name}_Result_{r}", key, f"{skill_id(name)}/Results/{r}", f"Result {r} of {name}")
-        start = told("Start", f"Start {name}; the answer says whether it was accepted, its state how it went.",
-                     parameters=decl.parameters, inputs=inputs, outputs=outputs)
+        start = told("Start", f"Start {name}; answered when refused, or when the run has ended: whether it was accepted, "
+                     "how the run ended (ErrorID) and its results." if self.start_answers_run else
+                     f"Start {name}; the answer says whether it was accepted, its state how it went.",
+                     parameters=decl.parameters, inputs=inputs, outputs=outputs,
+                     results={r: result_input(spec, name, r).type for r in decl.results} if self.start_answers_run else None)
         skill.Start = start
         if composite:
             start.Steps = self.steps(f"{name}.Execute", decl.execute, f"{node}/Execute", f"{name}_Execute",
@@ -695,7 +791,14 @@ class Describer:
             # A module level skill has no type of its own: it is its Control block, a SKILL_Core.
             self.instances[f"{name}.Control"] = (CONTROL_TYPE, path(where, *here))
         else:
-            skill.Conditions, skill.Completion = conditions(decl), completion(decl)
+            # What has to hold when it starts, while it runs and when it has succeeded (ARSO 0.16): the spec's ST as terms over
+            # the signals of its equipment, each a variable of the Knowledge of the AAS whose skill it is, observed from its point.
+            aas = component_identity(spec, item)[1] if item else self.module_id
+            skill.Conditions, signals = skill_conditions(spec, name, decl, aas, LAB, signal_concept)
+            for signal in signals.values():
+                self.signal_states[(item, signal.variable)] = signal
+            for field_name, value in ending(name, decl).items():
+                setattr(skill, field_name, value)
             if offered:
                 self.instances[name] = (block_type(spec, name), path(where, *here))
         if offered or (composite and decl.stop):
@@ -740,6 +843,9 @@ class Describer:
                     f"/Occupation/{name}")
         occupied = self.property("Occupation_Occupied", "/Occupation/Occupied", "BOOL", "Occupied by a session")
         self.observe("OccupationState", occupied, OCCUPIED, "Occupied by a session: 0 free, 1 occupied")
+        # Who occupies it: no data point (a series field is a number), the Occupation mapping sinks it into the state store.
+        self.property("Occupation_OccupiedBy", "/Occupation/OccupiedBy", "WSTRING",
+                      "The session of the occupant (its task's IRI, D50), empty when free")
         procedures = {"Reset": "Resetting", "Stop": "Stopping"}
         for m in MODULE_METHODS:
             control(m, f"{MODULE_STATE}/{m}", f"{m} the module (PackML); the answer says whether it was accepted.",
@@ -762,8 +868,9 @@ class Describer:
 
     def coordinates(self) -> Coordinates:
         """Where the module and its points are: its base, not placed until it is put on a line; for an
-        item with a location, its mount, and for an axis also its end effector, which moves along the
-        mount's Z axis as the axis' actual position (a record field); its points of interest."""
+        axis, its origin (where it is fixed, at its zero) and its end effector, which moves along the
+        origin's Z axis as the axis' actual position (a record field); for other equipment with a
+        location, where it is; its points of interest."""
         spec, base = self.spec, coordinate_ref("ModuleBase")
         found = {"ModuleBase": coordinate("ModuleBase", "ModuleBase", description=f"The base of the {spec.module} module")}
         for item, eq in spec.equipment.items():
@@ -771,10 +878,10 @@ class Describer:
                 continue
             actual = f"{item}_ActualPosition"
             if eq.position is not None and actual in self.datapoints:
-                found[f"{item}Mount"] = coordinate(f"{item}Mount", "Mount", eq.location, base,
-                                                   description=f"Where {item} is mounted, at its zero; Z along its travel")
-                found[item] = coordinate(item, "EndEffector", None, coordinate_ref(f"{item}Mount"), {"Z": field_ref(spec, actual)},
-                                         description=f"The tool point of {item}, its actual position along the mount's Z")
+                found[f"{item}Origin"] = coordinate(f"{item}Origin", "AxisOrigin", eq.location, base,
+                                                    description=f"Where {item} is fixed, at its zero; Z along its travel")
+                found[item] = coordinate(item, "EndEffector", None, coordinate_ref(f"{item}Origin"), {"Z": field_ref(spec, actual)},
+                                         description=f"The tool point of {item}, its actual position along the origin's Z")
             else:
                 found[item] = coordinate(item, None, eq.location, base, description=eq.description or f"Equipment {item}")
         for name, point in spec.points.items():
@@ -796,8 +903,9 @@ class Describer:
         http.EndpointMetadata.securityDefinitions.nosec_sc = wot.nosec_sc(scheme=wot.Scheme(value="nosec"))
         http.InteractionMetadata.properties = DmpProperties()
         for item in cameras:
-            p = DmpProperty(uriVariables=wot.uriVariables(property_name={"ImageNo": wot.property_name_json_schema(
-                id_short="ImageNo", type=wot.Type(value="integer"), title=wot.Title(value=f"The {IMAGE_NO} of the capture"))}))
+            number = wot.property_name_json_schema_Bacnet(      # AID 1.2.2's name for a URI variable
+                id_short="ImageNo", type=wot.Type(value="integer"), title=wot.Title(value=f"The {IMAGE_NO} of the capture"))
+            p = DmpProperty(uriVariables=wot.uriVariables(property_name={"ImageNo": number}), forms=HttpForm())
             p.key, p.title = wot.Key(value=f"{item}_Image"), wot.Title(value=f"An image of {item}")
             p.type, p.readOnly = wot.Type(value="string"), ReadOnly(value="true")
             p.forms.href.value = image_path(self.spec.module, item, "{%s}" % IMAGE_NO)
@@ -838,7 +946,7 @@ class Describer:
         if self.operations:
             asset.variables.Log = LogGroup(value={
                 action: operation_log(at, name=f"{action} calls", measurement=f"log_{action}".lower())
-                for action, (at, _) in self.operations.items()})
+                for action, (at, _, _) in self.operations.items()})
 
     def series(self) -> dict[str, dict[str, dict[str, tuple[str, str, str]]]]:
         """The values described so far by group and series (``series_of``): name -> (interface
@@ -880,15 +988,16 @@ class Describer:
                     transformation=(f"-- A row of {group}/{series}: each property of the interface is the field of its name\n"
                                     f"{number if flags or named else ''}"
                                     f"function aimc_main(sources)\n    return {{\n        Live = {{\n{lines}\n        }},\n    }}\nend\n")))
-        for action, (at, arguments) in self.operations.items():
+        for action, (at, arguments, results) in self.operations.items():
             fields = "\n".join(f"            {self.argument(i, a)} = op.{a}," for i, a in enumerate(arguments, 1))
             mappings.append(mapping_configuration(
                 id_short=action, sources=[source(action, at)], sinks=[sink(action, affordance("actions", action, "input"))],
                 transformation=(f"-- {action}: the invocation's inputs are the arguments of the OPC UA method, in this order\n"
                                 f"function aimc_main(sources)\n    local op = sources.{action}\n    return {{\n"
                                 f"        {action} = {{\n{fields}\n        }},\n    }}\nend\n"),
-                # The method's answer is the Operation's: whether the command was accepted, and why not.
-                # The call is logged as well, also one that failed (then only its log row is written).
+                # The method's answer is the Operation's: whether the command was accepted, and why not (or
+                # why its run failed), and the results of a run that succeeded. The call is logged as well,
+                # also one that failed (then only its log row is written).
                 response_sources=[response_source("Reply", affordance("actions", action, "output"))],
                 response_transformation=(
                     f"-- {action}: the method's answer is the Operation's; the call is logged\n"
@@ -896,14 +1005,104 @@ class Describer:
                     f"    local reply, call = sources.Reply or {{}}, requestSources.{action} or {{}}\n"
                     f"    local answer = {{ Accepted = reply.{self.argument(1, 'Accepted', True)}, "
                     f"ErrorID = reply.{self.argument(2, 'ErrorID', True)} }}\n"
-                    f"    local log = {{ Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {{\n"
+                    + (f"    if answer.Accepted and answer.ErrorID == 0 then\n"
+                       + "".join(f"        answer.{r} = reply.{self.argument(i, r, True)}\n" for i, r in enumerate(results, 3))
+                       + "    end\n" if results else "")
+                    + f"    local log = {{ Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {{\n"
                     + "".join(f"        {a} = call.{a},\n" for a in arguments)
                     + "        Accepted = answer.Accepted, ErrorID = answer.ErrorID } }\n"
                     "    if meta.invocation.outcome ~= \"Succeeded\" then return { Log = log } end\n"
                     f"    return {{ {action} = answer, Log = log }}\nend\n"),
-                response_sinks=[response_sink(action, at), response_sink("Log", series_segment_ref("Log", action))]))
+                response_sinks=[response_sink(action, at), response_sink("Log", series_segment_ref("Log", action))],
+                # A Start is answered when its run has ended: the DMP waits as long as the AAS server lets it.
+                invocation_timeout=RUN_TIMEOUT if action in self.runs else None))
         return Aimc(id_short="AssetInterfacesMappingConfiguration",
                     MappingConfigurations=AimcMappingConfigurations(value=mappings))
+
+    def places(self):
+        """Where the module's places are in the line's frame (D36), so that a query can tell whether a shuttle is at one: for each
+        point of a kind of place (one with a lab:placeTolerance: a ProcessingPoint), the variables <point>X and <point>Y of the
+        Knowledge, about the point's coordinate (its AbsoluteX, AbsoluteY), and the mapping that composes them from the point
+        and the base it is relative to (the base's pose, yaw in degrees; the base is placed on the line). None without such a
+        point."""
+        from aas_model.submodel_templates.knowledge import StateVariable, StateVariableCardinality, StateVariableValueType
+        from .capabilities import vocabulary
+        from modplan.vocabulary import LAB as VOCABULARY_LAB
+
+        graph = vocabulary().graph
+        named = [name for name, point in self.spec.points.items()
+                 if graph.value(VOCABULARY_LAB[local(meaning(point.meaning))], VOCABULARY_LAB.placeTolerance) is not None]
+        if not named:
+            return None
+        variables, sources, sinks, lines = {}, [source("ModuleBase", coordinate_ref("ModuleBase"))], [], []
+        for name in named:
+            sources.append(source(name, coordinate_ref(name)))
+            for axis in ("X", "Y"):
+                variables[f"{name}{axis}"] = StateVariable.about(
+                    f"{LAB}Absolute{axis}", coordinate_ref(name), ValueType=StateVariableValueType(value="number"),
+                    Cardinality=StateVariableCardinality(value="single"))
+                sinks.append(sink(f"{name}{axis}", path(DATA, (SMC, "Knowledge"), (SMC, f"{name}{axis}"))))
+            lines.append(f"    local {name} = at(sources.{name})\n")
+        values = "".join(f"        {name}X = {name}.x,\n        {name}Y = {name}.y,\n" for name in named)
+        return variables, mapping_configuration(
+            id_short="Places", sources=sources, sinks=sinks,
+            transformation=("-- Where the module's places are in the line's frame: each point relative to the module's base\n"
+                            "function aimc_main(sources)\n"
+                            "    local base = sources.ModuleBase or {}\n"
+                            "    local yaw = math.rad(tonumber(base.Yaw) or 0)\n"
+                            "    local function at(point)\n"
+                            "        point = point or {}\n"
+                            "        local x, y = tonumber(point.X) or 0, tonumber(point.Y) or 0\n"
+                            "        return { x = (tonumber(base.X) or 0) + x * math.cos(yaw) - y * math.sin(yaw),\n"
+                            "                 y = (tonumber(base.Y) or 0) + x * math.sin(yaw) + y * math.cos(yaw) }\n"
+                            "    end\n" + "".join(lines) + "    return {\n" + values + "    }\nend\n"))
+
+    def occupation(self):
+        """The mapping that keeps who the module serves in the state store (D35, D36): the session its occupant called Occupy
+        with, the IRI of a task (D50), published as Occupation/OccupiedBy, sunk into Variables/Knowledge/OccupiedBy as it is;
+        none when it is free. Beside it the module's PackML state (Module/State) and unit mode, Production while the
+        module reports none (D64)."""
+        from aas_model.resource_template.operational import PACKML_LUA
+
+        def prop(key):
+            return path(AID, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"), (SMC, key))
+
+        return mapping_configuration(
+            id_short="Occupation",
+            sources=[source("OccupiedBy", prop("Occupation_OccupiedBy"), interval=OPCUA_STATE_INTERVAL_S),
+                     source("State", prop("Module_State"), interval=OPCUA_STATE_INTERVAL_S)],
+            sinks=[sink(name, path(DATA, (SMC, "Knowledge"), (SMC, name))) for name in ("OccupiedBy", "PackMLState", "UnitMode")],
+            transformation=(PACKML_LUA +
+                            "-- Who the module serves: its occupant's session, the task's IRI (D50); none when it is free;\n"
+                            "-- and its PackML state and unit mode (D64)\n"
+                            "function aimc_main(sources)\n"
+                            "    local session = sources.OccupiedBy\n"
+                            "    local found = { PackMLState = packml_state(sources.State), UnitMode = unit_mode(sources.UnitMode) }\n"
+                            "    if session ~= nil and session ~= \"\" then found.OccupiedBy = session end\n"
+                            "    return found\n"
+                            "end\n"))
+
+    def observed(self, item: str | None):
+        """The mapping of the AAS of `item` (None: the module's) that keeps its observed state in the state store (execution
+        model, D36): each variable its Knowledge declares as observed is the value of a data point the module publishes, and the
+        mapping reads that point's property of the interface and sinks it into the variable (a DmpSink to
+        Variables/Knowledge/<variable>, the mapping's Lua returning the value under that SinkId). A component's AAS has no
+        interface of its own: its mapping reads the module's, and is the one mapping of the component's AAS that sinks into
+        its variables (the validator's `declaration.kind`: exactly one per variable, in the same AAS)."""
+        if self.written is None or not (found := self.written.declared.observed(item)):
+            return None
+        interface = AID.replace("{aas_id}", self.module_id) if item is not None else AID
+        sources, sinks, lines = [], [], []
+        for prop, point in found.items():
+            key = self.datapoints[point][0]
+            sources.append(source(point, path(interface, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"),
+                                              (SMC, key)), interval=OPCUA_STATE_INTERVAL_S))
+            sinks.append(sink(prop, path(DATA, (SMC, "Knowledge"), (SMC, prop))))
+            lines.append(f"        {prop} = sources.{point},")
+        return mapping_configuration(
+            id_short="ObservedState", sources=sources, sinks=sinks,
+            transformation=("-- The observed state of the AAS: each variable of its Knowledge is the value of the data point it is linked to\n"
+                            "function aimc_main(sources)\n    return {\n" + "\n".join(lines) + "\n    }\nend\n"))
 
     def capabilities(self) -> tuple[model.ModuleCapabilityDescription | None, dict[str, model.ModuleCapabilityDescription]]:
         """The Capability Descriptions (IDTA 02020): the module's, with the capabilities it offers,
@@ -912,14 +1111,17 @@ class Describer:
         its primitives realize. A capability the spec states that no skill offers is refused."""
         if not self.derive:
             return None, {}
-        from .capabilities import component_descriptions, composition, realized_in   # they build on this module's helpers
+        from .capabilities import component_descriptions, composition, realized_in, vocabulary   # they build on this module's helpers
+        from .execution_form import Execution, posted
         found = offers(self.spec)
         stated = {meaning(name, cap.semantic_id): (name, cap) for name, cap in self.spec.capabilities.items()}
         if unknown := sorted(name for iri, (name, _) in stated.items() if iri not in {o.capability for o in found}):
             raise ValueError(f"{self.spec.module} states the capabilities {unknown}, which none of its skills offers")
-        components = component_descriptions(self.spec)
+        classes = {vocabulary().realized(name) for name in self.spec.skills} | {local(o.capability) for o in found}
+        self.written = Execution(posted(self.spec, classes - {None}), identity(self.spec)[1])
+        components = component_descriptions(self.spec, self.written)
         parts = composition(self.spec, realized_in(components), {item: component_identity(self.spec, item)[1] for item in components})
-        return capability_description(found, stated, parts=parts), components
+        return capability_description(found, stated, parts=parts, execution=self.written, spec=self.spec), components
 
     def control_configuration(self) -> model.ModuleControlConfiguration:
         snap, drift, t = self.snap, self.drift, self.spec.targets[self.target]
@@ -962,12 +1164,13 @@ class Describer:
         """The module and its components, each with the id of its asset."""
         spec = self.spec
         id_short, aas_id, asset_id = identity(spec)
-        asset = Module(id_short=id_short, id=aas_id, asset_type=spec.aas.asset_type or f"{model.RESOURCE}/Module",
-                              derived_from=model.RESOURCE_TEMPLATE)
+        derived_from = model.type_aas(spec.aas.derived_from)          # its type's class, unless the spec names one below it
+        asset = Module(id_short=id_short, id=aas_id, derived_from=derived_from,
+                              asset_type=spec.aas.asset_type or model.type_kind(derived_from) or f"{model.RESOURCE}/Module")
         asset.specific_asset_ids = {k: v for k, v in (("serialNumber", spec.aas.serial_number),
                                                       ("location", spec.aas.location)) if v}
         plate = nameplate()
-        plate.ManufacturerProductDesignation = ManufacturerProductDesignation(
+        plate.ModelNameOfProduct = ModelNameOfProduct(
             value={"en": f"{spec.module} module (IEC 61499, Eclipse 4diac FORTE)"})
         if spec.aas.serial_number:
             plate.SerialNumber = SerialNumber(value=spec.aas.serial_number)
@@ -1015,9 +1218,46 @@ class Describer:
         asset.variables.Measurements = asset.variables.Measurements or MeasurementsGroup()
         asset.variables.Measurements.value["Coordinates"] = self.coordinates()
         asset.capability_description, described = self.capabilities()
+        if asset.capability_description is not None:
+            # What the line plans before and after what it offers: serving a unit (Occupying) and letting it go (Releasing).
+            from .capabilities import module_control
+            asset.capability_description.CapabilitySet[module_control().id_short] = module_control()
         for item, part in parts.items():
             part.capability_description = described.get(item)
+        if self.signal_states and self.written is None:
+            from .execution_form import Execution
+            self.written = Execution(module=self.module_id)
+        for (item, variable), signal in self.signal_states.items():
+            self.written.declared.add(item, variable)
+            self.written.declared.points.setdefault((item, variable), signal.point)
+            if signal.meaning != meaning(variable):
+                self.written.declared.given[(item, variable)] = (signal.meaning, VALUE_TYPES.get(signal.type))
+        if self.written is not None:                  # the states the terms are about, declared in the AAS of their subject
+            for item, part in parts.items():
+                if (knowledge := self.written.declared.knowledge(item)) is not None:
+                    part.variables = Variables(id_short="Variables", Knowledge=knowledge)
+            asset.variables.Knowledge = self.written.declared.knowledge(None)
+        # Who the module serves, observed from its occupation (Occupying and Releasing are about it).
+        from aas_model.resource_template.resources import occupied_by, readiness
+        from aas_model.submodel_templates.knowledge import Knowledge
+        asset.variables.Knowledge = asset.variables.Knowledge or Knowledge(variable={})
+        asset.variables.Knowledge.variable["OccupiedBy"] = occupied_by()
+        asset.variables.Knowledge.variable.update(readiness())          # its PackML state and unit mode (D64)
         asset.asset_interfaces_mapping_configuration = self.mappings()
+        asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(self.occupation())
+        if (state := self.observed(None)) is not None:
+            asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(state)
+        if (found := self.places()) is not None:
+            from aas_model.submodel_templates.knowledge import Knowledge
+            variables, mapping = found
+            if asset.variables.Knowledge is None:
+                asset.variables.Knowledge = Knowledge(variable={})
+            asset.variables.Knowledge.variable.update(variables)
+            asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(mapping)
+        for item, part in parts.items():
+            if (state := self.observed(item)) is not None:
+                part.asset_interfaces_mapping_configuration = Aimc(
+                    id_short="AssetInterfacesMappingConfiguration", MappingConfigurations=AimcMappingConfigurations(value=[state]))
         return [(Module.model_validate(asset.model_dump()), asset_id),
                 *[(Component.model_validate(part.model_dump()), component_identity(spec, item)[2])
                   for item, part in parts.items()]]
@@ -1045,7 +1285,10 @@ def capability_property(name: str, iri: str, value: CapabilityProperty, derived:
 
 def capability_description(found: list[Offer], stated: dict[str, tuple[str, CapabilitySpec]],
                            named: dict[tuple[str, str], str] | None = None,
-                           parts: dict[str, dict[str, ModelReference]] | None = None) -> model.ModuleCapabilityDescription | None:
+                           parts: dict[str, dict[str, ModelReference]] | None = None,
+                           *, execution, spec: ModuleSpec | None = None,
+                           held: dict[str, list[tuple[str, str]]] | None = None,
+                           axes: set[str] | None = None) -> model.ModuleCapabilityDescription | None:
     """The capabilities ``found`` (derived from the skills), each with its meaning (marked Derived),
     the properties its skill sets (marked Derived), the facts ``stated`` for its class (meaning ->
     (name, what is stated)), and the skill realizing it (CapabilityRealizedBy, a reference into the
@@ -1055,7 +1298,8 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
     skill element) -> idShort keeps the name it has. ``parts``: what the skill of each is composed
     of (``capabilities.composition``); a capability only a plan would realize says it itself
     (``Offer.composed_of``). Every capability it uses is named, also a single one, where IDTA 02020 has
-    a composition of two at least."""
+    a composition of two at least. ``execution`` (``execution_form.Execution``): what writing what each needs and changes in the
+    execution model needs, and where the declarations its terms make are collected."""
     from .capabilities import constrain_offer, vocabulary            # it builds on this module's helpers
     containers, count, named = {}, Counter(o.capability for o in found), named or {}
     # A name stays taken while the skill it names still offers its capability.
@@ -1097,15 +1341,19 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
             used = {f"{held}{name}": path(f"{aas}/submodels/CapabilityDescription", (SMC, held), (SMC, name), ("Capability", "Capability"))
                     for aas, held, name in offer.composed_of}
         how_made = offer.skill_name or "Plan"
-        composed = model.ModuleComposedOfSet(id_short="ComposedOfSet", ComposedOfContainer={how_made: model.ModuleComposedOfContainer(
-            id_short=how_made, CapabilityComposedOf={n: model.ComposedOf(id_short=n, first=capability_path(id_short), second=r)
+        composed = cd.ComposedOfSet(id_short="ComposedOfSet", ComposedOfContainer={how_made: cd.ComposedOfContainer(
+            id_short=how_made, CapabilityComposedOf={n: cd.CapabilityComposedOf(id_short=n, first=capability_path(id_short), second=r)
                                                      for n, r in used.items()})}) if used else None
         containers[id_short] = model.ModuleCapabilityContainer(
             id_short=id_short, Capability=capability,
             PropertySet={"PropertySet": model.StatedPropertySet(id_short="PropertySet", PropertyContainer=properties)} if properties else {},
             CapabilityRelations=model.ModuleCapabilityRelations(id_short="CapabilityRelations", CapabilityRealizedBy=realized,
                                                                 ComposedOfSet=composed))
-        constrain_offer(containers[id_short], OFFERED_SET, local(offer.capability))
+        constrain_offer(containers[id_short], OFFERED_SET, local(offer.capability), execution)
+        if spec is not None and offer.keys and offer.skill_name in spec.composites:
+            # D40: what the composite is sent, bound by meaning (``call_form``)
+            from .call_form import write_call
+            write_call(containers[id_short], id_short, local(offer.capability), offer.skill_name, spec, used, held, axes)
     if not containers:
         return None
     return model.ModuleCapabilityDescription(id_short="CapabilityDescription", CapabilitySet={
@@ -1159,7 +1407,8 @@ def record(describer: Describer, module: Module) -> dict:
 def describe_all(spec: ModuleSpec, target: str, snap: Snapshot | None = None, drift: Drift | None = None,
                  spec_path: str | None = None, opcua: str | None = None) -> list[dict]:
     """The profiles of the module (the first) and of its components; with a snapshot, values, hashes
-    and the sync state are the running ones."""
+    and the sync state are the running ones. What a capability needs and changes is written in the execution model
+    (docs/execution-model.md), the capability's ConstraintSet keeping only what is for matching."""
     return [model.profile(asset, global_asset_id=asset_id)
             for asset, asset_id in Describer(spec, target, snap, drift, spec_path, opcua).build()]
 

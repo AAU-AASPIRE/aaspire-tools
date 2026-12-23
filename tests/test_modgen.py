@@ -385,13 +385,15 @@ def test_a_primitives_own_part_is_its_contract_the_run_is_the_same_for_all():
 @pytest.mark.parametrize("spec_path", ALL, ids=lambda p: p.stem)
 def test_module_level_skills_need_no_type_of_their_own(spec_path):
     """A module level skill is only instances of library types, generic comm FBs and the module's
-    skill primitives, so FORTE can create a new one online without being rebuilt."""
+    skill primitives, so FORTE can create a new one online without being rebuilt; a step handed a formula adds the
+    formula's own block type (BF_, D40), which has to be on the device first."""
     spec = load(spec_path)
     created = flat(spec.project, app_name(spec, next(iter(spec.targets))))[0]
     primitives = {f"{spec.package}::SK_{s}" for s in spec.skills}
     for name in spec.composites:
         types = {t for n, t in created.items() if n.startswith(name + ".")}
-        assert types and all(t.startswith(("modlib::", "iec61499::net::")) or t in primitives for t in types), types
+        assert types and all(t.startswith(("modlib::", "iec61499::net::", f"{spec.package}::BF_{name}_")) or t in primitives
+                             for t in types), types
 
 
 def test_composite_parameters_must_not_take_the_names_of_its_blocks():
@@ -588,8 +590,8 @@ def test_blocks_inside_equipment_skills_and_module_level_skills_are_grouped():
     assert list(groups(skill.find("FBNetwork"))) == ["SkillControl", "Execution", "Equipment"]
     system = ET.parse(system_file("FillingModule")).getroot()
     app = next(a for a in system.iter("Application") if a.get("Name") == "Filling").find("SubAppNetwork")
-    inner = next(s for s in app.findall("SubApp") if s.get("Name") == "Dispensing").find("SubAppNetwork")
-    assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "PubParams"],
+    inner = next(s for s in app.findall("SubApp") if s.get("Name") == "Filling").find("SubAppNetwork")
+    assert groups(inner) == {"Core": ["Control"], "Start": ["UaStart", "Volume", "InsertPosition", "PubParams"],
                              "Sequences": ["Execute", "Stop"], "Results": ["PubResults"]}
     assert all(len(g) for g in groups(inner).values())
 
@@ -811,7 +813,7 @@ def test_application_is_grouped():
     assert groups == ["ModuleLevel", "ModuleLevelSkills", "Procedures", "SkillPrimitives", "EquipmentIO"]
     member = {el.get("Name"): el.find("Attribute[@Name='GroupName']").get("Value")
               for el in net if el.tag in ("FB", "SubApp")}
-    assert member["Dispensing"] == "ModuleLevelSkills" and member["MoveAxis"] == "SkillPrimitives"
+    assert member["Filling"] == "ModuleLevelSkills" and member["MoveAxis"] == "SkillPrimitives"
     assert member["LinearAxis"] == "EquipmentIO" and member["Resetting"] == "Procedures"
 
 
@@ -835,8 +837,8 @@ def test_stop_sequence_nodes_do_not_collide_with_the_stop_method():
     from modgen.module import application
     spec = load(SPECS / "filling.yaml")
     app = flatten(application(ET.Element("System"), spec, "pc").find("SubAppNetwork"))
-    paths = {k: v for k, v in app.parameters.items() if k.startswith("Dispensing.Stop.") and k.endswith(".UaPath")}
-    assert paths == {"Dispensing.Stop.Home.UaPath": '"/Skills/Dispensing/Stopping/Home"'}
+    paths = {k: v for k, v in app.parameters.items() if k.startswith("Filling.Stop.") and k.endswith(".UaPath")}
+    assert paths == {"Filling.Stop.Home.UaPath": '"/Skills/Filling/Stopping/Home"'}
 
 
 def test_a_module_names_its_pwm_channels_as_its_board_does():
@@ -850,3 +852,41 @@ def test_a_module_names_its_pwm_channels_as_its_board_does():
     assert written["LinearAxis.Down_Address"] == "'gpio[0:27:active_low]'"     # the switch at the other end
     assert written["LinearAxis.AtHome_Address"] == "'gpio[0:23:pull_up]'"     # normally closed, to GND
     assert flat("StopperingModule", "Stoppering_pi")[2]["LinearAxis.Step_Address"].startswith("'pwm[0:2:")  # a Pi 5 too
+
+
+def formula_filler(tmp_path, bind):
+    """The test module whose Fill hands MoveNeedleDown's Distance ``bind`` (a formula over Depth and Clearance)."""
+    data = raw()
+    data["composites"]["Fill"]["parameters"]["Clearance"] = {"type": "LREAL", "unit": "mm", "minimum": 0.0, "maximum": 5.0,
+                                                             "default": 1.0}
+    data["composites"]["Fill"]["execute"] = [{"MoveNeedleDown": {"Distance": bind}}, "MoveNeedleUp"]
+    spec = ModuleSpec.model_validate(data)
+    generate(spec, tmp_path / spec.project)
+    return tmp_path / spec.project
+
+
+def test_a_formula_binding_is_computed_by_a_block_of_its_own_before_the_step_starts(tmp_path):
+    """D40: a step is handed a formula over the skill's parameters (and earlier steps' results); a block computes it at REQ
+    and the step starts on its CNF."""
+    project = formula_filler(tmp_path, "max(0.0, Depth - Clearance)")
+    _, code = code_of(project / "Type Library" / "Skills" / "Bindings" / "BF_Fill_Execute_MoveNeedleDown_Distance.fbt")
+    assert code == "OUT := MAX(0.0, Depth - Clearance);"
+    commands = load_application(project / f"{project.name}.sys", "Filler").commands("RES")
+    created = {c.name: c.type for c in commands if c.op == "create_fb"}
+    wired = {(c.source, c.destination) for c in commands if c.op == "connect"}
+    calc = "Fill.Execute.MoveNeedleDown_Distance"
+    assert created[calc] == "filler::BF_Fill_Execute_MoveNeedleDown_Distance"
+    assert {(f"{calc}.CNF", "Fill.Execute.MoveNeedleDown.START"), (f"{calc}.OUT", "Fill.Execute.MoveNeedleDown.Distance"),
+            ("Fill.Depth.Value", f"{calc}.Depth"), ("Fill.Clearance.Value", f"{calc}.Clearance")} <= wired
+    assert any(destination == f"{calc}.REQ" for _, destination in wired)          # started where the step was
+
+
+@pytest.mark.parametrize("bind, message", [
+    ("Depth - Clearance", "beyond the limits"),                       # may give -5 mm
+    ("Depth * Speed", "neither a parameter of the skill nor a result"),
+    ("MoveNeedleUp.Done", "no result of a step that has run before it"),
+    ("Depth +", "is no formula"),
+])
+def test_a_formula_binding_stays_within_what_the_input_takes(tmp_path, bind, message):
+    with pytest.raises(ValueError, match=message):
+        formula_filler(tmp_path, bind)

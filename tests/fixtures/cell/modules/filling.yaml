@@ -1,4 +1,4 @@
-# Filling module ("Dispensing"). It began as a port of the ESP32 station
+# Filling module ("Filling"). It began as a port of the ESP32 station
 # (arduino_cpp_examples/Physical-Stations, FillingModule.cpp); since 8 Oct 2026 it is built from the
 # components every module of the line is built from: a linear axis (a stepper motor with a limit
 # switch, moved to a position), the filling pump, and a scale that is simulated.
@@ -8,6 +8,7 @@ project: FillingModule
 package: filling
 opcua_root: /Objects/Filling
 modbus: {host: 127.0.0.1, port: 1502, unit: 1, poll_ms: 10}   # 4diac/tools/module_sim.py
+aas: {derived_from: FillingModule}   # its AAS: of aas-model's Type AAS FillingModule (asset type its class)
 
 targets:
   pc: {host: localhost, io: modbus}
@@ -124,15 +125,27 @@ skills:
       invariant: {LinearAxis.Position: unchanged}
 
 composites:
-  Dispensing:
-    description: Needle down, dispense the volume, needle up, weigh (runFillingCycle)
+  Filling:
+    description: Tare the scale under the vial, needle down, dispense the volume, needle up, weigh (runFillingCycle)
     parameters:
       Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
-    # The filling position and the flow rate are the station's: constants of the steps, changed by
-    # reconfiguration. The needle goes back up by homing, so every cycle starts from the switch again.
-    execute: [{MoveAxis: {Position: 40.0}, as: NeedleDown}, {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
+      # Where the needle goes: InsertDepth below the rim of the container under it (D40), the axis's origin less
+      # the mount of the shuttle holding it, less its rim height, plus the station's insert depth: 100 - 30 - 35 + 5
+      # = 40 mm for the 2 mL vial on the lab's shuttles. The planner resolves it (it is read through the frames) and
+      # the module only drives the axis there: it knows neither shuttles nor vials (12-15). The limits are the
+      # axis's travel.
+      InsertPosition: {unit: mm, minimum: 0.0, maximum: 60.0, default: 40.0, meaning: InsertPosition,
+                       description: Where along the axis the needle's tip goes}
+    # The scale is tared with the empty vial on it, so the weight is the content's. The flow rate is the station's:
+    # a constant of the step, changed by reconfiguration. The needle goes back up by homing, so every cycle starts
+    # from the switch again.
+    execute: [Tare, {MoveAxis: {Position: InsertPosition}, as: NeedleDown},
+              {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
     stop: [Home]                     # after an interruption the switch is what is certain
-    results: {Weight: Weigh.Weight}
+    # Named after what it is of the unit (the vocabulary's FillWeight): the planner reads it as what the run makes true
+    # of it. The module answers only what it weighed: what that means of the product (its volume through the liquid's
+    # density, whether it is in tolerance) is the execution model's, not the machine's (plan 4.14 step 6f, 12-14).
+    results: {FillWeight: Weigh.Weight}
 
 procedures:
   Resetting: [Home, Tare]          # find the reference, tare the scale
@@ -150,7 +163,7 @@ points:
 
 # What the module offers to a product's processes: its AAS's Capability Description (IDTA 02020,
 # role Offered). Which capability a skill offers and the properties its parameters set are derived
-# from the skills (modreg.derive: Dispensing runs Dispense, which contributes Filling; its Volume
+# from the skills (modreg.derive: Filling runs Dispense, which contributes Filling; its Volume
 # means FillVolume, so its limits are the offered range). Stated here are the facts of the machine
 # no skill sets. Meanings default to https://smartproductionlab.aau.dk/semantics/<Name>. The values
 # are illustrative (as the vial filling station of the process planner's pharma example) until the
@@ -158,6 +171,7 @@ points:
 capabilities:
   Filling:
     description: Fill a liquid into an open container (vial, syringe, cartridge) under the needle and weigh it
+    at: Fill                         # the vial under the needle: on the shuttle at the fill point
     properties:
       ContainerType: {values: [vial, syringe, cartridge]}
       GraspDiameter: {minimum: 6.0, maximum: 30.0, unit: mm}

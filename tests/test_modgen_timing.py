@@ -12,10 +12,11 @@ def spec(name: str) -> ModuleSpec:
 
 def test_a_filling_takes_its_moves_at_the_axis_speed_and_its_dose_at_the_flow_rate():
     """Needle down 40 mm and home again at 12.5 mm/s (3.2 s each), the dose Volume / FlowRate (FlowRate bound to
-    1.0 in the composite), the weighing 0.2 s: over the composite's own parameter, Volume."""
-    filling = expected(spec("filling"), "Dispensing")
-    assert filling.complete and names(filling.expression) == {"Volume"}
-    assert evaluate(filling.expression, {"Volume": 2.0}) == pytest.approx(8.6)
+    1.0 in the composite), the scale tared before it (2 s), the weighing 0.2 s: over the
+    composite's own parameters, Volume and InsertPosition."""
+    filling = expected(spec("filling"), "Filling")
+    assert filling.complete and names(filling.expression) == {"Volume", "InsertPosition"}
+    assert evaluate(filling.expression, {"Volume": 2.0, "InsertPosition": 40.0}) == pytest.approx(10.6)
     dose = expected(spec("filling"), "Dispense")
     assert dose.expression == "Volume / FlowRate"                  # a primitive: over its own parameters
     assert evaluate(expected(spec("filling"), "MoveAxis").expression, {"Position": 25.0}) == pytest.approx(2.0)

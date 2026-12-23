@@ -175,7 +175,7 @@
             <Parameter Name="ReleaseAll" Value="TRUE" />
             <Attribute Name="GroupName" Type="STRING" Value="Core" />
           </FB>
-          <FB Name="UaStart" Type="iec61499::net::SERVER_2_2" x="1190" y="500" Comment="The OPC UA method Start of Fill: a client's call (session id and parameters) arrives here; the parameters are checked, then Control answers Accepted or an error code.">
+          <FB Name="UaStart" Type="iec61499::net::SERVER_2_2" x="1190" y="500" Comment="The OPC UA method Start of Fill: a client's call (session id and parameters) arrives here; the parameters are checked, then Control answers: an error code at once when it refuses, else the outcome and the results when the run ends.">
             <Parameter Name="QI" Value="TRUE" />
             <Attribute Name="GroupName" Type="STRING" Value="Start" />
           </FB>
@@ -683,7 +683,7 @@
             <Parameter Name="ReleaseAll" Value="TRUE" />
             <Attribute Name="GroupName" Type="STRING" Value="Core" />
           </FB>
-          <FB Name="UaStart" Type="iec61499::net::SERVER_2_2" x="1190" y="500" Comment="The OPC UA method Start of Fill: a client's call (session id and parameters) arrives here; the parameters are checked, then Control answers Accepted or an error code.">
+          <FB Name="UaStart" Type="iec61499::net::SERVER_2_2" x="1190" y="500" Comment="The OPC UA method Start of Fill: a client's call (session id and parameters) arrives here; the parameters are checked, then Control answers: an error code at once when it refuses, else the outcome and the results when the run ends.">
             <Parameter Name="QI" Value="TRUE" />
             <Attribute Name="GroupName" Type="STRING" Value="Start" />
           </FB>

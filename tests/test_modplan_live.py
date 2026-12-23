@@ -34,8 +34,7 @@ def test_a_planned_skill_is_created_online_and_runs(module):                 # n
     recorded, config = record(composed.module, after, done, "planned", components)
 
     ran = {step: ua.record(f"Skills/PlannedFilling/Execute/{step}/State") for step in ("MoveAxis", "Dispense", "Home", "Weigh")}
-    assert ua.call("Skills/PlannedFilling/Start", a) == [True, 0]
-    ua.expect("Skills/PlannedFilling/State", S["Succeeded"], timeout=60)
+    assert ua.call("Skills/PlannedFilling/Start", a) == [True, 0, pytest.approx(2.0)]
     assert all(seen(states, S["Succeeded"]) for states in ran.values())
     assert ua.value("Skills/PlannedFilling/Results/FillWeight") == pytest.approx(2.0)      # the simulated scale
     # The program is what the recorded AAS describes.

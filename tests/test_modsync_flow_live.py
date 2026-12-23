@@ -63,8 +63,7 @@ def test_skills_with_a_decision_and_a_parallel_block_are_created_online_and_run(
     recorded, config = record(wanted, after, done, "flows", components)
 
     ran = {step: ua.record(f"Skills/Checked/Execute/{step}/State") for step in ("TopUp", "Fine", "Again", "Home")}
-    assert ua.call("Skills/Checked/Start", a, 1.0) == [True, 0]
-    ua.expect("Skills/Checked/State", S["Succeeded"], timeout=60)
+    assert ua.call("Skills/Checked/Start", a, 1.0) == [True, 0, pytest.approx(2.0)]
     assert seen(ran["TopUp"], S["Succeeded"]) and seen(ran["Home"], S["Succeeded"])  # the light vial is topped up
     assert S["Running"] not in ran["Fine"] and S["Running"] not in ran["Again"]       # the other branches are not run
     assert ua.value("Skills/Checked/Results/Weight") == pytest.approx(2.0)

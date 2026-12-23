@@ -25,7 +25,7 @@ equipment:
       Trigger: {modbus: c0}
     commands:
       Idle: {}
-      Capture: [Trigger]
+      Inspection: [Trigger]
   SideCamera:
     kind: Camera
     description: Camera beside the vial
@@ -36,7 +36,7 @@ equipment:
       Trigger: {modbus: c1}
     commands:
       Idle: {}
-      Capture: [Trigger]
+      Inspection: [Trigger]
 
 # Two components of one kind have the same skill. A module's skills are named apart, so each is
 # named after its camera here.
@@ -44,14 +44,14 @@ skills:
   CaptureTop:
     description: Take the image from above and wait for the camera's verdict
     equipment: TopCamera
-    command: Capture
+    command: Inspection
     postcondition: Done
     timeout: 3s
     results: {Passed: Passed}
   CaptureSide:
     description: Take the image from the side and wait for the camera's verdict
     equipment: SideCamera
-    command: Capture
+    command: Inspection
     postcondition: Done
     timeout: 3s
     results: {Passed: Passed}

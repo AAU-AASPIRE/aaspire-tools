@@ -10,7 +10,7 @@ import yaml
 from modgen import SPECS, library_specs, load, project_dir, specs
 from modgen.spec import ModuleSpec
 from modsync.compare import expected
-from modsync.structure import read_primitives, stated, structure
+from modsync.structure import formulas_of, read_primitives, stated, structure
 
 FILLING = SPECS / "filling.yaml"
 
@@ -21,7 +21,7 @@ def read(spec: ModuleSpec, values: dict | None = None) -> dict:
     app = expected(spec, "pi")
     written = {**app.parameters, **(values or {})}
     return structure(app.fbs, [*app.event_connections, *app.data_connections], written.get,
-                     read_primitives(project_dir(spec.project) / "Type Library"))
+                     read_primitives(project_dir(spec.project) / "Type Library"), formulas_of(spec))
 
 
 @pytest.mark.parametrize("path", [*specs(), *library_specs()], ids=lambda p: p.stem)
@@ -35,12 +35,12 @@ def test_the_unit_modes_a_client_may_start_a_skill_in_are_read_back():
     leave it at its default, 7."""
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
     data["skills"]["Tare"]["modes"] = ["Maintenance", "Manual"]
-    data["composites"]["Dispensing"]["modes"] = ["Production"]
+    data["composites"]["Filling"]["modes"] = ["Production"]
     spec = ModuleSpec.model_validate(data)
     assert expected(spec, "pi").parameters["Tare.Modes"] == "6"
     found = read(spec)
     assert found == stated(spec)
-    assert (found["skills"]["Tare"]["modes"], found["skills"]["Weigh"]["modes"], found["composites"]["Dispensing"]["modes"]) == (6, 7, 1)
+    assert (found["skills"]["Tare"]["modes"], found["skills"]["Weigh"]["modes"], found["composites"]["Filling"]["modes"]) == (6, 7, 1)
 
 
 def test_what_a_module_is_made_of():
@@ -56,15 +56,16 @@ def test_what_a_module_is_made_of():
     assert move["offered"] and move["equipment"] == "LinearAxis" and move["timeout"] == 30000
     assert move["parameters"] == {"Position": {"type": "LREAL", "default": 0.0, "minimum": 0.0, "maximum": 60.0}}
     assert found["skills"]["Weigh"]["results"] == ["Weight"]
-    dispensing = found["composites"]["Dispensing"]
-    assert dispensing["offered"] and dispensing["results"] == {"Weight": "Weigh.Weight"}
-    assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0}}
-    assert [s["skill"] for s in dispensing["execute"]] == ["MoveAxis", "Dispense", "Home", "Weigh"]
-    # The step has a name of its own and where it goes, a constant of the step.
+    dispensing = found["composites"]["Filling"]
+    assert dispensing["offered"] and dispensing["results"] == {"FillWeight": "Weigh.Weight"}
+    assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
+                                        "InsertPosition": {"type": "LREAL", "default": 40.0, "minimum": 0.0, "maximum": 60.0}}
+    assert [s["skill"] for s in dispensing["execute"]] == ["Tare", "MoveAxis", "Dispense", "Home", "Weigh"]
+    # The step has a name of its own and where it goes: the skill's parameter, the planner's (12-15).
     assert [(s["name"], s["bind"]) for s in dispensing["execute"] if s["skill"] == "MoveAxis"] == \
-        [("NeedleDown", {"Position": 40.0})]
+        [("NeedleDown", {"Position": "InsertPosition"})]
     # The volume is the skill's parameter, the flow rate a constant of the step.
-    assert dispensing["execute"][1]["bind"] == {"Volume": "Volume", "FlowRate": 1.0}
+    assert dispensing["execute"][2]["bind"] == {"Volume": "Volume", "FlowRate": 1.0}
     assert [s["skill"] for s in dispensing["stop"]] == ["Home"]
     assert {n: [s["skill"] for s in p] for n, p in found["procedures"].items()} == \
         {"Resetting": ["Home", "Tare"], "Stopping": ["Home"]}
@@ -81,7 +82,7 @@ def test_a_skill_added_to_the_program_is_read_like_the_others():
         "stop": ["Home"], "results": {"Weight": "Weigh.Weight"}}
     spec = ModuleSpec.model_validate(data)
     found = read(spec)
-    assert found == stated(spec) and list(found["composites"]) == ["Dispensing", "DoubleDose"]
+    assert found == stated(spec) and list(found["composites"]) == ["Filling", "DoubleDose"]
     doses = [s for s in found["composites"]["DoubleDose"]["execute"] if s["skill"] == "Dispense"]
     assert [s["name"] for s in doses] == ["Dispense", "Dispense_2"]
     assert all(s["bind"] == {"Volume": "Dose", "FlowRate": 1.0} for s in doses)

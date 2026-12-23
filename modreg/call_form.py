@@ -1,0 +1,322 @@
+"""The SkillInvocation of a capability a composite skill realizes (D40, 4.13 step 3), written from what each input of the composite's
+Operation means (``modplan.bind``): the unit's element of that meaning (a Fluent of the unit subject), else what the unit's
+product requires (a requirement subject), else what follows from where things are (where along the axis the input is handed
+to a tool's tip is InsertDepth below the unit's rim: the axis's origin less the mount of the shuttle holding the unit, less the
+unit's RimHeight, plus the InsertDepth of a capability the composite is made of, ``FRAMED``; the capability gains the shuttle
+as a subject and the container's being on it as a Pre), else the property of that meaning of a capability the
+composite is made of (a station constant), else a new Range of the offered capability (a free input, within the input's own
+limits). The caller's
+``Session`` (the occupation session the module accepts commands under) is the IRI of the task it serves, the occupant
+(``OccupantSubject``, D50), as the module keeps it as its owner.
+"""
+from __future__ import annotations
+
+from aas_model.constants import LAB
+from aas_model.submodel_templates.execution import (
+    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome,
+    OutcomeCondition, PreTerms,
+    RequirementSubject, SubjectElement, SubjectSet, TermValue, TermValueReference, condition, effect, expected_outcome, fluent, individual,
+    name_capability_terms, type_element, type_reference,
+)
+from aas_model.product_template.asset import LiquidProduct
+from aas_pydantic import Key, ModelReference
+
+from modgen import binding
+from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
+from modplan.bind import bind
+
+from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
+from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, meaning, path
+
+SESSION = "Session"
+# Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z), the
+# unit's rim (its RimHeight) and a station constant (InsertDepth; vocabulary 0.23).
+FRAMED = {"InsertPosition": "AxisOrigin - Mount - RimHeight + InsertDepth"}
+CARRIER_TYPE = "Shuttle"
+
+
+def sent_as(relations, sent: dict[str, ModelReference]) -> None:
+    """An End effect that assigns a property of the capability itself (written before the SkillInvocation, from a constraint such as the
+    vocabulary's ``ContentVolume = FillVolume``) assigns what the SkillInvocation sends for it: the Operation's input of the property's
+    meaning (``sent``: property name -> input). The property may be a Range, which as an operand would be a free choice
+    (section 9), while the SkillInvocation sends the requirement; the input is the one value both read."""
+    end = relations.EffectSet.End if relations.EffectSet is not None else None
+    for term in (end.term.values() if end is not None else ()):
+        operand = getattr(term, "Term_01", None)
+        keys = getattr(getattr(operand, "value", None), "key", ())
+        at = next((i for i, k in enumerate(keys) if k.type_ == SMC and k.value == "PropertySet"), None)
+        if at is not None and at + 2 < len(keys) and keys[at + 2].value == "Value" and keys[at + 1].value in sent:
+            term.Term_01 = TermValueReference(value=sent[keys[at + 1].value])
+
+
+def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subject, variable) -> None:
+    """The End effects on the unit that follow from what the composite runs, beside the capability's own (the vocabulary's,
+    written before the SkillInvocation):
+    - a result named after what the unit knows of itself (FillWeight) assigns the Operation's output to it, unless the End
+      already says what becomes of that property (ContentVolume, predicted as what the SkillInvocation sends: the planner needs it before
+      the run);
+    - what its steps' capabilities say of the product as a literal, in the order the steps run (Dosing: Weighed false, then
+      Weighing: Weighed true), unless the End says it already;
+    - a property that classifies a measured one (vocabulary 0.18: FillResult of FillWeight): InTolerance where the output lies
+      within what the product requires of it, as it normally does, else OutOfTolerance (D40: a OneOf whose outcomes have
+      Conditions; D77 (3): the expected one)."""
+    from .capabilities import vocabulary
+    voc, composite = vocabulary(), spec.composites[composite_name]
+    effects = relations.EffectSet or EffectSet()
+    end = effects.End or EndTerms()
+
+    def said(meant: str) -> bool:
+        return any(meant in (getattr(getattr(t, "Term_00", None), "supplemental_semantic_ids", None) or []) for t in end.term.values())
+
+    def put(term) -> None:
+        end.term[f"Term_{len(end.term):02d}"] = term
+
+    measured = []
+    for result in composite.results:
+        if result in unit_knowledge() and not said(f"{LAB}{result}"):
+            put(effect(f"{LAB}{result}", unit(), "assign", variable(result), description=f"Unit's {result} measured"))
+            measured.append(result)
+    literal = {}
+    for step in always(composite.execute):
+        realized = voc.realized(step.skill)
+        for s in voc.constraints(realized) if realized else ():
+            if s.kind == "Post" and voc.product(s.prop) and s.expression.op == "=" and isinstance(s.expression.operand, (bool, float, int)):
+                literal[s.prop] = s.expression.operand
+    for prop, value in literal.items():
+        if not said(f"{LAB}{prop}"):
+            text = str(value).lower() if isinstance(value, bool) else str(float(value))
+            put(effect(f"{LAB}{prop}", unit(), "assign", TermValue(value=text, value_type="xs:boolean" if isinstance(value, bool) else "xs:double"),
+                       description=f"Unit {prop} {text}"))
+    for result in measured:
+        for classifier in voc.classifying(result):
+            if said(f"{LAB}{classifier}"):
+                continue
+            iri = f"{LAB}{result}"
+            required = subject(f"Required{result}", RequirementSubject.of(iri, display_name={"en": f"Required {result}"}),
+                               lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)
+            put(OneOfEffects(description=f"{classifier} of the {result}", outcome={
+                outcome: Outcome(supplemental_semantic_ids=[f"{LAB}{outcome}"],
+                                 qualifiers=[expected_outcome()] if outcome == "InTolerance" else [],
+                                 Condition=OutcomeCondition(term={"Term_00": condition(iri, unit(), op, required, description=text)}),
+                                 term={"Term_00": effect(f"{LAB}{classifier}", unit(), "assign", individual(f"{LAB}{outcome}"),
+                                                         description=text)})
+                for outcome, op, text in (("InTolerance", "in", f"{result} in tolerance"),
+                                          ("OutOfTolerance", "notin", f"{result} out of tolerance"))}))
+    if end.term:
+        effects.End, relations.EffectSet = end, effects
+
+
+def axes_by_spec(spec: ModuleSpec) -> set[str]:
+    """The equipment with an origin coordinate (``<item>Origin``, as ``profile.Describer.coordinates`` writes it): an axis with
+    a location."""
+    return {item for item, eq in spec.equipment.items() if eq.location is not None and eq.position is not None}
+
+
+def axes_by_aas(module: dict) -> set[str]:
+    """The same, read from the module's coordinates: those meaning AxisOrigin, named ``<item>Origin``."""
+    from modreg.frames import coordinates
+    from .plancheck import semantic_ids
+    return {name.removesuffix("Origin") for name, c in coordinates(module).items()
+            if name.endswith("Origin") and f"{LAB}AxisOrigin" in semantic_ids(c)}
+
+
+def origins(spec: ModuleSpec, composite, name: str, axes: set[str]) -> list[str]:
+    """The axes (of ``axes``) the composite's input ``name`` is handed to, in a step's binding or its formula."""
+    found = []
+    for step in walk(composite.execute):
+        decl = spec.skills.get(step.skill)
+        if decl is None or decl.equipment not in axes:
+            continue
+        for v in step.bind.values():
+            names = [v] if isinstance(v, str) and v in composite.parameters else (
+                binding.parse(v).names if isinstance(v, str) and binding.kind(v, composite.parameters) == "formula" else [])
+            if name in names and decl.equipment not in found:
+                found.append(decl.equipment)
+    return found
+
+
+def unit_knowledge() -> set[str]:
+    """What the unit's type declares of every unit (its Knowledge, by meaning)."""
+    return set(LiquidProduct.knowledge())
+
+
+def requirements(cls: str) -> set[str]:
+    """What a product may require of a capability of the class: the properties that describe it, but what a unit holds."""
+    from .capabilities import vocabulary
+    return {p for c in vocabulary().lineage(cls) for p in vocabulary().describing(c)} - unit_knowledge()
+
+
+def input_meaning(spec: ModuleSpec, composite, name: str) -> str:
+    """What the composite's input ``name`` means: as declared, else what the step input it is handed to means, else its name."""
+    declared = composite.parameters[name].meaning
+    if declared:
+        return local(declared)
+    for step in walk(composite.execute):
+        for p, v in step.bind.items():
+            decl = spec.skills.get(step.skill)
+            if v == name and decl is not None and p in decl.parameters and decl.parameters[p].meaning:
+                return local(decl.parameters[p].meaning)
+    return name
+
+
+def held_by_spec(spec: ModuleSpec) -> dict[str, list[tuple[str, str]]]:
+    """The properties with a value of each capability the module spec's primitives realize (``<item><class>``, as
+    ``capabilities.composition`` names them): (name, meaning)."""
+    from .capabilities import vocabulary
+    found = {}
+    for skill, decl in spec.skills.items():
+        realized = vocabulary().realized(skill)
+        if realized and decl.capability is not None:
+            found.setdefault(f"{decl.equipment}{realized}", [(name, local(meaning(name, value.semantic_id)))
+                                                              for name, value in decl.capability.values.items() if value.value is not None])
+    return found
+
+
+def held_by_aas(components: list[dict]) -> dict[str, list[tuple[str, str]]]:
+    """The same, read from the components' Capability Descriptions: a PropertySet entry whose Value is a Property with a
+    value, its meaning the Value's supplemental semanticId."""
+    from modsync.aasjson import children
+    found = {}
+    for env in components:
+        description = next((s for s in env.get("submodels", []) if s.get("idShort") == "CapabilityDescription"), None)
+        for held in children(description):
+            for box in children(held):
+                props = next((c for c in children(box) if c.get("idShort") == "PropertySet"), None)
+                for prop in children(props):
+                    value = next((v for v in children(prop) if v.get("idShort") == "Value"), None)
+                    if value and value.get("modelType") == "Property" and value.get("value") not in (None, ""):
+                        meant = (value.get("supplementalSemanticIds") or [{}])[0].get("keys", [{}])[0].get("value") or prop["idShort"]
+                        found.setdefault(f"{held['idShort']}{box['idShort']}", []).append((prop["idShort"], local(meant)))
+    return found
+
+
+def write_call(container, id_short: str, cls: str, composite_name: str, spec: ModuleSpec, parts: dict[str, ModelReference],
+               held: dict[str, list[tuple[str, str]]] | None = None, axes: set[str] | None = None) -> None:
+    """Give the offered capability ``container`` (``id_short`` in the offered set, of the class ``cls``) the SkillInvocation of the composite
+    ``composite_name`` that realizes it; ``parts``: what the composite is made of (``capabilities.composition``); ``held``: the
+    properties with a value of each part (``held_by_aas``; by default ``held_by_spec``); ``axes``: the equipment with an origin
+    coordinate (``axes_by_aas``; by default ``axes_by_spec``)."""
+    held = held_by_spec(spec) if held is None else held
+    axes = axes_by_spec(spec) if axes is None else axes
+    from .capabilities import vocabulary
+    composite = spec.composites[composite_name]
+    relations = container.CapabilityRelations
+    if container.SubjectSet is None:
+        container.SubjectSet = SubjectSet.of(Resource=ExecutionSubject(
+            display_name={"en": "This module"}, description="The resource owning the capability.",
+            value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))))
+    subjects = container.SubjectSet.SubjectContainer
+
+    def subject(name: str, made, same) -> ModelReference:
+        """The subject ``same`` finds, else ``made`` added as ``name``."""
+        found = next((n for n, s in subjects.items() if same(s.Subject)), None)
+        if found is None:
+            subjects.update(SubjectSet.of(**{name: made}).SubjectContainer)
+            found = name
+        return path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "SubjectSet"), (SMC, found))
+
+    unit_type = type_reference(UNIT_TYPE)
+    unit = lambda: subject("Unit", ExecutionSubject(display_name={"en": "Unit of the product"}, description="A unit of a product.",  # noqa: E731
+                                            value=unit_type), lambda s: s.value == unit_type)
+    occupant = lambda: subject("Task", ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.",  # noqa: E731
+                                                value=TASK_REF), lambda s: s.value == TASK_REF)
+
+    # The properties with a value of the capabilities the composite's steps realize, and which of them each input is handed to.
+    properties, preferred, seen = {}, {}, set()
+    for step in walk(composite.execute):
+        decl = spec.skills.get(step.skill)
+        realized = vocabulary().realized(step.skill)
+        key = f"{decl.equipment}{realized}" if decl is not None and realized else None
+        part = parts.get(key) if key else None
+        if part is None:
+            continue
+        handles = []
+        for name, meant in held.get(key, ()):
+            ref = ModelReference(key=(*part.key[:-1], Key(type_=SMC, value="PropertySet"), Key(type_=SMC, value=name),
+                                      Key(type_="Property", value="Value")))
+            if key not in seen:                     # two steps of one capability: its properties once
+                properties.setdefault(meant, []).append(ref)
+            handles.append(ref)
+        seen.add(key)
+        for p, v in step.bind.items():
+            names = [v] if isinstance(v, str) and v in composite.parameters else (
+                binding.parse(v).names if isinstance(v, str) and binding.kind(v, composite.parameters) == "formula" else [])
+            for name in names:
+                preferred.setdefault(name, []).extend(handles)
+
+    meanings = {name: input_meaning(spec, composite, name) for name in composite.parameters}
+    axis = {name: found[0] for name in composite.parameters if len(found := origins(spec, composite, name, axes)) == 1}
+    found = bind(meanings, unit_knowledge(), requirements(cls), properties, preferred, vocabulary().narrower,
+                 framed={meanings[name] for name in axis if meanings[name] in FRAMED})
+    carrier_type = type_reference(CARRIER_TYPE)
+    carrier = lambda: subject("Shuttle", ExecutionSubject(display_name={"en": "Shuttle holding it"}, description="A carrier.",  # noqa: E731
+                                               value=carrier_type),
+                              lambda s: s.value == carrier_type)
+    variable = lambda name: ModelReference(key=(*skill_start(composite_name), Key(type_="Property", value=name)))  # noqa: E731
+    inputs = [(variable(SESSION), occupant())]           # the task's IRI, as it is (D50)
+    for name, source in found.items():
+        iri = meaning(source.meaning)
+        if source.kind == "unit":
+            inputs.append((variable(name), fluent(iri, unit())))
+        elif source.kind == "requirement":
+            inputs.append((variable(name), subject(f"Required{source.meaning}", RequirementSubject.of(iri, display_name={"en": f"Required {source.meaning}"}),
+                                                   lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)))
+        elif source.kind == "frames":
+            if name not in axis:                    # the meaning is framed, but this input is handed to no one axis
+                raise ValueError(f"{composite_name}.{name}: {source.meaning} needs the one axis it is handed to")
+            origin = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, f"{axis[name]}Origin"))
+            held_by = carrier()
+            depth = properties.get("InsertDepth", [])
+            if len(depth) != 1:                     # the station constant the tip goes below the rim by
+                raise ValueError(f"{composite_name}.{name}: {source.meaning} needs one InsertDepth of the capabilities it is "
+                                 f"made of, found {len(depth)}")
+            inputs.append((variable(name), FormulaOperand.of(
+                FRAMED[source.meaning],
+                AxisOrigin=SubjectElement(ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),)),  # a fresh THIS_AAS
+                                          origin, f"{LAB}AbsoluteZ"),
+                Mount=SubjectElement(held_by, type_element(CARRIER_TYPE, "Variables", "Measurements", "Coordinates", "Mount"),
+                                     f"{LAB}AbsoluteZ"),
+                RimHeight=SubjectElement(unit(), type_element(UNIT_TYPE, "Variables", "Knowledge", "RimHeight"),
+                                         f"{LAB}RimHeight"),
+                InsertDepth=SubjectElement(ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),)),
+                                           depth[0], f"{LAB}InsertDepth"))))                # a fresh THIS_AAS too
+            on_it = condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle")
+            sets = relations.ConditionSet or ConditionSet()
+            pre = sets.Pre or PreTerms()
+            if not any(t == on_it for t in pre.term.values()):
+                pre.term[f"Term_{len(pre.term):02d}"] = on_it
+            sets.Pre, relations.ConditionSet = pre, sets
+        elif source.kind == "property":
+            inputs.append((variable(name), source.handle))
+        else:
+            p = composite.parameters[name]
+            held = container.PropertySet.get("PropertySet")
+            held.PropertyContainer[name] = capability_property(
+                name, iri, CapabilityProperty(minimum=p.minimum, maximum=p.maximum, unit=p.unit), derived=True)
+            inputs.append((variable(name), path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, name),
+                                                ("Range", "Value"))))
+    # The module takes the call only from its occupant, the task the Session names: it serves the task throughout (Occupying,
+    # D35, D50). The call failed where it answers an error code.
+    this = path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "SubjectSet"), (SMC, "Resource"))
+    serves = condition(f"{LAB}OccupiedBy", this, "eq", occupant(), description="Serves the task")
+    sets = relations.ConditionSet or ConditionSet()
+    held = sets.Invariant or InvariantTerms()
+    if not any(t == serves for t in held.term.values()):
+        held.term[f"Term_{len(held.term):02d}"] = serves
+    sets.Invariant, relations.ConditionSet = held, sets
+    relations.SkillInvocation = SkillInvocation.of(inputs, error_code=variable("ErrorID"))
+    sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()})
+    what_it_makes(relations, spec, composite_name, unit, subject, variable)
+    stated = spec.capabilities.get(id_short)
+    if stated is not None and stated.at is not None:
+        # The unit at the module's point (vocabulary 0.17: a unit is where the resource holding it is): the shuttle holding it there.
+        held_by = carrier()
+        place = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, stated.at))
+        sets = relations.ConditionSet or ConditionSet()
+        pre = sets.Pre or PreTerms()
+        for term in (condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle"),
+                     condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}")):
+            if not any(t == term for t in pre.term.values()):
+                pre.term[f"Term_{len(pre.term):02d}"] = term
+        sets.Pre, relations.ConditionSet = pre, sets
+    name_capability_terms(relations, container.SubjectSet)                # what was added after the build: named as the validator names terms

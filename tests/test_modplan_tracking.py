@@ -52,7 +52,7 @@ def test_filling_from_the_bottom_is_planned_with_the_needle_rising_alongside():
 
 
 def test_plain_filling_is_planned_as_before():
-    """Without the bounds nothing is tracked: the vial is filled as Dispensing does it."""
+    """Without the bounds nothing is tracked: the vial is filled as Filling does it."""
     domain = bottom_up()
     assert [str(s) for s in plan(domain, "Filling", {"FillVolume": 1.0}, ("FillWeight",))] == [
         "Positioning(Position=40.0)", "Dosing(FlowRate=1.0, Volume=1.0)", "Referencing()", "Weighing()"]

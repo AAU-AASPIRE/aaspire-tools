@@ -1,7 +1,7 @@
 """python -m modplan: plan new module level skills from a module's AAS, and check the ones it has.
 
     modplan domain aas/                                    # what the planner reads: capabilities, constraints, rest
-    modplan check aas/ [--skill Dispensing]                # run each module level skill through the states
+    modplan check aas/ [--skill Filling]                # run each module level skill through the states
     modplan discover aas/                                  # what the module can carry out, skill or no skill
     modplan plan aas/ --capability Filling --value FillVolume=2.0 [--result FillWeight] [--name PlannedFilling] [--write]
     modplan export aas/ --capability Filling --value FillVolume=2.0 [--result FillWeight] --as hddl --out planning/

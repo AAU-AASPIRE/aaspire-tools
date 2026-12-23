@@ -1,4 +1,6 @@
-"""The language of a constraint: what a BasicConstraint holds (IDTA 02020; ARSO 0.11).
+"""The language of a constraint of a planning domain: the vocabulary's constraints of a capability's class and what a Domain holds.
+It was the language of the BasicConstraint of IDTA 02020 (ARSO 0.11), which the execution model replaced for what a capability needs and
+changes; the text of the vocabulary's constraints (``pprl:expression``) is still in it.
 
     <op> <operand>   op one of = != < <= > >= +=; the operand a number, true or false, the idShort
                      of another property of the capability (a parameter, a named value or a state),
@@ -7,12 +9,14 @@
     measured         (Post) the property ends at what the capability measured
     unchanged        (Invariant) nothing else changes the property while the capability runs
 
-A **formula** (since 6 Nov) is numbers and idShorts with + - * / and brackets, and ``pi``:
+A **formula** (since 6 Nov) is numbers and idShorts with + - * / and brackets, ``pi``, and (draft 2 of the execution model) ``min`` and ``max``
+of two or more formulas: ``= max(2, Volume / FlowRate)``:
 ``= LinearAxisPosition - NestPosition + 1000 * ContentVolume / (pi * InnerDiameter * InnerDiameter / 4)``.
 It has to be linear in the states the capabilities change (a product of two of them, or a division
 by one, is refused when the domain is read, ``Formula.degree``): with every rate constant between two
 events, a linear condition holds over a stretch of time if it holds at both its ends, which is what
-lets the checker look at the events only. An Invariant ``=`` a formula about a property nothing else
+lets the checker look at the events only. A ``min`` or ``max`` is piecewise linear, so it is as linear as its arguments, but where a condition is
+watched over time (an Invariant) one over a changing state is refused as well (``Formula.piecewise``, section 5.5's ``formula.linear``). An Invariant ``=`` a formula about a property nothing else
 sets defines it while the capability runs (a derived quantity: how deep the needle is in the liquid).
 
 A planner achieves ``=`` and ``+=`` (it finds a capability whose Post makes them hold) and only
@@ -24,6 +28,8 @@ from dataclasses import dataclass
 import math
 import re
 
+from . import grammar
+
 OPERATORS = ("+=", "!=", "<=", ">=", "=", "<", ">")      # longest first, so that "<=" is not "<"
 COMPARISONS = ("=", "!=", "<", "<=", ">", ">=")
 WORDS = ("given", "measured", "unchanged")
@@ -31,12 +37,11 @@ NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 CONSTANTS = {"pi": math.pi}
 # What each kind of constraint (PropertyConditionalType) may say.
 ALLOWED = {"Pre": COMPARISONS, "Post": ("=", "+=", "given", "measured"), "Invariant": (*COMPARISONS, "unchanged")}
-_TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)|([A-Za-z][A-Za-z0-9_]*)|(.))")
 
 
 @dataclass(frozen=True)
 class Formula:
-    """A formula of numbers and names: a tree of (op, left, right), a number, or a name."""
+    """A formula of numbers and names: a tree of (op, left, right), (``min`` or ``max``, argument, argument, ...), a number, or a name."""
     tree: tuple | float | str
     text: str
 
@@ -72,6 +77,10 @@ class Formula:
                 return None
             if op == "neg":
                 return -values[0]
+            if op == "sqrt":
+                return values[0] ** 0.5 if values[0] >= 0 else None
+            if op in grammar.FUNCTIONS:
+                return min(values) if op == "min" else max(values)
             a, b = values
             if op == "/":
                 return a / b if b != 0 else None
@@ -89,12 +98,31 @@ class Formula:
             ds = [deg(p) for p in parts]
             if op == "neg":
                 return ds[0]
-            if op in "+-":
+            if op == "sqrt":
+                return 0 if ds[0] == 0 else 2                 # a root of what varies is not linear
+            if op in grammar.FUNCTIONS or op in "+-":
                 return max(ds)
             if op == "*":
                 return ds[0] + ds[1]
             return ds[0] if ds[1] == 0 else 2                 # a division by what varies is not linear
         return deg(self.tree)
+
+    def piecewise(self, varying) -> bool:
+        """Whether a ``min`` or ``max`` in it has an argument that depends on a name of ``varying``."""
+        def pw(node) -> bool:
+            if not isinstance(node, tuple):
+                return False
+            op, *parts = node
+            if op in grammar.FUNCTIONS and op != "sqrt" and any(self._depends(p, varying) for p in parts):
+                return True
+            return any(pw(p) for p in parts)
+        return pw(self.tree)
+
+    @staticmethod
+    def _depends(node, varying) -> bool:
+        if isinstance(node, str):
+            return node in varying
+        return isinstance(node, tuple) and any(Formula._depends(p, varying) for p in node[1:])
 
 
 @dataclass(frozen=True)
@@ -152,62 +180,24 @@ def _parse(text: str) -> Expression:
 
 
 def formula(text: str) -> Formula:
-    """The formula ``text`` states: numbers, names, + - * /, brackets."""
-    tokens = []
-    for number, name, other in _TOKEN.findall(text):
-        if number:
-            tokens.append(("num", float(number)))
-        elif name:
-            tokens.append(("name", name))
-        elif other.strip():
-            if other not in "+-*/()":
-                raise ValueError(f"{other!r} is not part of a formula")
-            tokens.append(("op", other))
-    at = 0
+    """The formula ``text`` states: numbers, names, + - * /, brackets, in the grammar of the execution model
+    (``modplan.grammar``, the one parser of both; names, as an authoring text has them, in place of the indexes of an AAS), as a tree of (op, left, right), numbers and names."""
+    try:
+        node = grammar.parse(text, named=True)
+    except grammar.FormulaSyntaxError as e:
+        raise ValueError(e.message) from None
+    return Formula(_tree(node), " ".join(text.split()))
 
-    def peek():
-        return tokens[at] if at < len(tokens) else (None, None)
 
-    def take():
-        nonlocal at
-        at += 1
-        return tokens[at - 1]
-
-    def expr():
-        node = term()
-        while peek() in (("op", "+"), ("op", "-")):
-            node = (take()[1], node, term())
-        return node
-
-    def term():
-        node = factor()
-        while peek() in (("op", "*"), ("op", "/")):
-            node = (take()[1], node, factor())
-        return node
-
-    def factor():
-        kind, value = peek()
-        if (kind, value) == ("op", "-"):
-            take()
-            return ("neg", factor())
-        if (kind, value) == ("op", "+"):
-            take()
-            return factor()
-        if (kind, value) == ("op", "("):
-            take()
-            node = expr()
-            if peek() != ("op", ")"):
-                raise ValueError("a bracket is not closed")
-            take()
-            return node
-        if kind in ("num", "name"):
-            take()
-            return value
-        raise ValueError("a formula ends too early" if kind is None else f"{value!r} where a value belongs")
-
-    if not tokens:
-        raise ValueError("an empty formula")
-    tree = expr()
-    if at != len(tokens):
-        raise ValueError(f"{tokens[at][1]!r} after the end of the formula")
-    return Formula(tree, " ".join(text.split()))
+def _tree(node) -> tuple | float | str:
+    if isinstance(node, grammar.Number):
+        return float(node.value)
+    if isinstance(node, grammar.Pi):
+        return "pi"
+    if isinstance(node, grammar.Name):
+        return node.name
+    if isinstance(node, grammar.Neg):
+        return ("neg", _tree(node.operand))
+    if isinstance(node, grammar.Function):
+        return (node.name, *[_tree(a) for a in node.arguments])
+    return (node.op, _tree(node.left), _tree(node.right))

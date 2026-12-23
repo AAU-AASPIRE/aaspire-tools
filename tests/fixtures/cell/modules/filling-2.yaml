@@ -8,6 +8,7 @@ project: Filling2Module
 package: filling
 opcua_root: /Objects/Filling2
 modbus: {host: 127.0.0.1, port: 1508, unit: 1, poll_ms: 10}   # cell/sim/module_sim.py
+aas: {derived_from: FillingModule}   # its AAS: of aas-model's Type AAS FillingModule (asset type its class)
 
 targets:
   pc: {host: localhost, io: modbus}
@@ -125,13 +126,21 @@ skills:
       invariant: {LinearAxis.Position: unchanged}
 
 composites:
-  Dispensing:
+  Filling:
     description: Needle down, dispense the volume, needle up, weigh (runFillingCycle)
     parameters:
       Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
-    # The filling position and the flow rate are the station's: constants of the steps, changed by
-    # reconfiguration. The needle goes back up by homing, so every cycle starts from the switch again.
-    execute: [{MoveAxis: {Position: 40.0}, as: NeedleDown}, {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
+      # Where the needle goes: InsertDepth below the rim of the container under it (D40), the axis's origin less
+      # the mount of the shuttle holding it, less its rim height, plus the station's insert depth: 100 - 30 - 35 + 5
+      # = 40 mm for the 2 mL vial on the lab's shuttles. The planner resolves it (it is read through the frames) and
+      # the module only drives the axis there: it knows neither shuttles nor vials (12-15). The limits are the
+      # axis's travel.
+      InsertPosition: {unit: mm, minimum: 0.0, maximum: 60.0, default: 40.0, meaning: InsertPosition,
+                       description: Where along the axis the needle's tip goes}
+    # The flow rate is the station's: a constant of the step, changed by reconfiguration. The needle goes back
+    # up by homing, so every cycle starts from the switch again.
+    execute: [{MoveAxis: {Position: InsertPosition}, as: NeedleDown},
+              {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
     stop: [Home]                     # after an interruption the switch is what is certain
     results: {Weight: Weigh.Weight}
 
@@ -151,7 +160,7 @@ points:
 
 # What the module offers to a product's processes: its AAS's Capability Description (IDTA 02020,
 # role Offered). Which capability a skill offers and the properties its parameters set are derived
-# from the skills (modreg.derive: Dispensing runs Dispense, which contributes Filling; its Volume
+# from the skills (modreg.derive: Filling runs Dispense, which contributes Filling; its Volume
 # means FillVolume, so its limits are the offered range). Stated here are the facts of the machine
 # no skill sets. Meanings default to https://smartproductionlab.aau.dk/semantics/<Name>. The values
 # are illustrative (as the vial filling station of the process planner's pharma example) until the

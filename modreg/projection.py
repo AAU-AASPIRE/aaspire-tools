@@ -89,6 +89,9 @@ class Projection:
                     add(iri, term, Literal(str(element[key])))
         if model_type == "ReferenceElement":
             add(iri, PA.refersTo, target(element.get("value")))
+            keys = (element.get("value") or {}).get("keys") or []
+            if (element.get("value") or {}).get("type") == "ModelReference" and len(keys) == 1 and keys[0].get("type") == "AssetAdministrationShell":
+                add(iri, PA.refersToShell, target(element.get("value")))
         if model_type in ("RelationshipElement", "AnnotatedRelationshipElement"):
             add(iri, PA.first, target(element.get("first")))
             add(iri, PA.second, target(element.get("second")))
@@ -130,10 +133,13 @@ class Projection:
 
 
 def vocabulary(ontology: Path = ONTOLOGY) -> Graph:
-    """The lab's vocabulary: what the supplemental semantic ids name."""
+    """What the supplemental semantic ids name: the lab's vocabulary, and the concepts of PPRL and CSS (an element whose
+    id is one of their classes describes a member of it, one whose id is one of their properties states it)."""
     graph = Graph()
-    for path in sorted((ontology / "Vocabulary").glob("*.ttl")):
-        graph.parse(path, format="turtle")
+    for path in [*sorted((ontology / "Vocabulary").glob("*.ttl")), ontology / "PPRL" / "PPRL.ttl",
+                 ontology / "CSS" / "CSS-Ontology.ttl"]:
+        if path.exists():
+            graph.parse(path, format="turtle")
     return graph
 
 

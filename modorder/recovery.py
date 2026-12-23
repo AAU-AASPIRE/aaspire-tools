@@ -1,0 +1,163 @@
+"""The recovery of a deviation (plan D66 (5)): what a failed task leaves in question, put right by a task of its own.
+
+``unresolved`` says from the state store what of a deviation still is not in order: the unit it concerns, if a carrier
+still holds it, and the resources it concerns that the line can command and that do not run in Production. ``plan``
+has pddl-planner plan a task to that goal (aas-model's ``recovery_task``) from the store's state; which steps it takes
+follows from what the resources and the operator offer. Nothing unresolved, there is nothing to plan: a person's approval
+closes the deviation. ``in_words`` tells a person what is unresolved before they close one without a recovery. The
+manager keeps the plan, its approval and its end with the deviation (``modorder.manager``)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from aas_model.constants import OPERATOR_TYPE
+
+from .order import Order
+from .planning import (EXECUTE, LAB, MAINTENANCE, RESETTING, RESOURCE_TYPE, STATE_GRAPH, Planned, merged, plan_task,
+                       task_skeleton)
+
+PRODUCTION = f"{LAB}ProductionMode"
+OCCUPANCY, HELD_BY = f"{LAB}Occupancy", f"{LAB}HeldBy"
+POINT = f"{LAB}ProcessingPoint"
+CARRIER = 120.0                     # mm, a planar shuttle's side: two closer than this on both axes overlap
+# The two ways the operator takes a unit off a carrier: at the service point, or where it stands, when it cannot get there.
+AT_SERVICE_POINT, IN_PLACE = "RemoveUnit", "RemoveUnitInPlace"
+
+
+@dataclass
+class Unresolved:
+    """What of a deviation is not in order: the carrier its unit is still on, the resources to bring back, and what the
+    line cannot put right itself."""
+    unit_on: str | None = None
+    resources: list[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.unit_on or self.resources or self.reasons)
+
+
+def _name(iri: str) -> str:
+    return iri.rsplit("/", 1)[-1]
+
+
+def unit_values(store, unit: str | None) -> dict[str, str]:
+    """What the store has of a unit: property -> value."""
+    if not unit:
+        return {}
+    return {row["p"]: row["v"] for row in store.select(
+        f"SELECT ?p ?v WHERE {{ GRAPH <{STATE_GRAPH}> {{ <{unit}> ?p ?v }} }}")}
+
+
+def unresolved(deviation: dict, envs: list[dict], states: dict[str, dict], unit: dict[str, str]) -> Unresolved:
+    """What of ``deviation`` is not in order, given the line's ``envs``, its resources' ``states`` and the unit's values."""
+    from aas_model.resource_template.operational import IN_PRODUCTION_CYCLE
+    from modplan.execution import read
+    commandable = {c.aas for c in read(merged(envs)).capabilities if c.meaning == RESETTING}
+    cycle = {f"{LAB}PackML{s}" for s in IN_PRODUCTION_CYCLE}
+    found = Unresolved()
+    holder = unit.get(HELD_BY)
+    if holder in commandable:
+        found.unit_on = holder
+    elif holder in states and states[holder].get("state"):       # a station: not a nest, which reports no state
+        found.reasons.append(f"the unit is still in {_name(holder)}, which the line cannot empty: take it out by hand")
+    for r in dict.fromkeys([*([found.unit_on] if found.unit_on else []), *deviation["concerns"]]):
+        s = states.get(r)
+        if s is None or not s.get("state"):
+            continue                                              # the unit, a nest
+        if r in commandable:
+            if s["state"] != EXECUTE or s.get("mode") != PRODUCTION:
+                found.resources.append(r)
+        elif s["state"] not in cycle:
+            found.reasons.append(f"{_name(r)} is {s['state'].rsplit('PackML', 1)[-1]}: start it at the machine")
+    return found
+
+
+def in_words(left: Unresolved, states: dict[str, dict]) -> list[str]:
+    """What is unresolved, for a person: one line for each."""
+    said = [f"the unit is still on {_name(left.unit_on)}"] if left.unit_on else []
+    for r in left.resources:
+        s = states.get(r) or {}
+        state, mode = _name(s.get("state") or "").removeprefix("PackML"), _name(s.get("mode") or "").removesuffix("Mode")
+        said.append(f"{_name(r)} is {state or 'in no known state'}" + (f", in {mode}" if mode else ""))
+    return said + list(left.reasons)
+
+
+def concerned(envs: list[dict], left: Unresolved) -> list[dict]:
+    """Of the line, what a recovery may use: the resources it is to put right, the people, the other resources the line can
+    command that are not of the same type (the table, not the other shuttles), and all that offers nothing (the line with
+    its service point, the products). The stations have no part in it; without them the plan is found in seconds."""
+    from modplan.execution import read
+    capabilities = read(merged(envs)).capabilities
+    offering, commandable = {c.aas for c in capabilities}, {c.aas for c in capabilities if c.meaning == RESETTING}
+    named = {*left.resources, *([left.unit_on] if left.unit_on else [])}
+    shells = {e["assetAdministrationShells"][0]["id"]: e["assetAdministrationShells"][0] for e in envs}
+
+    def kind(aas: str) -> str:
+        return (((shells.get(aas) or {}).get("derivedFrom") or {}).get("keys") or [{}])[0].get("value", aas)
+    named_kinds = {kind(r) for r in named}
+
+    def kept(aas: str) -> bool:
+        asset = (shells[aas].get("assetInformation") or {}).get("assetType") or ""
+        return (aas in named or aas not in offering or asset == OPERATOR_TYPE
+                or (aas in commandable and kind(aas) not in named_kinds))
+    return [e for e in envs if kept(e["assetAdministrationShells"][0]["id"])]
+
+
+def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit: dict[str, str], left: Unresolved,
+         process_id: str, in_place: bool = False) -> Planned:
+    """The task that puts ``left`` right, planned: its Process and Task AAS and its steps; or the reasons there is none."""
+    from aas_model.task_template import recovery_task
+    if left.reasons:
+        return Planned(reasons=list(left.reasons))
+    product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
+    if product is None:
+        return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
+    task_id = process_id.removesuffix("Process")
+    envs = concerned(envs, left)
+    there = {e["assetAdministrationShells"][0]["id"] for e in envs}
+    try:
+        found = plan_task(planner, product, envs, {r: s for r, s in states.items() if r in there}, recovery_task(task_id, _name(task_id), left.resources, left.unit_on),
+                          task_skeleton(process_id, task_id, order.line or planner.line, "Recover from a deviation"),
+                          unit=unit if left.unit_on else None, without={AT_SERVICE_POINT if in_place else IN_PLACE})
+    except Exception as e:  # noqa: BLE001 - the planner's refusals: no recovery is planned, and why is said
+        return Planned(reasons=[f"the recovery: {planner.name}: {type(e).__name__}: {e}"])
+    if found is None:
+        return Planned(reasons=["no plan puts this right from what the store shows" + (
+            ": to remove the unit where its carrier stands, the table has to be stopped and an operator take tasks" if in_place
+            else ": the carrier has to reach the service point and an operator take tasks" if left.unit_on else "")])
+    exported, task = found
+    return Planned(process=process_id, environment=exported.environment, task=task,
+                   warnings=[f"{f.code} {f.path}" for f in exported.findings],
+                   steps=[f"{_name(s.capability.aas)}: {s.capability.path.rsplit('/', 1)[-1]}" for s in exported.plan])
+
+
+def blocking(store, envs: list[dict], states: dict[str, dict]) -> list[str]:
+    """The resources in Maintenance that stand on a station's point: no unit gets there until they are out of the way
+    (D67 (7)). Why, for each."""
+    out = {r: s["values"] for r, s in states.items() if s.get("mode") == MAINTENANCE
+           and {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY"} <= set(s.get("values") or {})}
+    if not out:
+        return []
+    points = {}
+
+    def walk(sm, elements, path):
+        for e in elements or []:
+            at = [*path, e.get("idShort") or ""]
+            if any(k.get("value") == POINT for ref in e.get("supplementalSemanticIds") or [] for k in ref.get("keys", [])):
+                points[f"{sm['id']}#{'.'.join(at)}"] = sm["id"].split("/submodels/")[0]
+            if isinstance(e.get("value"), list):
+                walk(sm, e["value"], at)
+    for env in envs:
+        if ((env["assetAdministrationShells"][0].get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE_TYPE):
+            for sm in env.get("submodels", []):
+                walk(sm, sm.get("submodelElements"), [])
+    found = []
+    rows = store.select(f"SELECT ?p ?x ?y WHERE {{ VALUES ?p {{ {' '.join(f'<{p}>' for p in points)} }} GRAPH <{STATE_GRAPH}> "
+                        f"{{ ?p <{LAB}AbsoluteX> ?x ; <{LAB}AbsoluteY> ?y }} }}") if points else []
+    for r, values in sorted(out.items()):
+        x, y = (float(values[f"{LAB}Absolute{a}"]) for a in "XY")
+        at = sorted({_name(points[row["p"]]) for row in rows
+                     if abs(float(row["x"]) - x) < CARRIER and abs(float(row["y"]) - y) < CARRIER})
+        if at:
+            found.append(f"{_name(r)} is in Maintenance and stands in the way at {', '.join(at)}: recover its deviation first")
+    return found

@@ -7,13 +7,15 @@ Needs the ``registration`` extra (aas-model); skipped without it.
 import base64
 import io
 import json
+import typing
 
 import pytest
 
 pytest.importorskip("aas_model")
 
+import aas_pydantic                                                                 # noqa: E402
+import aas_pydantic.aas_model as aas_model                                          # noqa: E402
 from aas_pydantic import Capability, Key, ModelReference, Property, Qualifier       # noqa: E402
-from aas_pydantic.convert_aas_instance import convert_submodel_to_model_instance   # noqa: E402
 from aas_pydantic.convert_pydantic_model import convert_model_to_submodel          # noqa: E402
 from aas_pydantic.submodel_templates import capability_description as cd            # noqa: E402
 from basyx.aas import model as basyx                                                # noqa: E402
@@ -74,13 +76,13 @@ def bottle() -> Product:
     required = cd.CapabilityContainer(Capability=Capability(
         semantic_id="https://admin-shell.io/idta/CapabilityDescription/Capability/1/0", supplemental_semantic_ids=[f"{BASE}/semantics/Filling"],
         qualifiers=[Qualifier(type_="CapabilityRoleQualifier/Required", value="true", semantic_id=REQUIRED, kind="ConceptQualifier")]))
-    resource = f"{BASE}/aas/FillingModuleAAS"
+    resource = f"{BASE}/aas/FillingModule"
     step = ps.Step(
         NodeId=ps.NodeId(value="Filling"), Kind=ps.Kind(value="step"), Name=ps.Name(value="Filling"), Order=ps.Order(value="0"),
         ProcessOwner=ps.ProcessOwner(value=ref(("AssetAdministrationShell", "{aas_id}"))),
         ProcessReference=ps.ProcessReference(value=own("ProcessParameters", (SMC, "Processes"), (SMC, "Filling"))),
-        Resource=ps.Resource(value=ref(("AssetAdministrationShell", resource))), SkillId=ps.SkillId(value="Dispensing"),
-        Skill=ps.Skill(value=ref(("Submodel", f"{resource}/submodels/Skills"), (SMC, "Dispensing"))),
+        Resource=ps.Resource(value=ref(("AssetAdministrationShell", resource))), SkillId=ps.SkillId(value="Filling"),
+        Skill=ps.Skill(value=ref(("Submodel", f"{resource}/submodels/Skills"), (SMC, "Filling"))),
         ExecutionMode=ps.ExecutionMode(value="station"),
         Bindings=ps.Bindings(Binding={"Binding_0000": ps.Binding(
             Name=ps.Name(value="Volume"), Value=ps.Value(value=""),
@@ -88,7 +90,7 @@ def bottle() -> Product:
             SourceElement=ps.SourceElement(value=own("ProcessParameters", (SMC, "Processes"), (SMC, "Filling"),
                                                      (SMC, "ProductParameters"), ("Property", "FillVolume"))))}))
     return Product(
-        id_short="BottleAAS", id=f"{BASE}/aas/BottleAAS", display_name={"en": "Bottle"},
+        id_short="Bottle", id=f"{BASE}/aas/Bottle", display_name={"en": "Bottle"},
         hierarchical_structures=BillOfMaterial(
             id_short="HierarchicalStructures", ArcheType=Product.model_fields["hierarchical_structures"].default.ArcheType,
             EntryNode=ProductEntry(global_asset_id=f"{BASE}/assets/Bottle", Node={"Bottle": ProductPart(
@@ -113,7 +115,7 @@ def test_a_products_profile_is_its_dump_without_what_the_type_says(profile):
     assert "nameplate" not in profile
     filling = profile["process_parameters"]["Processes"]["Process"]["Filling"]
     assert filling["ProductParameters"]["Parameter"]["FillVolume"]["value"] == "5.0"
-    assert profile["production_sequence"]["Steps"]["Step"]["Step_0000"]["SkillId"] == {"value": "Dispensing"}
+    assert profile["production_sequence"]["Steps"]["Step"]["Step_0000"]["SkillId"] == {"value": "Filling"}
     assert json.loads(json.dumps(profile)) == profile                # plain JSON
     assert model.validated(profile).model_dump(mode="json") == bottle().model_dump(mode="json")
 
@@ -122,7 +124,7 @@ def test_the_aas_of_a_product_is_what_the_planner_reads(profile):
     env = model.build(profile)
     read_aas_json_file(io.StringIO(json.dumps(env)), failsafe=False)             # valid as BaSyx reads it
     shell, = env["assetAdministrationShells"]
-    aas_id = f"{BASE}/aas/BottleAAS"
+    aas_id = f"{BASE}/aas/Bottle"
     # A product AAS describes a kind of product.
     assert shell["assetInformation"]["assetKind"] == "Type" and shell["assetInformation"]["globalAssetId"] == f"{BASE}/assets/Bottle"
     assert [s["idShort"] for s in env["submodels"]] == [
@@ -226,11 +228,39 @@ def saved_plan() -> dict:
                 c("Steps", [filling, sampled, both, node(3, "call", "Pack", r("SequenceReference", called))])]}
 
 
+def read(cls, element: dict):
+    """The AAS JSON of an element as an instance of ``cls``: aas_pydantic validates its own dumps, which name
+    the children of a container by field, so each child goes to the field (or the map) that takes its name."""
+    held = {"id_short": element["idShort"], **({"id": element["id"]} if "id" in element else {})}
+    if "value" in element and not isinstance(element["value"], list):
+        held["value"] = element["value"]
+        if "valueType" in element:
+            held["value_type"] = element["valueType"]
+    children = element.get("submodelElements", element.get("value")) if isinstance(element.get("value", []), list) else []
+    if issubclass(cls, aas_pydantic.SubmodelElementList):
+        held["value"] = [read(cls.item_type, child) for child in children]
+        return cls(**held)
+    for child in children:
+        name = child["idShort"]
+        if name in cls.model_fields:
+            held[name] = read(item_class(cls, name), child)
+        else:
+            field, item = next((f, i) for f in cls.model_fields
+                               if isinstance(i := aas_model._container_item_type(aas_model._field_annotation(cls, f)), type)
+                               and issubclass(i, aas_pydantic.SubmodelElement))
+            held.setdefault(field, {})[name] = read(item, child)
+    return cls(**held)
+
+
+def item_class(cls, field: str):
+    """The class of the element a field of ``cls`` holds."""
+    declared = aas_model._field_annotation(cls, field)
+    return next(a for a in (typing.get_args(declared) or (declared,)) if a is not type(None))
+
+
 def test_a_plan_the_planner_saved_reads_into_the_classes():
     saved = saved_plan()
-    store = read_aas_json_file(io.StringIO(json.dumps({"assetAdministrationShells": [], "submodels": [saved], "conceptDescriptions": []})),
-                               failsafe=False)
-    plan = convert_submodel_to_model_instance(next(o for o in store if isinstance(o, basyx.Submodel)), ps.ProductionSequence)
+    plan = read(ps.ProductionSequence, saved)
     steps = plan.Steps.Step
     assert [(s.Kind.value, s.Name.value) for s in steps.values()] == [
         ("step", "Filling"), ("conditional", "Every fifth"), ("parallel", "Assemblies"), ("call", "Pack")]

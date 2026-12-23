@@ -9,9 +9,9 @@ RelativeTo): a module's base is relative to it, the module's points and mounts t
 an end effector to its mount. A coordinate that moves names the variable each moving value is
 (XSource ... YawSource); its values here are the latest known.
 
-    where(envs, "FillingModuleAAS", "Fill")                         # in the root's frame (the table's)
-    relative(envs, ("PlanarTableAAS", "TableBase"), ("FillingModuleAAS", "Fill"))
-    place(env, "ModuleBase", ("PlanarTableAAS", "TableBase"), Location(x=0.0, y=960.0, rz=-90.0))
+    where(envs, "FillingModule", "Fill")                         # in the root's frame (the table's)
+    relative(envs, ("PlanarTable", "TableBase"), ("FillingModule", "Fill"))
+    place(env, "ModuleBase", ("PlanarTable", "TableBase"), Location(x=0.0, y=960.0, rz=-90.0))
 """
 from __future__ import annotations
 

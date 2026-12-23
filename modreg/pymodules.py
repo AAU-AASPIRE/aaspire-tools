@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from aas_pydantic.submodel_templates.nameplate import ManufacturerProductDesignation
+from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct
 
 from modgen.spec import ModuleSpec
 
@@ -33,7 +33,7 @@ class PythonDescriber(Describer):
         built = super().build()
         module = built[0][0]
         module.skills.RuleSet = None
-        module.nameplate.ManufacturerProductDesignation = ManufacturerProductDesignation(
+        module.nameplate.ModelNameOfProduct = ModelNameOfProduct(
             value={"en": f"{self.spec.module} module (Python, modpy)"})
         return built
 

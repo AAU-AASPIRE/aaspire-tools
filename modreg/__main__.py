@@ -2,8 +2,8 @@
 
     modreg profile filling --target pi                    # the profiles of the module and its components -> profiles/
     modreg profile filling --target pi --host 192.168.0.203   # ... with what runs on the module
-    modreg build profiles/FillingModuleAAS.json           # the AAS a profile describes -> aas/
-    modreg check profiles/FillingModuleAAS.json --ontology ontology/ARSO   # does the AAS follow the ontology?
+    modreg build profiles/FillingModule.json           # the AAS a profile describes -> aas/
+    modreg check profiles/FillingModule.json --ontology ontology/ARSO   # does the AAS follow the ontology?
     modreg serve --ontology ontology/ARSO --basyx http://<host>:8081       # the registration service
     modreg register filling --target pi --service http://<host>:8090       # send the module's profile to it
     modreg manifest filling --target pi --out manifest.json                # what the module is delivered with
@@ -18,13 +18,13 @@ service validates it, builds the AAS, checks it against the ontology and publish
 spec gives several: the module's own and one for every component of it that has skills.
 A product with its plan is a profile of its own type and goes the same way:
 
-    modreg build cell/examples/Vial2mLAAS.json            # the AAS of a product
+    modreg build cell/examples/Vial2mL.json            # the AAS of a product
 
 The planar table (planar-controller) is the source ``planar``: the table and its shuttles as the
 controller at --host shows them (or as --layout, --holes and --shuttles say), registered again
 whenever that changes with --every:
 
-    modreg profile planar --host <controller>             # PlanarTableAAS, PlanarShuttle<N>AAS, ...
+    modreg profile planar --host <controller>             # PlanarTable, PlanarShuttle<N>AAS, ...
     modreg register planar --host <controller> --service http://<host>:8090 --every 10
 """
 import argparse
@@ -41,6 +41,8 @@ from modsync.sync import inspect, relative
 
 try:
     from . import model, planar, profile as profiles, pymodules, templates
+    from .conformance import check as check_conformance
+    from .execution import check as check_execution
     from .ontology import Blueprint, check
     from .projection import project
     from .service import AasServer, Registry, mapped_last, send, serve
@@ -113,6 +115,28 @@ def report(env: dict, folder: str) -> bool:
     for line in result.lines():
         print(f"  {line}")
     return result.ok
+
+
+def report_conformance(envs: list[dict]) -> bool:
+    """Each AAS against the Type AAS it is derived from (D39); nothing is printed where there is nothing to say."""
+    findings = [finding for env in envs for finding in check_conformance(env)]
+    if findings:
+        print("conformance to the types")
+        for finding in findings:
+            print(f"  {finding}")
+    return not any(f.severity == "error" for f in findings)
+
+
+def report_execution(envs: list[dict], partial: bool) -> bool:
+    """The findings of the execution model's check over the AASs together (a module and its components), as the ontology's
+    follow; nothing is printed where there are none."""
+    merged = {key: [item for env in envs for item in env.get(key, [])] for key in ("assetAdministrationShells", "submodels")}
+    findings = check_execution(merged, partial=partial)
+    if findings:
+        print("execution model")
+        for finding in findings:
+            print(f"  {finding}")
+    return not any(f.severity == "error" for f in findings)
 
 
 def main(argv=None) -> int:
@@ -238,7 +262,7 @@ def main(argv=None) -> int:
 def act(args, found: list[dict]) -> int:
     """Write, build, check or register each profile; 1 if one failed."""
     try:
-        failed = False
+        failed, built = False, []
         for profile in mapped_last(found) if args.command == "register" else found:
             if args.command == "profile":
                 print(f"profile: {write(args.out, profile['id_short'], profile)}")
@@ -246,7 +270,8 @@ def act(args, found: list[dict]) -> int:
                 print(f"AAS: {write(args.out, profile['id_short'], model.build(profile))}")
             elif args.command == "check":
                 print(profile["id_short"])
-                failed |= not report(model.build(profile), args.ontology)
+                built.append(model.build(profile))
+                failed |= not report(built[-1], args.ontology)
             else:
                 status, answer = send(args.service, profile, args.check)
                 if status >= 400:
@@ -260,6 +285,9 @@ def act(args, found: list[dict]) -> int:
                 for line in [answer["summary"], *([] if answer["unchanged"] else answer["published"])]:
                     if line:
                         print(f"  {line}")
+        if args.command == "check":
+            failed |= not report_conformance(built)
+            failed |= not report_execution(built, partial=args.source.endswith(".json"))
     except model.ProfileError as e:
         print(f"not a valid profile: {e}", file=sys.stderr)
         return 1

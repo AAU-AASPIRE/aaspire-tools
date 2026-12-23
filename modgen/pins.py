@@ -242,6 +242,15 @@ KINDS = {
         "GO_RESET": "Reset: a client's Reset that was accepted, or the parent's RESET",
         "ByClient": "The start came from a client over OPC UA (TRUE), or from the parent (FALSE)",
     },
+    "SKILL_StartAnswer": {
+        "DECIDED": "SKILL_Gate decided on a client's Start (Accepted, StartError)",
+        "Accepted": "SKILL_Gate accepted the Start",
+        "StartError": "Why SKILL_Gate refused the Start (0 when it accepted it)",
+        "SKILL_CHG": "The skill's state changed (State, ErrorID, as SKILL_Control publishes them)",
+        "ANSWER": "Answer the client's Start: at once when it was refused, when the run ends when it was accepted",
+        "Answered": "The Start was accepted and the run succeeded, failed or was aborted (FALSE: refused)",
+        "AnswerError": "0 when the run succeeded; else why it failed, Interrupted when aborted, or why it was refused",
+    },
     "SKILL_Control": {
         "START": "Start a run: a client's Start that SKILL_Gate accepted, or the parent's (ByClient says which)",
         "HALT": "Stop the run: a client's accepted Stop, or the parent's",
@@ -406,6 +415,9 @@ KINDS = {
         "N_Goal": "Sent: the position to move to",
         "PhaseDT": "How long the phase lasts",
     },
+    "BF_": {
+        "OUT": "The formula's value: what a step's input is handed, or a result of the skill (D40)",
+    },
     "EQ_": {"Name": "The equipment item's name: its local channels and OPC UA folder",
             "CycleTime": "How often the inputs are read"},
 }
@@ -464,6 +476,13 @@ def domain(spec) -> dict[str, str]:
                 bounds = (f", {p.minimum} to {p.maximum}" if p.minimum is not None and p.maximum is not None else "")
                 unit = f" {p.unit}" if p.unit else ""
                 found.setdefault(name, f"Parameter {name}{unit}{bounds}{': ' + p.description if p.description else ''}")
+    # A step's result, as a formula reads it (Weigh.Weight: the pin Weigh_Weight).
+    from .spec import walk
+
+    for comp in spec.composites.values():
+        for step in walk([*comp.execute, *comp.stop]):
+            for r in spec.skills[step.skill].results if step.skill in spec.skills else ():
+                found.setdefault(f"{step.name}_{r}", f"Result {r} of the step {step.name}")
     return found
 
 

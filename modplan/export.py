@@ -493,7 +493,7 @@ class _Hddl:
         subtasks = []
         for c in cap.post:
             if c.expression.op != "=":
-                raise NotExpressible(f"{cap.name}: {c} (a process capability's Post is what it reaches)")
+                continue                                 # what it measures (FillWeight): a result, no goal (as plan.goals)
             if self.kinds.get(c.var) == "bool":
                 subtasks.append(self.task(c.var, cap.operand(c.expression, {})))
             else:

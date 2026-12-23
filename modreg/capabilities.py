@@ -3,19 +3,27 @@ component's in its own AAS, a Capability Description with one set named after it
 capabilities its primitives realize (role NotAssigned: no product asks for them); the module's
 offered ones composed of them (``composition``); and the constraints of every capability.
 
-A capability's constraints are what the vocabulary says of its class wherever it is used and, for a
+A capability's conditions and effects are what the vocabulary says of its class wherever it is used and, for a
 component's capability, what the module spec says holds on this module (a skill's ``capability``:
-named values, conditions on another item's state). Each is a BasicConstraint about a property of the
-capability. A property that is a state of the module names its data point in Operational Data with
-SameProperty, so that the capabilities naming one data point talk about one state. The data points
-are the module's (its Variables), so a component's capability names them in the module's AAS.
+named values, conditions on another item's state). They are written in the execution model (``execution_form``,
+docs/execution-model.md): ConditionSet, EffectSet and Duration in the capability's CapabilityRelations, no state
+among its properties, and the states declared in the Knowledge of their subject's AAS. What stays in the ConstraintSet (a
+BasicConstraint about a property of the capability, IDTA 02020) is what is for matching: a requirement on the capability's own
+properties alone, never a state (rule ``constraint.state``).
 """
 from __future__ import annotations
 
 import functools
 import re
 
-from aas_pydantic import Capability, ModelReference, Qualifier
+from aas_model.constants import LAB
+from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
+from aas_model.resource_template.operational import ready_for_production
+from aas_model.submodel_templates.execution import (
+    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, SubjectSet, TermValue,
+    condition, effect, name_capability_terms, type_reference,
+)
+from aas_pydantic import Capability, Key, ModelReference, Qualifier
 from aas_pydantic.submodel_templates import capability_description as cd
 
 from modgen.spec import CapabilityProperty, ModuleSpec, Skill, walk
@@ -23,13 +31,13 @@ from modplan.expression import parse
 from modplan.vocabulary import Vocabulary
 
 from . import model
-from .profile import (CAPABILITIES, CAPABILITY, SKILLS, SMC, capability_property, component_identity, field_ref, identity, meaning,
+from .execution_form import SELF, TASK_REF, UNIT, UNIT_TYPE, Execution, Form, property_meaning, skill_start
+from .profile import (CAPABILITIES, CAPABILITY, SKILLS, SMC, capability_property, field_ref, identity, meaning,
                       path)
 
 NOT_ASSIGNED = "https://admin-shell.io/idta/CapabilityDescription/CapabilityRoleQualifier/NotAssigned/1/0"
 # What an item with a position publishes of its state (the signals modgen gives it).
 SIGNALS = {"Position": "ActualPosition", "Referenced": "Homed"}
-XSD = {"number": "xs:double", "boolean": "xs:boolean", "string": "xs:string"}
 DOTTED = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z][A-Za-z0-9_]*)\b")
 
 
@@ -57,12 +65,19 @@ def state_field(spec: ModuleSpec, item: str, meant: str) -> ModelReference | Non
 
 
 class Container:
-    """One capability container being written: its properties, then its constraints about them."""
+    """One capability container being written: its properties, the constraints among them that are for matching, and what it
+    needs and changes in the execution model (`execution_form`): a state is no property of the capability."""
 
-    def __init__(self, set_name: str, name: str, properties: dict[str, model.StatedProperty] | None = None):
+    def __init__(self, set_name: str, name: str, properties: dict[str, model.StatedProperty] | None, execution: Execution,
+                 spec: ModuleSpec | None = None, own: str | None = None, skill: str | None = None, decl: Skill | None = None):
         self.set_name, self.name = set_name, name
         self.properties = dict(properties or {})
         self.constraints: dict[str, model.BasicConstraintContainer] = {}
+        self.form = Form(self, spec, own, skill, decl, execution)
+
+    def relations(self) -> dict:
+        """The fields of the CapabilityRelations the execution model adds: ConditionSet, EffectSet, Duration."""
+        return self.form.finish()
 
     def at(self, *steps: tuple[str, str]) -> ModelReference:
         return path(CAPABILITIES, (SMC, self.set_name), (SMC, self.name), *steps)
@@ -79,19 +94,20 @@ class Container:
         if name in self.properties:
             return
         self.properties[name] = container
-        if field is not None:
-            container.SameProperty = {"SameProperty": model.SameAs(
-                first=self.at((SMC, "PropertySet"), (SMC, name), self.value_of(name)), second=field)}
+        if field is not None:                                       # one that the module publishes: it is a state of the component too
+            self.form.state(name, SELF, property_meaning(container, name), field.key[-1].value)
 
-    def state(self, name: str, meant: str, field: ModelReference | None = None) -> None:
-        """A property that is a state: no value of its own; the record field ``field`` if it is one."""
-        kind = XSD.get(vocabulary().value_type(meant) or "number", "xs:double")
-        self.add(name, model.StatedProperty(PropertyProperty={"Value": cd.PropertyProperty(
-            id_short="Value", value_type=kind, supplemental_semantic_ids=[meaning(meant)], display_name={"en": name})}), field)
+    def state(self, name: str, meant: str, field: ModelReference | None = None, subject: str = SELF) -> None:
+        """A property that is a state: no property of the capability but the property ``meant`` of ``subject`` (SELF, UNIT or an
+        item); ``field``: the record field of the module's Variables that is its value, if it is one."""
+        if name not in self.properties:
+            self.form.state(name, subject, meant, field.key[-1].value if field is not None else None)
 
     def constrain(self, kind: str, prop: str, expression: str) -> None:
         """A constraint of ``kind`` (Pre, Post, Invariant) about the property ``prop``."""
         named = parse(expression, kind).names                  # of the language, and of its kind
+        if not self.matching(kind, prop, named):
+            return self.form.constrain(kind, prop, expression)
         for needed in (prop, *named):
             if needed and needed not in self.properties:
                 raise ValueError(f"{self.name}: {kind} {prop} {expression}: it has no property {needed}")
@@ -106,6 +122,12 @@ class Container:
             ConstraintType=cd.ConstraintType(value="BasicConstraint"), PropertyConditionalType=cd.PropertyConditionalType(value=kind),
             ConstraintPropertyRelations=relations)
 
+    def matching(self, kind: str, prop: str, named: tuple[str, ...]) -> bool:
+        """Whether a constraint is about the capability's own properties alone (a requirement for matching, which stays in the
+        ConstraintSet) and not about states, which the execution model states."""
+        plain = lambda n: n in self.properties and n not in self.form.states               # noqa: E731
+        return kind != "Post" and plain(prop) and all(plain(n) for n in named)
+
     def constraint_set(self) -> dict[str, model.ModuleConstraintSet]:
         return {"ConstraintSet": model.ModuleConstraintSet(id_short="ConstraintSet", PropertyConstraintContainer=self.constraints)} \
             if self.constraints else {}
@@ -115,7 +137,7 @@ class Container:
             if self.properties else {}
 
 
-def component_sets(spec: ModuleSpec) -> dict[str, model.ModuleCapabilitySet]:
+def component_sets(spec: ModuleSpec, execution: Execution) -> dict[str, model.ModuleCapabilitySet]:
     """One CapabilitySet per component, named like it, with the capabilities its primitives realize."""
     sets = {}
     for item in [i for i in spec.equipment if any(d.equipment == i for d in spec.skills.values())]:
@@ -125,16 +147,16 @@ def component_sets(spec: ModuleSpec) -> dict[str, model.ModuleCapabilitySet]:
                 continue
             if cls in containers:
                 raise ValueError(f"{spec.module}: {item} has two skills that realize {cls}")
-            containers[cls] = component_capability(spec, item, name, decl, cls)
+            containers[cls] = component_capability(spec, item, name, decl, cls, execution)
         if containers:
             sets[item] = model.ModuleCapabilitySet(id_short=item, CapabilityContainer=containers)
     return sets
 
 
-def component_descriptions(spec: ModuleSpec) -> dict[str, model.ModuleCapabilityDescription]:
+def component_descriptions(spec: ModuleSpec, execution: Execution) -> dict[str, model.ModuleCapabilityDescription]:
     """The Capability Description of each component that has capabilities: its set (``component_sets``)."""
     return {item: model.ModuleCapabilityDescription(id_short="CapabilityDescription", CapabilitySet={item: held})
-            for item, held in component_sets(spec).items()}
+            for item, held in component_sets(spec, execution).items()}
 
 
 def realized_in(descriptions: dict[str, model.ModuleCapabilityDescription]) -> dict[str, tuple[str, str, str]]:
@@ -164,9 +186,12 @@ def composition(spec: ModuleSpec, realized: dict[str, tuple[str, str, str]], aas
     return found
 
 
-def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, cls: str) -> model.ModuleCapabilityContainer:
-    """The capability ``cls`` of ``item``, realized by its primitive ``skill``."""
-    voc, box, use = vocabulary(), Container(item, cls), decl.capability
+def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, cls: str,
+                         execution: Execution) -> model.ModuleCapabilityContainer:
+    """The capability ``cls`` of ``item``, realized by its primitive ``skill``, with what it needs and changes in the execution
+    model (``execution_form``; ``execution`` collects the declarations its terms make)."""
+    voc, use = vocabulary(), decl.capability
+    box = Container(item, cls, None, execution, spec, item, skill, decl)
     # What it is given: the skill's parameters, as the property of the vocabulary of that name if
     # one describes the capability (a dose is a Volume), else as the parameter means.
     for name, p in decl.parameters.items():
@@ -187,7 +212,7 @@ def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, c
     stated = voc.constraints(cls)
     for s in stated:
         for name in filter(None, (s.prop, *s.expression.names)):
-            box.state(name, name, None if voc.product(name) else state_field(spec, item, name))
+            box.state(name, name, None if voc.product(name) else state_field(spec, item, name), UNIT if voc.product(name) else SELF)
 
     def named(about: str) -> str:
         """The property a condition names: ``<Item>.<meaning>``, the state of an item, becomes the
@@ -197,10 +222,10 @@ def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, c
             point = state_point(spec, other, meant)
             if point is None:
                 raise ValueError(f"{spec.module}.{skill}: {other} publishes no {meant}, so {cls} cannot be about it")
-            box.state(f"{other}{meant}", meant, field_ref(spec, point, identity(spec)[1]))
+            box.state(f"{other}{meant}", meant, field_ref(spec, point, identity(spec)[1]), other)
             return f"{other}{meant}"
         if about not in box.properties and voc.product(about):
-            box.state(about, about)
+            box.state(about, about, None, UNIT)
         return about
     conditions = []
     for kind, about, expression in (use.conditions() if use else ()):
@@ -217,22 +242,70 @@ def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, c
         description=f"{voc.label(cls) or cls} of {item}, realized by {skill}",
         qualifiers=[Qualifier(type_="CapabilityRoleQualifier/NotAssigned", value="true", semantic_id=NOT_ASSIGNED, kind="ConceptQualifier")])
     realized = model.RealizedBySkill(id_short="RealizedBy", first=box.at(("Capability", "Capability")), second=path(SKILLS, (SMC, skill)))
+    relations = box.relations()
     return model.ModuleCapabilityContainer(
-        id_short=cls, Capability=capability, PropertySet=box.property_set(),
+        id_short=cls, Capability=capability, SubjectSet=box.form.subject_set, PropertySet=box.property_set(),
         CapabilityRelations=model.ModuleCapabilityRelations(id_short="CapabilityRelations", CapabilityRealizedBy={"RealizedBy": realized},
-                                                            ConstraintSet=box.constraint_set()))
+                                                            ConstraintSet=box.constraint_set(), **relations))
 
 
-def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, cls: str) -> None:
-    """Add to an offered capability what the vocabulary says it needs and does to the product."""
+def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, cls: str, execution: Execution) -> None:
+    """Add to an offered capability what the vocabulary says it needs and does to the product, in the execution model
+    (``execution_form``)."""
     sets = container.PropertySet.get("PropertySet")
-    box = Container(set_name, container.id_short, sets.PropertyContainer if sets else {})
+    box = Container(set_name, container.id_short, sets.PropertyContainer if sets else {}, execution)
     stated = vocabulary().constraints(cls)
     for s in stated:
         for name in filter(None, (s.prop, *s.expression.names)):
-            box.state(name, name)
+            box.state(name, name, None, UNIT if vocabulary().product(name) else SELF)
     for s in stated:
         box.constrain(s.kind, s.prop, str(s.expression))
     container.PropertySet = box.property_set()
     if box.constraints:
         container.CapabilityRelations.ConstraintSet = box.constraint_set()
+    for field, found in box.relations().items():
+        setattr(container.CapabilityRelations, field, found)
+    container.SubjectSet = box.form.subject_set or container.SubjectSet
+    name_capability_terms(container.CapabilityRelations, container.SubjectSet)             # set after the build, so the validator that names the terms did not run
+
+
+def module_control() -> model.ModuleCapabilitySet:
+    """Occupying (realized by Occupy) and Releasing (Release): the module starts serving the task of the unit on a shuttle and
+    stops. Both calls send the task's IRI as the Session (D50) and fail where they answer an error code. Who the module serves
+    (OccupiedBy) is observed: the module publishes its occupant's session (Occupation/OccupiedBy) and the AAS's Occupation mapping sinks it
+    into the state store, so the tree waits for the End effect rather than writing it (D36, D37). Custody stays at the
+    shuttle (D39)."""
+    def container(name: str, skill: str, carrier: str, unit: str, pre, end) -> model.ModuleCapabilityContainer:
+        at = lambda *steps: path(CAPABILITIES, (SMC, MODULE_CONTROL), (SMC, name), *steps)                   # noqa: E731
+        subject = lambda s: at((SMC, "SubjectSet"), (SMC, s))                                                  # noqa: E731
+        start = lambda v: ModelReference(key=(*skill_start(skill), Key(type_="Property", value=v)))           # noqa: E731
+        this, shuttle, held, task = (subject(s) for s in ("Resource", "Shuttle", "Unit", "Task"))
+        subjects = SubjectSet.of(
+            Resource=ExecutionSubject(display_name={"en": "This module"}, description="The resource owning the capability.",
+                                      value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))),
+            Shuttle=ExecutionSubject(display_name={"en": carrier}, description="A carrier.", value=type_reference("Shuttle")),
+            Unit=ExecutionSubject(display_name={"en": unit}, description="A unit of a product.", value=type_reference(UNIT_TYPE)),
+            Task=ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.", value=TASK_REF))
+        relations = model.ModuleCapabilityRelations(
+            id_short="CapabilityRelations",
+            CapabilityRealizedBy={"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=at(("Capability", "Capability")),
+                                                                      second=path(SKILLS, (SMC, skill)))},
+            ConditionSet=ConditionSet(Pre=PreTerms(term={f"Term_{i:02d}": t for i, t in enumerate(pre(this, shuttle, held, task))})),
+            EffectSet=EffectSet(End=EndTerms(term={f"Term_{i:02d}": t for i, t in enumerate(end(this, shuttle, held, task))})),
+            Duration=ExecutionDuration(Value=TermValue(value="2.0", value_type="xs:double")),      # nominal, s
+            SkillInvocation=SkillInvocation.of([(start("Session"), task)], error_code=start("ErrorID")))
+        capability = Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[f"{LAB}{name}"],
+                                display_name={"en": name}, description=f"{name}, realized by {skill}")
+        return model.ModuleCapabilityContainer(id_short=name, Capability=capability, SubjectSet=subjects, CapabilityRelations=relations)
+
+    occupying = container(
+        "Occupying", "Occupy", "Delivering shuttle", "Unit received",
+        lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
+                                           *ready_for_production(this).values()],             # ready, in Production (D64)
+        lambda this, shuttle, unit, task: [effect(f"{LAB}OccupiedBy", this, "assign", task, description="Serves the task")])
+    releasing = container(
+        "Releasing", "Release", "Collecting shuttle", "Unit released",
+        lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
+                                           condition(f"{LAB}OccupiedBy", this, "eq", task, description="Serves the task")],
+        lambda this, shuttle, unit, task: [effect(f"{LAB}OccupiedBy", this, "clear", description="Free again")])
+    return model.ModuleCapabilitySet(id_short=MODULE_CONTROL, CapabilityContainer={"Occupying": occupying, "Releasing": releasing})
