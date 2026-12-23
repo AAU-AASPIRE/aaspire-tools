@@ -491,7 +491,6 @@ class Capability:
     generalized_by: tuple[ModelReference, ...] = ()
     call: Optional[Call] = None
     properties: tuple[CapabilityProperty, ...] = ()
-    links: tuple[CallInput, ...] = ()                       # what its properties are linked to by PropertyRealizedBy (9.1, D74)
 
     def to_canonical(self) -> dict:
         return {

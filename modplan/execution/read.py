@@ -34,7 +34,6 @@ CAPABILITY_RELATIONS = f"{_IDTA}/CapabilityDescription/CapabilityRelations/1/0"
 PROPERTY_SET = f"{_IDTA}/CapabilityDescription/PropertySet/1/0"
 PROPERTY_CONTAINER = f"{_IDTA}/CapabilityDescription/PropertyContainer/1/0"
 REALIZED_BY = f"{_IDTA}/CapabilityDescription/CapabilityRealizedBy/1/0"
-PROPERTY_REALIZED_BY = f"{_IDTA}/CapabilityDescription/PropertyRealizedBy/1/0"
 GENERALIZED_BY_SET = f"{_IDTA}/CapabilityDescription/GeneralizedBySet/1/0"
 GENERALIZED_BY = f"{_IDTA}/CapabilityDescription/CapabilityGeneralizedBy/1/0"
 # The elements of an AIMC mapping that sink into the model: an action's Sinks, and a response's.
@@ -115,11 +114,6 @@ def _children(element: dict) -> list[dict]:
 
 def _named(element: dict, index: int) -> str:
     return element.get("idShort") or str(index)
-
-
-def _data(entry: dict) -> Optional[dict]:
-    """The value of a PropertyContainer: its data element with a meaning."""
-    return next((v for v in _children(entry) if _supplemental(v) and _sid(v) != c.EXECUTION_PROPERTY_CALCULATED_BY), None)
 
 
 def _find(element: dict, semantic_id: str) -> Optional[dict]:
@@ -409,15 +403,14 @@ class _Reader:
             phases["invariant"] = (*phases["invariant"], implied)
             if occupant is not None:                   # the occupant the model left out, added with the term (D50)
                 subjects = (*subjects, occupant)
-        links = self._links(container, path, subjects, context)
         return Capability(
             aas=self.owner(submodel["id"]), path=path, meaning=meaning, subjects=subjects, **phases,
             duration=duration_operand, cost=cost_operand,
             features=_features(phases, duration_operand, cost is not None, cost_operand),
             **self._relations(relations, relations_path),
-            call=self._call(_find(relations, c.EXECUTION_CALL), f"{relations_path}/Call", context, links)
+            call=self._call(_find(relations, c.EXECUTION_CALL), f"{relations_path}/Call", context)
             if _find(relations, c.EXECUTION_CALL) is not None else None,
-            properties=self._properties(container, path), links=links)
+            properties=self._properties(container, path))
 
     def _relations(self, relations: dict, path: str) -> dict:
         found = {"realized_by": [], "generalized_by": [], "call": None}
@@ -432,33 +425,8 @@ class _Reader:
                 found["call"] = child_path
         return {"realized_by": tuple(found["realized_by"]), "generalized_by": tuple(found["generalized_by"])}
 
-    def _links(self, container: dict, path: str, subjects: tuple, context: _Context) -> tuple[CallInput, ...]:
-        """The inputs the capability's properties are sent to (9.1, D74): each PropertyRealizedBy's second, with the operand its
-        property gives: the Formula of its PropertyCalculatedBy; else, for a Range the product states a requirement of (a
-        requirement subject with its meaning), that requirement; else the property's own value."""
-        found = []
-        for entry, entry_path in self._property_containers(container, path):
-            relations = [(e, f"{entry_path}/{_named(e, i)}") for i, e in enumerate(_children(entry)) if _sid(e) == PROPERTY_REALIZED_BY]
-            calculated, value = _find(entry, c.EXECUTION_PROPERTY_CALCULATED_BY), _data(entry)
-            for relation, relation_path in relations:
-                target = self.resolve(relation.get("second"))
-                if target is None:
-                    self.report("reference.unresolved", relation_path)
-                required = next((i for i, s in enumerate(subjects) if isinstance(s, RequirementSubject)
-                                 and value is not None and s.meaning in _supplemental(value)), None)
-                if calculated is not None:
-                    operand = self._formula(calculated, f"{entry_path}/{calculated.get('idShort')}", context)
-                elif required is not None and value.get("modelType") == "Range":
-                    operand = SubjectRef(required)
-                else:
-                    operand = self._operand_of(relation.get("first"), relation_path, context)
-                found.append(CallInput(target.path[-1] if target else None, target.text if target else None, operand,
-                                       path=relation_path))
-        return tuple(found)
-
-    def _call(self, element: dict, path: str, context: _Context, links: tuple[CallInput, ...] = ()) -> Call:
-        """A Call (D40): each Input's Variable and operand (a Value, ValueReference, Formula or Fluent), Success, ErrorCode; and,
-        for an input it has no Input for, what a property is linked to it with (9.1)."""
+    def _call(self, element: dict, path: str, context: _Context) -> Call:
+        """A Call (D40): each Input's Variable and operand (a Value, ValueReference, Formula or Fluent), Success, ErrorCode."""
         inputs = []
         listed = _find(element, c.EXECUTION_CALL_INPUTS)
         for i, item in enumerate(_children(listed) if listed is not None else ()):
@@ -474,8 +442,6 @@ class _Reader:
                        else self._operand(item, item_path, context, True))
             inputs.append(CallInput(target.path[-1] if target else None, target.text if target else None, operand,
                                     c.EXECUTION_CALL_UUID in _supplemental(item), item_path))
-        stated = {i.target for i in inputs}
-        inputs += [link for link in links if link.target is None or link.target not in stated]
         success, code = _find(element, c.EXECUTION_CALL_SUCCESS), _find(element, c.EXECUTION_CALL_ERROR_CODE)
         output = lambda holder: self.resolve(_reference_value(holder)) if holder is not None else None  # noqa: E731
         answered = None
@@ -498,21 +464,18 @@ class _Reader:
 
     def _properties(self, container: dict, path: str) -> tuple:
         found = []
-        for entry, entry_path in self._property_containers(container, path):
-            value = _data(entry)
+        property_set = _find(container, PROPERTY_SET)
+        for i, entry in enumerate(_children(property_set) if property_set else ()):
+            if _sid(entry) != PROPERTY_CONTAINER:
+                continue
+            entry_path = f"{path}/{property_set.get('idShort')}/{_named(entry, i)}"
+            value = next((v for v in _children(entry) if _supplemental(v)), None)
             found.append(CapabilityProperty(
-                entry_path, entry_path.rpartition("/")[2], _supplemental(value)[0] if value else None,
+                entry_path, _named(entry, i), _supplemental(value)[0] if value else None,
                 self._literal(value, f"{entry_path}/{value.get('idShort')}")
                 if value and value.get("modelType") == "Property" else None,
                 (_bound(value.get("min")), _bound(value.get("max"))) if value and value.get("modelType") == "Range" else None))
         return tuple(found)
-
-    @staticmethod
-    def _property_containers(container: dict, path: str) -> list[tuple[dict, str]]:
-        """The PropertyContainers of all the capability's PropertySets, each with its path."""
-        return [(entry, f"{path}/{_named(held, i)}/{_named(entry, j)}")
-                for i, held in enumerate(_children(container)) if _sid(held) == PROPERTY_SET
-                for j, entry in enumerate(_children(held)) if _sid(entry) == PROPERTY_CONTAINER]
 
     def _goal(self, submodel: dict) -> Goal:
         path = submodel.get("idShort", "")

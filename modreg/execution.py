@@ -27,7 +27,6 @@ SEVERITIES = {
     "operator.equal-measured": "warning", "formula.linear": "error", "effect.conflict": "error", "effect.target": "error",
     "declaration.vocabulary": "error", "declaration.kind": "error", "declaration.missing": "error",
     "constraint.state": "error", "call.realized-by": "error", "call.coverage": "error", "call.range": "error",
-    "call.link": "error",
     "level.widening": "error", "level.incomplete": "warning",
     "dynamics.rate-missing": "error", "dynamics.operator": "error", "dynamics.event-rate": "error",
     "derivation.target": "error", "derivation.value-type": "error", "derivation.missing": "error",
@@ -64,7 +63,6 @@ RULES = {
     "call.realized-by": "a capability with a Call is not realized by exactly one Operation",
     "call.coverage": "the Call does not send exactly the inputs of the Operation, or names what is not its output",
     "call.range": "a free input's Range is not within the Minimum and Maximum of the input it is sent to",
-    "call.link": "a property linked to an input gives another operand than the Call's Input for it",
     "level.widening": "a specialization widens or contradicts the capability it specializes",
     "level.incomplete": "a specialization lacks a term of the capability it specializes",
     "dynamics.rate-missing": "a Process's effect has no Rate",
@@ -461,7 +459,7 @@ def _constrained(container: dict, model: _Model) -> list[Optional[str]]:
 # ── Calls and levels ──────────────────────────────────────────────────
 
 def calls(model: _Model) -> list[Finding]:
-    """[`call.realized-by`], [`call.coverage`], [`call.range`] and [`call.link`] (section 9, D40, D74): see ``execution_call``."""
+    """[`call.realized-by`], [`call.coverage`] and [`call.range`] (section 9, D40): see ``execution_call``."""
     return [f for c in model.reading.capabilities for f in execution_call.check(c, model.environment)]
 
 
