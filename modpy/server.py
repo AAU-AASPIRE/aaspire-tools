@@ -16,7 +16,7 @@ same way and the module's AAS, made by modreg's Describer, describes them:
 Every node is in namespace 1, as FORTE's are. Every method answers [SD_1 Accepted (Boolean), SD_2
 ErrorID (UInt16)]; a skill's Start then its results (SD_3, ...). A skill's Start is answered when it
 is refused, or when the run it started has ended (an action, D9: ErrorID 0 when it succeeded, else why
-it failed, Interrupted when it was aborted), as FORTE does (forte-patches/0010); a second call of a
+it failed, Interrupted when it was aborted), as FORTE does (forte-patches/0011); a second call of a
 method while one is open waits until that one has been answered, then is answered as it would have
 been (a second unit's Occupy: refused, NotPermitted). Every other method answers at once. Calls are served
 beside the client's other requests, so a long Start holds up neither its Stop nor its subscriptions.
