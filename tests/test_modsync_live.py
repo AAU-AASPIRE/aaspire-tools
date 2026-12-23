@@ -28,7 +28,10 @@ from modsync.compare import Candidate
 from modsync.sync import PiDeployer, Refused, candidates, inspect, push
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "aseptic-line" / "cell" / "sim"))
+from conftest import SIM  # noqa: E402
+if not SIM.is_dir():
+    pytest.skip("needs a line's module simulator (AASPIRE_LINE, or aseptic-line beside this repository)", allow_module_level=True)
+sys.path.insert(0, str(SIM))
 from module_sim import separate  # noqa: E402
 from module_ua import ModuleUa  # noqa: E402
 from test_modsync import Recorder, composed  # noqa: E402
@@ -155,6 +158,41 @@ def test_push_leaves_an_occupied_module_alone(module):
     assert module.ua.call("Occupation/Release", "orchestrator-1") == [True, 0]
     push(module.client, module.host, module.port, module.cand, overrides=module.overrides)
     assert check(module).drift.empty
+
+
+def test_the_unit_mode_is_set_while_stopped_and_gates_a_clients_start(module):
+    """PackML unit modes on FORTE: SetMode (the mode a Byte) by the occupant only while Stopped,
+    shown at Module/Mode; a client's Start outside a skill's Modes is refused WrongMode."""
+    ua, a = module.ua, "orchestrator-1"
+    T = ua.ua.VariantType
+
+    def set_mode(session, mode):
+        return list(ua.node("Module").call_method("1:SetMode", ua.ua.Variant(session, T.String), ua.ua.Variant(mode, T.Byte)))
+
+    assert ua.value("Module/Mode") == 1                                     # Production at start
+    assert set_mode(a, 3) == [False, ERRORS["NotPermitted"]]
+    assert ua.call("Occupation/Occupy", a) == [True, 0]
+    try:
+        assert set_mode(a, 4) == [False, ERRORS["OutOfRange"]]
+        assert set_mode(a, 3) == [True, 0]
+        ua.expect("Module/Mode", 3)
+        assert ua.call("Module/Reset", a) == [True, 0]
+        assert set_mode(a, 1) == [False, ERRORS["NotReady"]]                # not Stopped
+        ua.expect("Module/State", STATES["Idle"], timeout=30)
+        assert ua.call("Module/Start", a) == [True, 0]
+        ua.expect("Module/State", STATES["Execute"], timeout=10)
+        # Tare in Production only: what its spec's modes: [Production] makes it (its gate reads Modes).
+        module.client.execute(Command(op="write", resource="RES", destination="Tare.Control.Modes", value="1")
+                              .inside(module.cand.container))
+        assert ua.call("Skills/Tare/Start", a) == [False, ERRORS["WrongMode"]]
+        assert ua.call("Skills/Weigh/Start", a) == [True, 0]                # every mode
+        ua.expect("Skills/Weigh/State", SKILL_STATES["Succeeded"], timeout=10)
+        assert ua.call("Module/Stop", a) == [True, 0]
+        ua.expect("Module/State", STATES["Stopped"], timeout=30)
+        assert set_mode(a, 1) == [True, 0]
+        ua.expect("Module/Mode", 1)
+    finally:
+        ua.call("Occupation/Release", a)
 
 
 def test_a_new_module_level_skill_is_created_online_while_another_runs(module, tmp_path):

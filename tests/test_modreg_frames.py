@@ -14,8 +14,8 @@ from modsync.aasjson import at, children, submodel
 from modreg import model, profile as profiles
 from modreg.frames import Pose, chain, coordinates, place, relative, where
 
-SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
-EXAMPLES = SPECS.parent / "examples"
+from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
+from conftest import EXAMPLES, WORKSPACE, need_line  # noqa: E402
 BASE = "https://smartproductionlab.aau.dk"
 
 
@@ -82,6 +82,7 @@ def test_a_module_put_on_the_table_reports_where_its_base_is():
 @pytest.fixture(scope="module")
 def line_envs():
     """The example line's AASs: the table, the line and its resources (cell/examples/example_line.py)."""
+    need_line()
     sys.path.insert(0, str(EXAMPLES))
     try:
         import example_line
@@ -99,9 +100,10 @@ def test_every_coordinate_of_the_line_is_in_one_tree(line_envs):
 
 
 def test_the_stations_are_the_simulated_tables(line_envs):
-    """The stations of planar-controller/tests/line_scenario.py (X, Y, Rz on the table), from the
-    modules' bases on the table, their transfer points and the line's own pick and place points."""
-    scenario = SPECS.parents[2].parent / "planar-controller" / "tests" / "line_scenario.py"
+    """The stations of planar-controller/tests/line_scenario.py (X, Y on the table), from the modules'
+    bases on the table, their points and the line's own pick and place points. How a shuttle is turned at
+    a station (the scenario's Rz) is the planner's (since 15 Dec 2026)."""
+    scenario = WORKSPACE / "planar-controller" / "tests" / "line_scenario.py"
     if not scenario.is_file():
         pytest.skip("the planar-controller submodule is needed")
     stated = dict(re.findall(r'"(\w+)": \(([-0-9., ]+)\)', scenario.read_text(encoding="utf-8").split("STATIONS = {")[1].split("}")[0]))
@@ -111,4 +113,5 @@ def test_the_stations_are_the_simulated_tables(line_envs):
         found = example_line.stations(line_envs)
     finally:
         sys.path.remove(str(EXAMPLES))
-    assert found == {name: tuple(float(v) for v in pose.split(",")) for name, pose in stated.items()}
+    assert {name: pose[:2] for name, pose in found.items()} == \
+        {name: tuple(float(v) for v in pose.split(","))[:2] for name, pose in stated.items()}

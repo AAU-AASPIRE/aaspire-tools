@@ -17,7 +17,7 @@ from modreg.execution import validate
 from modreg.execution_form import Execution
 from modplan.execution import read as read_execution_model
 
-SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
+from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 NAMES = ["filling", "capping", "stoppering", "filling-2"]
 RELATIONS = {"Subjects", "ConditionSet", "EffectSet", "Duration"}
 
@@ -131,6 +131,14 @@ def test_a_post_given_needs_the_parameter():
     decl = spec.skills["MoveAxis"].model_copy(update={"parameters": {}})
     with pytest.raises(ValueError, match="no parameter Position"):
         capabilities.component_capability(spec, "LinearAxis", "MoveAxis", decl, "Positioning", Execution())
+
+
+def test_a_post_given_is_left_out_where_nothing_gives_or_measures_it():
+    """A robot's taught job realizes Positioning without a Position and reports none: no effect says one."""
+    from modreg import pymodules
+    envs = [model.build(p) for p in pymodules.describe_all(load(SPECS / "python" / "loading.yaml"))]
+    positioning = next(c for c in read_execution_model(merged(envs)).capabilities if c.path.endswith("Robot/Positioning"))
+    assert positioning.pre and "Position" not in {e.property.rsplit("/", 1)[-1] for e in positioning.end}
 
 
 # ── observed state ────────────────────────────────────────────────────────────

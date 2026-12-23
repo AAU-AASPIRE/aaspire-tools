@@ -19,7 +19,7 @@ from modreg import model, profile as profiles
 sys.path.insert(0, str(Path(__file__).parent))
 from test_modplan import AXIS, CHECKED, HOMED, TARED, WEIGHT, filling as written              # noqa: E402
 
-SPECS = Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "modules"
+from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 # The states the design writes by their data point (test_modplan) are the property of the AAS of the component, as it is read.
 STATES = {AXIS: Var("FillingLinearAxis", "Position"), HOMED: Var("FillingLinearAxis", "Referenced"),
           TARED: Var("FillingScale", "Tared"), WEIGHT: Var("FillingScale", "Weight")}

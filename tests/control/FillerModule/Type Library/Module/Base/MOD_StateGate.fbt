@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<FBType Name="MOD_StateGate" Comment="The module's front desk inside MOD_StateManager: answers Reset, Start, Stop, Abort or Clear at once (only from the module's owner, only in a state PackML allows it in) and passes an accepted command on to MOD_StateLogic. Technical: Decides the module commands Reset/Start/Stop/Abort/Clear: only from the occupation owner (5 NotPermitted) and only in a state PackML allows them in (4 NotReady); passes an accepted one on to MOD_StateLogic">
+<FBType Name="MOD_StateGate" Comment="The module's front desk inside MOD_StateManager: answers Reset, Start, Stop, Abort or Clear at once (only from the module's owner, only in a state PackML allows it in) and passes an accepted command on to MOD_StateLogic. It keeps the unit mode: SetMode only from the owner and only while the module is Stopped. Technical: Decides the module commands Reset/Start/Stop/Abort/Clear: only from the occupation owner (5 NotPermitted) and only in a state PackML allows them in (4 NotReady); passes an accepted one on to MOD_StateLogic. Keeps the unit mode: SetMode only from the owner, only while Stopped (4), only Production 1, Maintenance 2 or Manual 3 (8 OutOfRange)">
   <Identification Standard="61499-2" />
   <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
   <CompilerInfo packageName="modlib" />
@@ -19,6 +19,10 @@
       </Event>
       <Event Name="CLEAR_REQ" Type="Event" Comment="CLEAR(Session) was called">
         <With Var="ClearSession" />
+      </Event>
+      <Event Name="SETMODE_REQ" Type="Event" Comment="SetMode(Session, Mode) was called">
+        <With Var="SetModeSession" />
+        <With Var="RequestedMode" />
       </Event>
       <Event Name="OWNER_CHG" Type="Event" Comment="The owner changed">
         <With Var="Owner" />
@@ -53,6 +57,13 @@
       <Event Name="GO_STOP" Type="Event" Comment="Stop the module: an accepted Stop(Session)" />
       <Event Name="GO_ABORT" Type="Event" Comment="Abort the module: an accepted Abort(Session)" />
       <Event Name="GO_CLEAR" Type="Event" Comment="Clear the module: an accepted Clear(Session)" />
+      <Event Name="SETMODE_RSP" Type="Event" Comment="Answer to SetMode: Accepted, ErrorID">
+        <With Var="Accepted" />
+        <With Var="ErrorID" />
+      </Event>
+      <Event Name="MODE_CHG" Type="Event" Comment="The unit mode changed (Mode): published">
+        <With Var="Mode" />
+      </Event>
     </EventOutputs>
     <InputVars>
       <VarDeclaration Name="ResetSession" Type="WSTRING" Comment="Session ID of the caller of Reset" />
@@ -60,12 +71,15 @@
       <VarDeclaration Name="StopSession" Type="WSTRING" Comment="Session ID of the caller of Stop" />
       <VarDeclaration Name="AbortSession" Type="WSTRING" Comment="Session ID of the caller of Abort" />
       <VarDeclaration Name="ClearSession" Type="WSTRING" Comment="Session ID of the caller of Clear" />
+      <VarDeclaration Name="SetModeSession" Type="WSTRING" Comment="Session ID of the caller of SetMode" />
+      <VarDeclaration Name="RequestedMode" Type="USINT" Comment="The unit mode SetMode asks for: PackML unit mode: 1 Production, 2 Maintenance, 3 Manual" />
       <VarDeclaration Name="Owner" Type="WSTRING" Comment="Session ID of the module's owner (empty: free)" />
       <VarDeclaration Name="State" Type="USINT" InitialValue="2" Comment="PackML state: 1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting" />
     </InputVars>
     <OutputVars>
       <VarDeclaration Name="Accepted" Type="BOOL" Comment="The call was accepted" />
-      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode" />
+      <VarDeclaration Name="Mode" Type="USINT" InitialValue="1" Comment="PackML unit mode: 1 Production, 2 Maintenance, 3 Manual (Production at start)" />
     </OutputVars>
   </InterfaceList>
   <BasicFB>
@@ -73,57 +87,72 @@
       <VarDeclaration Name="Owned" Type="BOOL" />
     </InternalVars>
     <ECC>
-      <ECState Name="Wait" x="5205" y="0" />
+      <ECState Name="Wait" x="6195" y="0" />
       <ECState Name="ChkReset" x="0" y="1260">
         <ECAction Algorithm="Alg_ChkReset" Output="RESET_RSP" />
       </ECState>
-      <ECState Name="GoReset" x="1802" y="2520">
+      <ECState Name="GoReset" x="650" y="2520">
         <ECAction Output="GO_RESET" />
       </ECState>
       <ECState Name="ChkStart" x="2305" y="1260">
         <ECAction Algorithm="Alg_ChkStart" Output="START_RSP" />
       </ECState>
-      <ECState Name="GoStart" x="3378" y="2520">
+      <ECState Name="GoStart" x="2225" y="2520">
         <ECAction Output="GO_START" />
       </ECState>
       <ECState Name="ChkStop" x="4610" y="1260">
         <ECAction Algorithm="Alg_ChkStop" Output="STOP_RSP" />
       </ECState>
-      <ECState Name="GoStop" x="4952" y="2520">
+      <ECState Name="GoStop" x="3800" y="2520">
         <ECAction Output="GO_STOP" />
       </ECState>
       <ECState Name="ChkAbort" x="6780" y="1260">
         <ECAction Algorithm="Alg_ChkAbort" Output="ABORT_RSP" />
       </ECState>
-      <ECState Name="GoAbort" x="6438" y="2520">
+      <ECState Name="GoAbort" x="5285" y="2520">
         <ECAction Output="GO_ABORT" />
       </ECState>
       <ECState Name="ChkClear" x="9085" y="1260">
         <ECAction Algorithm="Alg_ChkClear" Output="CLEAR_RSP" />
       </ECState>
-      <ECState Name="GoClear" x="8012" y="2520">
+      <ECState Name="GoClear" x="6860" y="2520">
         <ECAction Output="GO_CLEAR" />
       </ECState>
-      <ECTransition Source="Wait" Destination="ChkReset" Condition="RESET_REQ" x="3074" y="710" />
-      <ECTransition Source="ChkReset" Destination="GoReset" Condition="[Accepted]" x="1521" y="1970" />
-      <ECTransition Source="ChkReset" Destination="Wait" Condition="1" x="3554" y="870" />
-      <ECTransition Source="GoReset" Destination="Wait" Condition="1" x="5192" y="1340" />
-      <ECTransition Source="Wait" Destination="ChkStart" Condition="START_REQ" x="4226" y="710" />
-      <ECTransition Source="ChkStart" Destination="GoStart" Condition="[Accepted]" x="3462" y="1970" />
-      <ECTransition Source="ChkStart" Destination="Wait" Condition="1" x="4706" y="870" />
-      <ECTransition Source="GoStart" Destination="Wait" Condition="1" x="3180" y="1340" />
-      <ECTransition Source="Wait" Destination="ChkStop" Condition="STOP_REQ" x="5345" y="710" />
-      <ECTransition Source="ChkStop" Destination="GoStop" Condition="[Accepted]" x="5345" y="1970" />
-      <ECTransition Source="ChkStop" Destination="Wait" Condition="1" x="5825" y="870" />
-      <ECTransition Source="GoStop" Destination="Wait" Condition="1" x="7245" y="1340" />
-      <ECTransition Source="Wait" Destination="ChkAbort" Condition="ABORT_REQ" x="6464" y="710" />
-      <ECTransition Source="ChkAbort" Destination="GoAbort" Condition="[Accepted]" x="7229" y="1970" />
-      <ECTransition Source="ChkAbort" Destination="Wait" Condition="1" x="6944" y="870" />
-      <ECTransition Source="GoAbort" Destination="Wait" Condition="1" x="4210" y="1340" />
-      <ECTransition Source="Wait" Destination="ChkClear" Condition="CLEAR_REQ" x="7616" y="710" />
-      <ECTransition Source="ChkClear" Destination="GoClear" Condition="[Accepted]" x="9168" y="1970" />
-      <ECTransition Source="ChkClear" Destination="Wait" Condition="1" x="8096" y="870" />
-      <ECTransition Source="GoClear" Destination="Wait" Condition="1" x="9297" y="1340" />
+      <ECState Name="ChkSetMode" x="11390" y="1260">
+        <ECAction Algorithm="Alg_ChkSetMode" />
+      </ECState>
+      <ECState Name="GoSetMode" x="8435" y="2520">
+        <ECAction Algorithm="Alg_GoSetMode" Output="MODE_CHG" />
+        <ECAction Output="SETMODE_RSP" />
+      </ECState>
+      <ECState Name="NoSetMode" x="10920" y="2520">
+        <ECAction Output="SETMODE_RSP" />
+      </ECState>
+      <ECTransition Source="Wait" Destination="ChkReset" Condition="RESET_REQ" x="3569" y="710" />
+      <ECTransition Source="ChkReset" Destination="GoReset" Condition="[Accepted]" x="945" y="1970" />
+      <ECTransition Source="ChkReset" Destination="Wait" Condition="1" x="4049" y="870" />
+      <ECTransition Source="GoReset" Destination="Wait" Condition="1" x="5111" y="1340" />
+      <ECTransition Source="Wait" Destination="ChkStart" Condition="START_REQ" x="4721" y="710" />
+      <ECTransition Source="ChkStart" Destination="GoStart" Condition="[Accepted]" x="2885" y="1970" />
+      <ECTransition Source="ChkStart" Destination="Wait" Condition="1" x="5201" y="870" />
+      <ECTransition Source="GoStart" Destination="Wait" Condition="1" x="3099" y="1340" />
+      <ECTransition Source="Wait" Destination="ChkStop" Condition="STOP_REQ" x="5840" y="710" />
+      <ECTransition Source="ChkStop" Destination="GoStop" Condition="[Accepted]" x="4769" y="1970" />
+      <ECTransition Source="ChkStop" Destination="Wait" Condition="1" x="6320" y="870" />
+      <ECTransition Source="GoStop" Destination="Wait" Condition="1" x="7164" y="1340" />
+      <ECTransition Source="Wait" Destination="ChkAbort" Condition="ABORT_REQ" x="6959" y="710" />
+      <ECTransition Source="ChkAbort" Destination="GoAbort" Condition="[Accepted]" x="6652" y="1970" />
+      <ECTransition Source="ChkAbort" Destination="Wait" Condition="1" x="7439" y="870" />
+      <ECTransition Source="GoAbort" Destination="Wait" Condition="1" x="4129" y="1340" />
+      <ECTransition Source="Wait" Destination="ChkClear" Condition="CLEAR_REQ" x="8111" y="710" />
+      <ECTransition Source="ChkClear" Destination="GoClear" Condition="[Accepted]" x="8592" y="1970" />
+      <ECTransition Source="ChkClear" Destination="Wait" Condition="1" x="8591" y="870" />
+      <ECTransition Source="GoClear" Destination="Wait" Condition="1" x="9216" y="1340" />
+      <ECTransition Source="Wait" Destination="ChkSetMode" Condition="SETMODE_REQ" x="9182" y="710" />
+      <ECTransition Source="ChkSetMode" Destination="GoSetMode" Condition="[Accepted]" x="10679" y="1995" />
+      <ECTransition Source="ChkSetMode" Destination="NoSetMode" Condition="1" x="11750" y="1970" />
+      <ECTransition Source="GoSetMode" Destination="Wait" Condition="1" x="5431" y="1365" />
+      <ECTransition Source="NoSetMode" Destination="Wait" Condition="1" x="11802" y="1340" />
     </ECC>
     <Algorithm Name="Alg_ChkReset">
       <ST>Owned := (ResetSession = Owner) AND (Owner &lt;&gt; "");
@@ -179,6 +208,23 @@ ELSIF NOT Accepted THEN
 ELSE
   ErrorID := 0;
 END_IF;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_ChkSetMode">
+      <ST>Owned := (SetModeSession = Owner) AND (Owner &lt;&gt; "");
+Accepted := FALSE;
+IF NOT Owned THEN
+  ErrorID := 5;
+ELSIF (RequestedMode &lt; 1) OR (RequestedMode &gt; 3) THEN
+  ErrorID := 8;
+ELSIF NOT ((State = 2)) THEN
+  ErrorID := 4;
+ELSE
+  Accepted := TRUE;
+  ErrorID := 0;
+END_IF;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_GoSetMode">
+      <ST>Mode := RequestedMode;</ST>
     </Algorithm>
   </BasicFB>
 </FBType>

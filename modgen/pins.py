@@ -11,7 +11,9 @@ import re
 
 SKILL_STATES = "0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted"
 ERRORS = ("0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, "
-          "7 Interrupted, 8 OutOfRange")
+          "7 Interrupted, 8 OutOfRange, 9 WrongMode")
+UNIT_MODE = "PackML unit mode: 1 Production, 2 Maintenance, 3 Manual"
+MODES = "The unit modes a client may start the skill in: a sum of 1 Production, 2 Maintenance, 4 Manual (7: every one)"
 PACKML = "PackML state: 1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting"
 
 COMMON = {
@@ -27,6 +29,7 @@ COMMON = {
     "UaPath": "This skill's OPC UA folder below UaRoot, e.g. /Skills/Dispensing",
     "UaEnable": "Publish on OPC UA",
     "Methods": "Offer the OPC UA methods Start, Stop, Abort, Reset (FALSE: a step, run by its parent)",
+    "Modes": MODES,
     "Accepted": "The call was accepted",
     "ErrorID": f"Error code: {ERRORS}",
     "Owner": "Session ID of the module's owner (empty: free)",
@@ -147,6 +150,11 @@ KINDS = {
         "IdOwner": "Local channel of the owner",
         "IdState": "Local channel of the module's state",
         "IdAct": "Local channel of the activity count",
+        "IdSetMode": "OPC UA ID of the method SetMode",
+        "IdPubMode": "OPC UA ID of the published unit mode (Module/Mode)",
+        "IdMode": "Local channel of the module's unit mode",
+        "IdModeQuery": "Local channel a block asks for the unit mode on (a block that starts later)",
+        "Mode": UNIT_MODE,
         "IdPub": "OPC UA ID of the published value",
         "IdOccupy": "OPC UA ID of the method Occupy",
         "IdRelease": "OPC UA ID of the method Release",
@@ -158,7 +166,7 @@ KINDS = {
         "QUERY_REQ": "A block asks for the current owner",
     },
     "SKILL_": {
-        "START_REQ": "Start(Session, parameters) was called: check Session, ParamsInRange, EquipmentFree",
+        "START_REQ": "Start(Session, parameters) was called: check Session, ParamsInRange, EquipmentFree, Modes",
         "START_RSP": "Answer to Start",
         "STOP_REQ": "Stop(Session) was called",
         "STOP_RSP": "Answer to Stop",
@@ -168,6 +176,8 @@ KINDS = {
         "RESET_RSP": "Answer to Reset",
         "OWNER_CHG": "The module's owner changed",
         "MOD_CHG": "The module's state changed (its Stopping halts, its Aborting aborts the skill)",
+        "UMODE_CHG": "The module's unit mode changed (UnitMode)",
+        "UnitMode": UNIT_MODE,
         "EXECUTE_DONE": "The execution ended successfully",
         "EXECUTE_FAILED": "The execution failed (ExecuteError)",
         "STOPPING_DONE": "The stop sequence ended",
@@ -213,6 +223,12 @@ KINDS = {
         "State": PACKML,
         **{f"GO_{m}": f"{m.capitalize()} the module: an accepted {m.capitalize()}(Session)"
            for m in ("RESET", "START", "STOP", "ABORT", "CLEAR")},
+        "SETMODE_REQ": "SetMode(Session, Mode) was called",
+        "SETMODE_RSP": "Answer to SetMode: Accepted, ErrorID",
+        "SetModeSession": "Session ID of the caller of SetMode",
+        "RequestedMode": "The unit mode SetMode asks for: " + UNIT_MODE,
+        "MODE_CHG": "The unit mode changed (Mode): published",
+        "Mode": UNIT_MODE + " (Production at start)",
     },
     "SKILL_Gate": {
         "START": "The parent starts a run: passed on unchecked",

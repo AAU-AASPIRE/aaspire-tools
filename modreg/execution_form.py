@@ -10,7 +10,8 @@ in the capability's CapabilityRelations:
   supplemental semanticId) on the Fluent of the state; a boolean is a Relation `eq` of the Fluent and a True or False literal (draft 8:
   there is no bare Fluent); an Invariant `unchanged`: a Relation `unchanged`;
 - a Post `= v`: an Effect `assign` in EffectSet/End; `+= x`: `increase`; `measured`: `measured`; `given`: `assign` of the value of
-  the realizing Operation's parameter;
+  the realizing Operation's parameter (left out where the skill takes none and the module publishes no such state: a servo arm
+  turned to an angle, a robot's taught job);
 - an Invariant `= formula` that no Post sets (a defined quantity: OutletImmersion): an Effect `assign` with the Formula in
   EffectSet/During;
 - a property that is the rate of what an End effect changes (lab:rateOf): the Rate of that effect;
@@ -209,6 +210,10 @@ class Form:
         if key != UNIT:
             self.execution.declared.add(self.own if key in (SELF, self.own) else key, prop)
 
+    def observed(self, key: str, prop: str) -> bool:
+        """Whether the module publishes the state `prop` of the subject `key` as a data point."""
+        return (self.own if key in (SELF, self.own) else key, prop) in self.execution.declared.points
+
     # -- references -------------------------------------------------------------------------
 
     def operation_variable(self, name: str) -> ModelReference | None:
@@ -262,6 +267,8 @@ class Form:
             raise ValueError(f"{self.box.name}: {kind} {prop} {expression}: {prop} is a parameter and a state; name the state "
                              f"through its item (<Item>.{prop}) to say which is meant")
         subject, meant = self.states[prop]
+        if kind == "Post" and e.op == "given" and self.operation_variable(prop) is None and not self.observed(subject, meant):
+            return                      # nothing gives the value and nothing measures it (a servo arm's or a taught robot job's Position)
         self.declare(subject, meant)
         iri, ref = meaning(meant), self.subject_ref(subject)
         if kind == "Post":

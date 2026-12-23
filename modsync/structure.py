@@ -16,8 +16,10 @@ below, with numbers as numbers and durations in milliseconds, so the two compare
     module, package, opcua_root
     equipment:  [item]
     skills:     {skill: offered, equipment, parameters {p: type, default, minimum, maximum},
-                 results [r], timeout}
-    composites: {skill: offered, parameters, execute [node], stop [node], results {r: step.result}}
+                 results [r], timeout, modes}
+    composites: {skill: offered, parameters, execute [node], stop [node], results {r: step.result}, modes}
+    modes:      the unit modes a client may start the skill in, as its Modes mask (7: all; a primitive
+                not offered has no instance, so all)
     procedures: {name: [step]}
     node:       a step, or (rule set 2) a parallel block or a decision:
     step:       skill, name, bind {parameter: constant, the composite's parameter, or a formula's text (D40)}
@@ -38,7 +40,9 @@ from defusedxml.ElementTree import parse
 
 from modgen.library import PARAM_RANGE, q
 from modgen.module import tlit
-from modgen.spec import AllOf, AnyOf, Comparison, Decision, ModuleSpec, Parallel, Parameter, Step, walk as spec_walk
+from modgen.library import ALL_MODES
+from modgen.spec import (AllOf, AnyOf, Comparison, Decision, ModuleSpec, Parallel, Parameter, Step, mode_mask,
+                         walk as spec_walk)
 
 from .device import BOOT, literal
 
@@ -49,7 +53,7 @@ FORMULA = "::BF_"                       # a block that computes a formula a step
 # Where a block of a flow goes on when it is done, or a condition has been evaluated.
 ONWARD = (".SUCCESS", ".DONE", ".EO", ".YES", ".NO")
 # The inputs every skill primitive has (rule 2.3); its other inputs are its parameters.
-STANDARD = ("Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAfter", "Timeout")
+STANDARD = ("Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAfter", "Modes", "Timeout")
 PROCEDURES = ("Resetting", "Stopping")
 
 
@@ -288,7 +292,8 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
                        for s, d in connections if d.startswith(f"{name}.PubResults.SD_")}
             composites[name] = {"offered": literal(value(f"{name}.Control.Methods")) is True, "parameters": parameters,
                                 "execute": steps(f"{name}.Execute"), "stop": steps(f"{name}.Stop"),
-                                "results": {r: results[r] for r in published}}
+                                "results": {r: results[r] for r in published},
+                                "modes": mask(value(f"{name}.Control.Modes"))}
         except (KeyError, ValueError, IndexError) as exc:      # a skill with parts missing: said, not read
             unreadable[name] = f"{type(exc).__name__}: {exc}"
 
@@ -297,12 +302,18 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
         "module": literal(value("Occupation.Module")), "package": package,
         "opcua_root": literal(value("Occupation.UaRoot")),
         "equipment": [n for n in order if fbs.get(n) == f"{package}::EQ_{n}"],
-        "skills": {n: {"offered": n in offered, **{k: v for k, v in p.items() if k != "package"}}
+        "skills": {n: {"offered": n in offered, **{k: v for k, v in p.items() if k != "package"},
+                       "modes": mask(value(f"{n}.Modes")) if n in offered else ALL_MODES}
                    for n, p in primitives.items() if p["package"] == package},
         "composites": composites,
         "procedures": {n: steps(n) for n in order if n in PROCEDURES and n not in composites},
         **({"unreadable": unreadable} if unreadable else {}),
     }
+
+
+def mask(written: str | None) -> int:
+    """A Modes input as the program has it; not written: its default, every mode."""
+    return ALL_MODES if written is None else int(literal(written))
 
 
 def canonical(condition: dict) -> dict:
@@ -403,9 +414,11 @@ def stated(spec: ModuleSpec) -> dict:
         "equipment": list(spec.equipment),
         "skills": {n: {"offered": s.offered, "equipment": s.equipment, "parameters": parameters(s.parameters),
                        "results": list(s.results),
-                       "timeout": literal(tlit(s.timeout))[1] if s.postcondition is not None else None}
+                       "timeout": literal(tlit(s.timeout))[1] if s.postcondition is not None else None,
+                       "modes": mode_mask(s.modes) if s.offered else ALL_MODES}
                    for n, s in spec.skills.items()},
         "composites": {n: {"offered": c.offered, "parameters": parameters(c.parameters), "execute": steps(c.execute),
-                           "stop": steps(c.stop), "results": dict(c.results)} for n, c in spec.composites.items()},
+                           "stop": steps(c.stop), "results": dict(c.results), "modes": mode_mask(c.modes)}
+                       for n, c in spec.composites.items()},
         "procedures": {n: steps(s) for n, s in spec.procedures.items()},
     }

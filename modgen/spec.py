@@ -32,13 +32,30 @@ Ident = Field(pattern=IDENT)
 ST_WORDS = {"AND", "OR", "XOR", "NOT", "TRUE", "FALSE", "MOD", "ABS"}
 NUMERIC = {"LREAL", "REAL", "INT", "DINT", "UINT", "UDINT", "USINT"}
 DURATION = r"^\d+(ms|s)$"
+# PackML unit modes a client may start a skill in (``modes``): every one unless the spec says fewer, e.g. a
+# cleaning or calibration skill only in Maintenance, a jog only in Manual (modgen.library.UNIT_MODES).
+MODE = Literal["Production", "Maintenance", "Manual"]
+MODES = ("Production", "Maintenance", "Manual")
+
+
+def mode_mask(modes) -> int:
+    """A skill's ``modes`` as the mask SKILL_Gate checks: Production 1, Maintenance 2, Manual 4."""
+    return sum(1 << MODES.index(m) for m in set(modes))
+
+
+def modes_of(mask: int) -> list[str]:
+    """The modes a mask (``mode_mask``) names, in the order of ``MODES``."""
+    return [m for i, m in enumerate(MODES) if int(mask) >> i & 1]
+
+
 # Procedures the module state manager runs (the acting states of PackML it uses).
 PROCEDURES = Literal["Resetting", "Stopping"]
 # Blocks and pins of a module level skill's subapp (IEC names are case-insensitive).
 RESERVED = {"CONTROL", "UASTART", "PUBPARAMS", "PUBRESULTS", "RELEASE", "EXECUTE", "STOP", "INIT", "INITO"}
 # The names of a skill primitive's contract (SC_<Skill>) and its block's own inputs: no parameter may take one.
 CONTRACT = {"PRE", "POST", "INV", "TIMED", "RUNTIME", "COMMAND", "ARG", "STOPCOMMAND", "TIMEOUT", "UAROOT", "UAPATH",
-            "IDPARAMS", "IDRESULTS", "MODULE", "UAENABLE", "METHODS", "HOLDER", "RELEASEAFTER", "STATE", "ERRORID"}
+            "IDPARAMS", "IDRESULTS", "MODULE", "UAENABLE", "METHODS", "HOLDER", "RELEASEAFTER", "STATE", "ERRORID",
+            "MODES"}
 # What an equipment item with a position adds itself: where it is, whether that is known (it has
 # been at its home switch) and whether a move is under way; and the command that moves it to its argument.
 ACTUAL, HOMED, MOVING, MOVE = "ActualPosition", "Homed", "Moving", "MoveTo"
@@ -85,6 +102,9 @@ class Input(Model):
     type: Literal["BOOL", "LREAL"] = "BOOL"
     modbus: str | None = Field(default=None, pattern=r"^[di]\d+$")   # d<n> discrete input, i<n> input register
     gpio: Gpio | None = None                                          # digital inputs only
+    # A variable of the device by name, for modpy's drivers (a KRL global over the C3 Bridge; a
+    # gripper's message name: True once it was the last sent and has settled).
+    var: str | None = None
     scale: float = 1.0                                                # analog: engineering value per raw count
     sim: float | bool = 0                                             # value when simulated (backend sim)
     unit: str | None = None
@@ -115,6 +135,7 @@ class Output(Model):
     modbus: str | None = Field(default=None, pattern=r"^[ch]\d+$")  # c<n> coil, h<n> holding register
     gpio: Gpio | None = None
     pwm: Pwm | None = None
+    var: str | None = None             # a variable of the device by name (modpy's drivers; see Input)
     gain: float = 1.0
     bias: float = 0.0
     minimum: float | None = None
@@ -163,9 +184,19 @@ class Position(Model):
     argument: the item drives towards it (``increase`` or ``decrease``, by where it is), stops after
     the time the distance takes, and is there. A move that is cut short leaves the position the
     elapsed time gives.
+
+    Counted (``steps_per_unit``): the step pulses come from a PWM channel (one output of the item has a
+    ``pwm``), one per period, and the channel counts them (forte-patches 0010). A move then gives the
+    channel its number of steps (the LREAL output ``budget``), the channel stops by itself after them,
+    and the position is the steps counted (the LREAL input ``steps``, modulo 65536) over
+    ``steps_per_unit``, also of a move cut short. ``speed`` follows from the step rate and need not be
+    given; the time of a move only bounds it.
     """
     unit: str = "mm"
-    speed: float = Field(gt=0)            # units per second while ``increase`` or ``decrease`` is on
+    speed: float | None = Field(default=None, gt=0)   # units per second while ``increase`` or ``decrease`` is on
+    steps_per_unit: float | None = Field(default=None, gt=0)   # step pulses per unit: the position counted
+    steps: str | None = None              # counted: LREAL input, the steps the channel made (mod 65536)
+    budget: str | None = None             # counted: LREAL output, the steps of a move
     increase: str                         # command that moves away from home
     decrease: str                         # command that moves towards home
     home: str                             # BOOL input: the limit switch
@@ -207,6 +238,9 @@ class Equipment(Model):
     position: Position | None = None
     location: Location | None = None           # where the item is in the module (its AAS; not the generator's)
     sim: dict = Field(default_factory=dict)   # kinematics for cell/sim/module_sim.py (not used by the generator)
+    # How modpy reaches the device when it runs live: {c3bridge: {host, port}} for a KUKA controller,
+    # {tcp: {host, port, messages: {<output>: <text>}, settle}} for a gripper's ESP32 (modpy.devices).
+    device: dict = Field(default_factory=dict)
 
     short_commands = field_validator("commands", mode="before")(
         classmethod(lambda cls, v: {k: phases(c) for k, c in v.items()}))
@@ -224,7 +258,24 @@ class Equipment(Model):
         inputs.update({ACTUAL: {"type": "LREAL", "unit": unit, "computed": True},
                        HOMED: {"computed": True}, MOVING: {"computed": True}})
         commands[MOVE] = {}
-        return {**data, "inputs": inputs, "commands": commands}
+        position = data["position"]
+        if isinstance(position, dict) and position.get("steps_per_unit") and position.get("speed") is None:
+            # Counted: the speed is the step rate over the steps per unit.
+            periods = [o["pwm"].get("period_ns", 1_000_000) for o in (data.get("outputs") or {}).values()
+                       if isinstance(o, dict) and isinstance(o.get("pwm"), dict)]
+            if len(periods) == 1:
+                position = {**position, "speed": 1e9 / periods[0] / position["steps_per_unit"]}
+        return {**data, "inputs": inputs, "commands": commands, "position": position}
+
+    def step_output(self) -> str | None:
+        """The output whose PWM channel gives the step pulses of a counted position."""
+        if self.position is None or self.position.steps_per_unit is None:
+            return None
+        return next(o for o, x in self.outputs.items() if x.pwm is not None)
+
+    def step_rate(self) -> float:
+        """Step pulses per second of a counted position: its PWM channel's frequency."""
+        return 1e9 / self.outputs[self.step_output()].pwm.period_ns
 
     @model_validator(mode="after")
     def check(self):
@@ -248,6 +299,25 @@ class Equipment(Model):
                 raise ValueError("position: minimum <= home_at <= maximum, and a range to move in")
             if taken := {"Move", "Goal"} & set(self.outputs):
                 raise ValueError(f"position: output names taken by the move command {sorted(taken)}")
+            if pos.speed is None:
+                raise ValueError("position: a speed, or steps_per_unit with one PWM output (the step pulses)")
+            if pos.steps_per_unit is not None:
+                pwms = [o for o, x in self.outputs.items() if x.pwm is not None]
+                if len(pwms) != 1:
+                    raise ValueError(f"position: steps_per_unit needs one PWM output for the step pulses, not {pwms}")
+                steps, budget = self.inputs.get(pos.steps or ""), self.outputs.get(pos.budget or "")
+                if steps is None or steps.type != "LREAL" or steps.computed or steps.gpio:
+                    raise ValueError(f"position: steps ({pos.steps}) is not an LREAL input")
+                if budget is None or budget.type != "LREAL" or budget.pwm or budget.gpio:
+                    raise ValueError(f"position: budget ({pos.budget}) is not an LREAL output without a channel")
+                for command in (pos.increase, pos.decrease):
+                    if pwms[0] not in self.commands[command][0].values():
+                        raise ValueError(f"position: {command} does not drive the step output {pwms[0]}")
+                rate = self.step_rate() / pos.steps_per_unit
+                if abs(pos.speed - rate) > 1e-6 * rate:
+                    raise ValueError(f"position: the speed follows from the step rate: {rate:g}, not {pos.speed:g}")
+            elif pos.steps or pos.budget:
+                raise ValueError("position: steps and budget are for a counted position (steps_per_unit)")
         if set(self.inputs) & set(self.outputs):
             raise ValueError("Input and output names overlap")
         if not self.commands:
@@ -337,6 +407,7 @@ class Skill(Model):
     timeout: str = Field(default="10s", pattern=DURATION)
     results: dict[str, str] = Field(default_factory=dict)   # result name -> equipment input
     offered: bool = True                       # OPC UA methods for the orchestrator
+    modes: list[MODE] = Field(default_factory=lambda: list(MODES), min_length=1)   # the unit modes a client may start it in
     # What holds on this module of the capability the primitive realizes (the planner reads it).
     capability: CapabilityUse | None = None
 
@@ -498,6 +569,7 @@ class Composite(Model):
     stop: list[Node] = Field(default_factory=list)
     results: dict[str, str] = Field(default_factory=dict)   # result name -> <step>.<result>, or a formula over those and parameters
     offered: bool = True
+    modes: list[MODE] = Field(default_factory=lambda: list(MODES), min_length=1)   # the unit modes a client may start it in
     # The capability class (the lab's vocabulary) it is written for, when narrower than what its
     # steps contribute: BottomUpFilling, where its Dispense step alone contributes Filling.
     capability: str | None = Field(default=None, pattern=IDENT)
@@ -675,9 +747,9 @@ class ModuleSpec(Model):
             lines = {}
             for point, io in self.io_points():
                 backend = self.backend(name, io)
-                if backend == "modbus" and io.modbus is None:
+                if backend == "modbus" and io.modbus is None and io.var is None:     # var: modpy's driver
                     raise ValueError(f"Target {name}: {point} has no Modbus address")
-                if backend in ("gpio", "pwm"):
+                if backend in ("gpio", "pwm") and not self.step_handle(io):     # a channel's steps or budget
                     key = (backend, io.gpio.chip, io.gpio.line) if backend == "gpio" else (backend, io.pwm.chip, io.pwm.channel)
                     if key in lines:
                         raise ValueError(f"Target {name}: {point} and {lines[key]} share {backend} {key[1]}/{key[2]}")
@@ -892,7 +964,7 @@ class ModuleSpec(Model):
             return "modbus"
         if io.gpio is not None:
             return "gpio"
-        if isinstance(io, Output) and io.pwm is not None:
+        if isinstance(io, Output) and io.pwm is not None or self.step_handle(io):
             return "pwm"
         return "modbus" if t.modbus is not None and io.modbus is not None else "sim"
 
@@ -908,9 +980,21 @@ class ModuleSpec(Model):
             flags = (f":{g.bias}" if g.bias != "none" else "") + (":active_low" if g.active_low else "")
             return f"gpio[{g.chip}:{g.line}{flags}]"
         if backend == "pwm":
+            pwm, handle = self.step_handle(io) or (io.pwm, "")
             root = "" if t.pwm_root == "/sys/class/pwm" else f":{t.pwm_root}"
-            return f"pwm[{io.pwm.chip}:{t.pwm_channel(io.pwm.channel)}:{io.pwm.period_ns}{root}]"
+            return f"pwm[{pwm.chip}:{t.pwm_channel(pwm.channel)}:{pwm.period_ns}{root}]" + (f"/{handle}" if handle else "")
         return "sim"
+
+    def step_handle(self, io: Input | Output) -> tuple[Pwm, str] | None:
+        """(The PWM channel, ``steps`` or ``budget``) when ``io`` is a counted position's step count or step
+        budget: FORTE's handles <channel>/steps and <channel>/budget beside the channel's own."""
+        for eq in self.equipment.values():
+            if (step := eq.step_output()) is not None:
+                if eq.inputs.get(eq.position.steps) is io:
+                    return eq.outputs[step].pwm, "steps"
+                if eq.outputs.get(eq.position.budget) is io:
+                    return eq.outputs[step].pwm, "budget"
+        return None
 
     def modbus_id(self, address: str, write: bool, target: str | None = None) -> str:
         """FORTE Modbus CLIENT ID polling (read) or writing one address, on ``target``'s server."""

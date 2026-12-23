@@ -1,0 +1,133 @@
+# Unloading module: KUKA4 (KR C4, 172.20.100.14, the outfeed) takes the container off its shuttle and
+# places it in the tray. Served in Python by modpy (aaspire-tools) as the loading module is
+# (loading.yaml says how); its robot runs a program of its own (AaspireOutfeed), so its jobs are
+# numbered from 1 too.
+#     python -m modpy serve cell/modules/python/unloading.yaml --port 4841 [--live Robot]
+module: Unloading
+project: UnloadingModule
+package: unloading
+opcua_root: /Objects/Unloading
+modbus: {host: 127.0.0.1, port: 1506, unit: 1, poll_ms: 10}
+
+# The lab's research server runs the robot modules (deploy/modpy/robots.compose.yaml), all three in
+# one process on one OPC UA server; a Pi of the module's own could instead.
+targets:
+  lab: {host: 172.20.100.172, user: matrix-research-svr-usr}
+  pi: {host: unloading-module.local, user: admin}
+
+equipment:
+  Robot:
+    kind: Robot
+    description: KUKA4 (KR C4) running AaspireOutfeed, reached over the C3 Bridge; each skill is a job of the program
+    # The contract with the robot program (docs/demo-modules.md, 3.1), each point a global of
+    # AaspireVars.dat. The module sets Job with Start off, then Start; the robot answers Busy, then
+    # Done with JobDone (the job's number); the module drops Start and the robot clears Done and JobDone.
+    inputs:
+      Ready:     {var: AAS_READY}                 # the program waits for a job, and the robot may move
+      Busy:      {var: AAS_BUSY}                  # a job runs
+      Done:      {var: AAS_DONE}                  # the job ended well
+      JobDone:   {type: LREAL, var: AAS_JOB_DONE}    # which job ended with Done; 0 none
+      Error:     {var: AAS_ERROR}                 # the job failed, with ErrorCode
+      ErrorCode: {type: LREAL, var: AAS_ERROR_CODE}  # 1 no such job, 90 its points are not taught
+    outputs:
+      Job:   {type: LREAL, var: AAS_JOB, minimum: 0, maximum: 99}
+      Start: {var: AAS_START}
+    # A job: its number for 200 ms with Start off, so that the robot sees Start rise, then Start.
+    commands:
+      Stop: {}
+      Await: {}
+      Home:      [{Job: 1, for: 200ms}, {Job: 1, Start: true}]
+      PickFromShuttle: [{Job: 2, for: 200ms}, {Job: 2, Start: true}]
+      PlaceInTray:     [{Job: 3, for: 200ms}, {Job: 3, Start: true}]
+    device: {c3bridge: {host: 172.20.100.14, port: 7001}}
+    # Seconds per job (modpy's SimPoints).
+    sim: {robot: {seconds: {1: 2.0, 2: 3.0, 3: 3.0}}}
+  Gripper:
+    kind: Gripper
+    description: The robot's gripper, opened and closed by its ESP32 over TCP, not by the robot program
+    # An output sends its message when it turns on; an input is TRUE once its message was the last
+    # sent and the gripper has had the time to move (the ESP32 answers nothing).
+    inputs:
+      Opened: {var: Open}
+      Closed: {var: Close}
+    outputs:
+      Open: {var: Open}
+      Close: {var: Close}
+    commands:
+      Keep: {}                  # tells it nothing: a container held stays held when the module aborts
+      Open: [{Open: true}]
+      Close: [{Close: true}]
+    # The ESP32 that serves TCP on the line is 172.20.100.167:9001; which robot's gripper it is and
+    # what it is sent are to be confirmed, so the gripper is simulated until then:
+    # device: {tcp: {host: 172.20.100.167, port: 9001, messages: {Open: "?", Close: "?"}, settle: 0.5}}
+    sim: {gripper: {seconds: 0.5}}
+
+skills:
+  Home:
+    description: The robot up and to its home pose (job 1)
+    equipment: Robot
+    command: Home
+    precondition: Ready AND NOT Busy
+    postcondition: Done AND JobDone = 1
+    invariant: NOT Error
+    timeout: 60s
+  PickFromShuttle:
+    description: The open gripper around the container on the shuttle at the pick point, for GripperClose to take it (job 2)
+    equipment: Robot
+    command: PickFromShuttle
+    precondition: Ready AND NOT Busy
+    postcondition: Done AND JobDone = 2
+    invariant: NOT Error
+    timeout: 60s
+  PlaceInTray:
+    description: The container up from the shuttle and down into the next free slot of the tray, for GripperOpen to let it go (job 3; the robot program counts the slots)
+    equipment: Robot
+    command: PlaceInTray
+    precondition: Ready AND NOT Busy
+    postcondition: Done AND JobDone = 3
+    invariant: NOT Error
+    timeout: 60s
+  GripperOpen:
+    description: The gripper open
+    equipment: Gripper
+    command: Open
+    postcondition: Opened
+    timeout: 5s
+  GripperClose:
+    description: The gripper closed on the container
+    equipment: Gripper
+    command: Close
+    postcondition: Closed
+    timeout: 5s
+  AwaitJob:
+    description: Wait until the robot has ended the job it runs; a module stopped during a job lets the robot finish it
+    equipment: Robot
+    command: Await
+    postcondition: NOT Busy
+    timeout: 120s
+
+composites:
+  Unloading:
+    description: The container off the shuttle into the tray, then the robot home
+    execute: [GripperOpen, PickFromShuttle, GripperClose, PlaceInTray, {GripperOpen: {}, as: OpenInTray}, Home]
+    stop: [AwaitJob]
+
+procedures:
+  Resetting: [AwaitJob, Home]
+  Stopping: [AwaitJob]
+# Stopping waits for the skills to stop, and a skill stopped during a job waits for the robot to
+# finish it (AwaitJob): as long as that may take.
+stop_timeout: 120s
+
+# Where the robot picks the container from a shuttle, from the module's base, which is the robot's base
+# (its $ROBROOT, deploy/places.yaml: KUKA4 at 845, -125, turned 90°, X towards the table): over the middle of the
+# bottom right flyway. A placeholder until the pick is taught.
+points:
+  Pick: {meaning: PickPoint, location: {x: 245.0, y: 245.0}, description: Where the robot picks the container from a shuttle}
+
+capabilities:
+  Unloading:
+    description: Take a container off its shuttle and place it in the tray
+    properties:
+      ContainerType: {values: [vial, syringe, cartridge]}
+      GraspDiameter: {minimum: 6.0, maximum: 30.0, unit: mm}

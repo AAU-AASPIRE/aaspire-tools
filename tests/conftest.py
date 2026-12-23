@@ -1,7 +1,10 @@
-"""The tools' tests run with the other repositories beside this one (AAU-AASPIRE/): the line's specs
-and simulator in ``aseptic-line``, the vocabulary in ``ontologies``, and for modlink the HMI's simulator
-in ``iec61499-opcua-hmi`` (or ``$AASPIRE_HMI``). Live tests only launch an explicit executable, never
-attach to a user's PLC."""
+"""The tools' tests. The tools depend on no line and no HMI (a line and the HMI depend on the tools):
+module specs come from ``fixtures/cell`` (copies of the aseptic line's, 30 Nov 2026), generated into a
+folder of their own; tests that need a whole line (its examples, its module simulator) or the HMI's
+simulator run only when one is there (``$AASPIRE_LINE`` / ``$AASPIRE_HMI``, else the repository beside
+this one) and are skipped otherwise, so a line's or the HMI's CI can run them against itself. The
+vocabulary is read from ``ontologies`` beside this repository. Live tests only launch an explicit
+executable, never attach to a user's PLC."""
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -15,19 +18,28 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT.parent
 
-# modgen's line: the aseptic line beside this repository; without it two of its modules (their specs
-# of 24 Nov 2026, fixtures/), put into a folder of their own and generated there before modgen is
-# imported, as a line's repository holds them (cell/modules, cell/control).
+# modgen's line: the fixture cell (fixtures/cell/modules), copied into a folder of its own and generated
+# there before modgen is imported, as a line's repository holds it (cell/modules, cell/control). Set
+# MODGEN_CELL to run the tests on another line's specs.
 FIXTURE_CELL = None
-if not os.environ.get("MODGEN_CELL") and not (WORKSPACE / "aseptic-line" / "cell" / "modules").is_dir():
+if not os.environ.get("MODGEN_CELL"):
     FIXTURE_CELL = Path(tempfile.mkdtemp(prefix="modgen-cell-")) / "cell"
-    (FIXTURE_CELL / "modules").mkdir(parents=True)
-    for spec in (Path(__file__).resolve().parent / "fixtures").glob("*.yaml"):
-        shutil.copy(spec, FIXTURE_CELL / "modules" / spec.name)
+    shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "cell" / "modules", FIXTURE_CELL / "modules")
     os.environ["MODGEN_CELL"] = str(FIXTURE_CELL)
     from modgen import SPECS, generate, load       # noqa: E402
     for spec in sorted(SPECS.glob("*.yaml")):
         generate(load(spec))
+
+# A whole line, for the integration tests that need one: its examples and its module simulator.
+LINE = Path(os.environ.get("AASPIRE_LINE") or WORKSPACE / "aseptic-line") / "cell"
+EXAMPLES, SIM = LINE / "examples", LINE / "sim"
+
+
+def need_line():
+    """Skip the calling test unless a line is there (the tools do not depend on one)."""
+    import pytest
+    if not EXAMPLES.is_dir():
+        pytest.skip("needs a line: AASPIRE_LINE, or aseptic-line beside this repository")
 
 # modlink's tests run its modules against the HMI's simulator and read the HMI's profiles.
 HMI = Path(os.environ.get("AASPIRE_HMI") or WORKSPACE / "iec61499-opcua-hmi")

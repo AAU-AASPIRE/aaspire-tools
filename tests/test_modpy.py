@@ -18,7 +18,6 @@ from modpy.run import Runtime, unsupported
 from modpy.st import evaluate
 
 ROBOTS = SPECS / "python"
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "aseptic-line" / "cell" / "sim"))
 
 
 class Robot:
@@ -61,7 +60,7 @@ def test_structured_text_as_the_specs_write_it():
         evaluate("Done AND", values)
 
 
-@pytest.mark.parametrize("name", ["loading", "unloading"])
+@pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])
 def test_the_robot_modules_are_run_in_python(name):
     assert unsupported(load(ROBOTS / f"{name}.yaml")) == []
 
@@ -72,11 +71,18 @@ def test_resetting_homes_the_robot_and_a_skill_runs_its_jobs_in_order():
     assert robot.jobs == [1]                            # Resetting: nothing to wait for, then home
     robot.points.trace.clear()
     assert robot.skills["Loading"].start("a", {}) == (True, 0)
-    robot.run(10.0)
+    robot.run(11.0)
     assert robot.skills["Loading"].state == S["Succeeded"] and robot.jobs == [1, 2, 3, 1]
     # Each job: its number with Start off (200 ms), then Start; Start off again when it is done.
-    assert robot.points.trace == [(signal, value) for job in (2.0, 3.0, 1.0) for signal, value in
-                                  [("Robot.Job", job), ("Robot.Start", True), ("Robot.Job", 0.0), ("Robot.Start", False)]]
+    assert [t for t in robot.points.trace if t[0].startswith("Robot.")] == [
+        (signal, value) for job in (2.0, 3.0, 1.0) for signal, value in
+        [("Robot.Job", job), ("Robot.Start", True), ("Robot.Job", 0.0), ("Robot.Start", False)]]
+    # The gripper is the module's, between the jobs: open, around the container, closed, onto the
+    # shuttle, open.
+    assert robot.points.grippers["Gripper"].messages_sent == ["Open", "Close", "Open"]
+    assert [t for t in robot.points.trace if t[1] is True] == [
+        ("Gripper.Open", True), ("Robot.Start", True), ("Gripper.Close", True), ("Robot.Start", True),
+        ("Gripper.Open", True), ("Robot.Start", True)]
 
 
 def test_a_failing_job_fails_the_skill_and_its_reason_stays_readable():
@@ -87,6 +93,7 @@ def test_a_failing_job_fails_the_skill_and_its_reason_stays_readable():
     loading = robot.skills["Loading"]
     assert (loading.state, loading.error) == (S["Failed"], E["InvariantViolated"])
     assert robot.rt.skills["Skills/Loading/Execute/PlaceOnShuttle"].error == E["InvariantViolated"]
+    assert robot.points.grippers["Gripper"].read("Closed")          # it holds on to the container
     assert robot.jobs == [1, 2, 3]                      # not home after the failure
     assert robot.points.read("Robot", "ErrorCode") == 17.0 and robot.points.read("Robot", "Error") is False
     assert robot.skills["Loading"].start("a", {}) == (True, 0)    # the next run starts afresh
@@ -96,7 +103,7 @@ def test_a_module_stopped_during_a_job_lets_the_robot_finish_it():
     robot = Robot("loading")
     robot.ready()
     robot.skills["Loading"].start("a", {})
-    robot.run(1.0)                                      # PickFromTray runs
+    robot.run(1.0)                                      # the gripper opened, PickFromTray runs
     assert robot.module.command("Stop", "a") == (True, 0)
     robot.run(0.5)
     assert robot.module.state == M["Stopping"] and robot.points.read("Robot", "Busy") is True
@@ -144,8 +151,33 @@ def test_commands_are_gated_as_on_a_generated_module():
     robot.ready()
     assert robot.skills["Loading"].start("a", {}) == (True, 0)
     assert robot.skills["Loading"].start("a", {}) == (False, E["Busy"])
-    assert robot.skills["PickFromTray"].start("a", {}) == (False, E["Busy"])          # the robot is held
+    assert robot.skills["GripperClose"].start("a", {}) == (False, E["Busy"])          # the gripper is held
     assert robot.skills["Home"].stop("a") == (False, E["NotReady"])                   # not running
+
+
+def test_the_unit_mode_changes_only_while_stopped_and_a_client_starts_only_what_it_allows():
+    """As MOD_StateGate and SKILL_Gate: SetMode by the occupant while Stopped; a skill started by a
+    client outside its modes is refused WrongMode, a step its parent starts is not asked."""
+    robot = Robot("loading")
+    assert robot.module.mode == 1                                                     # Production
+    assert robot.module.set_mode("a", 3) == (False, E["NotPermitted"])               # not occupied
+    assert robot.module.occupation.occupy("a") == (True, 0)
+    assert robot.module.set_mode("a", 4) == (False, E["OutOfRange"])
+    assert robot.module.set_mode("a", 3) == (True, 0) and robot.module.mode == 3
+    robot.skills["Loading"].modes = 1                                                 # Production only
+    assert robot.module.command("Reset", "a") == (True, 0)
+    assert robot.module.set_mode("a", 2) == (False, E["NotReady"])                   # not Stopped
+    robot.run(3.0)
+    assert robot.module.command("Start", "a") == (True, 0)
+    assert robot.skills["Loading"].start("a", {}) == (False, E["WrongMode"])
+    assert robot.skills["Home"].start("a", {}) == (True, 0)                           # allowed in all
+    robot.run(3.0)
+    assert robot.module.command("Stop", "a") == (True, 0)
+    robot.run(3.0)
+    assert robot.module.state == M["Stopped"]
+    assert robot.module.set_mode("a", 1) == (True, 0)
+    robot.ready()
+    assert robot.skills["Loading"].start("a", {}) == (True, 0)
 
 
 # Over OPC UA --------------------------------------------------------------------------------------
@@ -179,6 +211,9 @@ def serving(*names, speed: float = 20.0):
 
 def test_two_robot_modules_on_one_server_run_as_generated_modules():
     pytest.importorskip("asyncua")
+    from conftest import SIM, need_line
+    need_line()                                   # the line's OPC UA client of a module
+    sys.path.insert(0, str(SIM))
     from module_ua import ModuleUa
     with serving("loading", "unloading") as port:
         for module in ("Loading", "Unloading"):
@@ -202,17 +237,65 @@ def test_two_robot_modules_on_one_server_run_as_generated_modules():
                 ua.close()
 
 
-@pytest.mark.parametrize("name", ["loading", "unloading"])
+def test_a_client_puts_the_module_in_a_unit_mode_over_opc_ua():
+    """modlink's Module: SetMode takes the mode as a Byte; Module/Mode shows it."""
+    pytest.importorskip("asyncua")
+    from modlink import Link, Module, Refused, discover
+    from modlink.codes import ErrorId, ModuleState, UnitMode
+
+    async def scenario(endpoint):
+        interface = await discover(endpoint, "Loading")
+        assert {"Module/SetMode"} <= set(interface.methods) and "Module/Mode" in interface.variables
+        link = Link(endpoint, [interface], sampling_ms=50)
+        await link.start()
+        assert await link.wait_connected(20)
+        module = Module(link, interface.root, session=str(uuid.uuid4()))
+        try:
+            await module.occupy()
+            assert module.mode == UnitMode.PRODUCTION
+            await module.set_mode(UnitMode.MANUAL)
+            await link.wait_for(interface.root, "Module/Mode", lambda v: v == UnitMode.MANUAL, 5)
+            await module.command("Reset")
+            await module.wait_state(ModuleState.IDLE, timeout=10)
+            with pytest.raises(Refused) as refused:
+                await module.set_mode(UnitMode.PRODUCTION)
+            assert refused.value.answer.error_id == ErrorId.NOT_READY
+            with pytest.raises(ValueError):
+                await module.set_mode(4)
+            await module.put_in_mode(UnitMode.MAINTENANCE, timeout=10)       # stopped first, then set
+            assert (module.state, module.mode) == (ModuleState.STOPPED, UnitMode.MAINTENANCE)
+            await module.put_in_mode(UnitMode.PRODUCTION, timeout=10)
+            await module.bring_to_execute(timeout=10)
+            await module.bring_to_stopped(timeout=10)
+            assert (module.state, module.mode) == (ModuleState.STOPPED, UnitMode.PRODUCTION)
+            # An abort while it is brought up is not cleared: Aborted it stays (the line's abort wins).
+            bringing = asyncio.ensure_future(module.bring_to_execute(timeout=10))
+            await module.wait_state(ModuleState.RESETTING, timeout=10)
+            await module.command("Abort")
+            with pytest.raises(RuntimeError, match="aborted while"):
+                await bringing
+            assert module.state == ModuleState.ABORTED
+            await module.bring_to_stopped(timeout=10)                            # Aborted before: cleared
+            assert module.state == ModuleState.STOPPED
+        finally:
+            await link.stop()
+
+    with serving("loading") as port:
+        asyncio.run(scenario(f"opc.tcp://127.0.0.1:{port}"))
+
+
+@pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])
 def test_its_aas_and_its_robots_follow_the_resource_ontology(name):
     """Built by the registration service's rules from the profiles modreg makes of the spec, without
-    what is FORTE's (the rule set), as any module's AAS: the module and its robot, a component."""
+    what is FORTE's (the rule set), as any module's AAS: the module, its robot and its gripper,
+    components."""
     pytest.importorskip("aas_model")
     from modreg import model, pymodules
     from modreg.ontology import Blueprint, check
     blueprint = Blueprint(Path(__file__).resolve().parents[2] / "ontologies" / "ARSO")
     built = [model.build(profile) for profile in pymodules.describe_all(load(ROBOTS / f"{name}.yaml"))]
     assert [env["assetAdministrationShells"][0]["idShort"] for env in built] == [
-        f"{name.capitalize()}Module", f"{name.capitalize()}Robot"]
+        f"{name.capitalize()}Module", f"{name.capitalize()}Robot", f"{name.capitalize()}Gripper"]
     for env in built:
         report = check(env, blueprint)
         assert report.ok, report.errors

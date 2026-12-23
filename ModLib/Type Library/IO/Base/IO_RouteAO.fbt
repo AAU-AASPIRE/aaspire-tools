@@ -144,7 +144,7 @@ IF Address = 'sim' THEN
 ELSIF LEFT(Address, 7) = 'modbus[' THEN
   Backend := 2;
   ModbusId := STRING_TO_WSTRING(Address);
-ELSIF LEFT(Address, 4) = 'pwm[' THEN
+ELSIF (LEFT(Address, 4) = 'pwm[') AND (RIGHT(Address, 1) = ']') THEN
   Backend := 1;
   IoName := Address;
   LineQI := TRUE;

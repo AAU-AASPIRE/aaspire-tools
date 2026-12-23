@@ -6,6 +6,7 @@ added online need no connections to the module level or the equipment:
 
 ``<Module>/owner`` (+ ``/query``)  occupation owner (WSTRING)
 ``<Module>/state`` (+ ``/query``)  module PackML state (USINT)
+``<Module>/mode`` (+ ``/query``)   module PackML unit mode (USINT: 1 Production, 2 Maintenance, 3 Manual)
 ``<Module>/activity``              +1 when a skill starts running, -1 when it ends (INT)
 ``<Module>/<Equipment>/cmd``       (Holder, Release, output values...) to the equipment
 ``<Module>/<Equipment>/release``   (Holder): all outputs off and the equipment free again
@@ -18,10 +19,16 @@ from .fbxml import STD, Adapter, Basic, Composite, Project, Simple
 LIB = "modlib"
 # Error codes returned by OPC UA methods and skills.
 ERRORS = {"PreconditionViolated": 1, "InvariantViolated": 2, "Timeout": 3, "NotReady": 4,
-          "NotPermitted": 5, "Busy": 6, "Interrupted": 7, "OutOfRange": 8}
+          "NotPermitted": 5, "Busy": 6, "Interrupted": 7, "OutOfRange": 8, "WrongMode": 9}
 # Module PackML states (ISA-TR88 numbering) used by the module state manager.
 STATES = {"Clearing": 1, "Stopped": 2, "Starting": 3, "Idle": 4, "Execute": 6, "Stopping": 7, "Aborting": 8,
           "Aborted": 9, "Resetting": 15}
+# PackML unit modes (ISA-TR88.00.02 numbering). The state machine is the same in each; the mode decides which
+# skills a client may start (a skill's Modes, a mask of MODE_BITS) and is changed only while the module is Stopped.
+UNIT_MODES = {"Production": 1, "Maintenance": 2, "Manual": 3}
+MODE_BITS = {"Production": 1, "Maintenance": 2, "Manual": 4}
+ALL_MODES = sum(MODE_BITS.values())
+MODE_CHANGE_STATES = ["Stopped"]
 # Skill states (every skill primitive and module level skill).
 SKILL_STATES = {"Idle": 0, "Running": 1, "Stopping": 2, "Succeeded": 3, "Failed": 4, "Aborted": 5}
 
@@ -63,6 +70,8 @@ def ua(kind, *terms):
 #                             inside it); flags after the line: :pull_up or :pull_down, :active_low
 #   pwm[<chip>:<channel>:<period ns>]   a PWM channel, set up likewise (a PWMChip); a fourth field
 #                             is the sysfs folder when it is not /sys/class/pwm
+#   pwm[...]/steps, pwm[...]/budget   the channel's step count (IO_AI) and step budget (IO_AO),
+#                             handles its PWMChip sets up beside its own (forte-patches 0010)
 #   modbus[...]               a Modbus CLIENT's ID
 #   sim                       simulated
 #   any other name            a local IO handle set up elsewhere, as IX and QX take it in PARAMS
@@ -126,7 +135,8 @@ def route(kind: str) -> str:
   LineLow := FIND(Address, ':active_low') > 0;
 """)
     elif kind == "AO":
-        lines = ("""ELSIF LEFT(Address, 4) = 'pwm[' THEN
+        # pwm[...]/budget is the channel's step budget, set up by the channel's own block: a local handle.
+        lines = ("""ELSIF (LEFT(Address, 4) = 'pwm[') AND (RIGHT(Address, 1) = ']') THEN
   Backend := 1;
   IoName := Address;
   LineQI := TRUE;
@@ -448,6 +458,10 @@ def make_state_manager(p: Project):
     ids["IdState"] = loc("Module", "state")
     ids["IdQuery"] = loc("Module", "state", "query")
     ids["IdAct"] = loc("Module", "activity")
+    ids["IdSetMode"] = ua("CREATE_METHOD", root, lit("SetMode"))
+    ids["IdPubMode"] = ua("WRITE", root, lit("Mode"))
+    ids["IdMode"] = loc("Module", "mode")
+    ids["IdModeQuery"] = loc("Module", "mode", "query")
     Simple(p, LIB, "MOD_StateIds", "OPC UA and local channel IDs of the module state manager",
            {"INIT": (["Module", "UaRoot"], "EInit")}, {"INITO": (list(ids), "EInit")},
            {"Module": "WSTRING", "UaRoot": "WSTRING"}, {k: "WSTRING" for k in ids},
@@ -460,16 +474,19 @@ def make_state_manager(p: Project):
 
     # The gate: who may command the module, and in which state (decided on the state Logic publishes).
     gate_ei = {f"{m.upper()}_REQ": [f"{m}Session"] for m in MODULE_COMMANDS}
-    gate_ei.update({"OWNER_CHG": ["Owner"], "STATE_CHG": ["State"]})
+    gate_ei.update({"SETMODE_REQ": ["SetModeSession", "RequestedMode"], "OWNER_CHG": ["Owner"], "STATE_CHG": ["State"]})
     gate_eo = {f"{m.upper()}_RSP": ["Accepted", "ErrorID"] for m in MODULE_COMMANDS}
     gate_eo.update({f"GO_{m.upper()}": [] for m in MODULE_COMMANDS})
+    gate_eo.update({"SETMODE_RSP": ["Accepted", "ErrorID"], "MODE_CHG": ["Mode"]})
     g = Basic(p, LIB, "MOD_StateGate",
               "Decides the module commands Reset/Start/Stop/Abort/Clear: only from the occupation owner (5 "
               "NotPermitted) and only in a state PackML allows them in (4 NotReady); passes an accepted one on "
-              "to MOD_StateLogic", gate_ei, gate_eo,
-              {**{f"{m}Session": "WSTRING" for m in MODULE_COMMANDS}, "Owner": "WSTRING",
-               "State": ("USINT", str(STATES["Stopped"]))},
-              {"Accepted": "BOOL", "ErrorID": "UINT"}, {"Owned": "BOOL"}, folder="Module/Base")
+              "to MOD_StateLogic. Keeps the unit mode: SetMode only from the owner, only while Stopped (4), only "
+              "Production 1, Maintenance 2 or Manual 3 (8 OutOfRange)", gate_ei, gate_eo,
+              {**{f"{m}Session": "WSTRING" for m in MODULE_COMMANDS}, "SetModeSession": "WSTRING",
+               "RequestedMode": "USINT", "Owner": "WSTRING", "State": ("USINT", str(STATES["Stopped"]))},
+              {"Accepted": "BOOL", "ErrorID": "UINT", "Mode": ("USINT", str(UNIT_MODES["Production"]))},
+              {"Owned": "BOOL"}, folder="Module/Base")
     g.state("Wait")
     for m, (valid, _) in MODULE_COMMANDS.items():
         states = sorted({STATES[MODULE_WAIT[v]] for v in valid})
@@ -480,11 +497,28 @@ def make_state_manager(p: Project):
                            f"ELSIF NOT Accepted THEN\n  ErrorID := {ERRORS['NotReady']};\nELSE\n  ErrorID := 0;\nEND_IF;",
                 f"{m.upper()}_RSP")
         g.state("Go" + m, None, f"GO_{m.upper()}")
+    changes = " OR ".join(f"(State = {STATES[s]})" for s in MODE_CHANGE_STATES)
+    modes = sorted(UNIT_MODES.values())
+    g.state("ChkSetMode", 'Owned := (SetModeSession = Owner) AND (Owner <> "");\n'
+                          "Accepted := FALSE;\n"
+                          f"IF NOT Owned THEN\n  ErrorID := {ERRORS['NotPermitted']};\n"
+                          f"ELSIF (RequestedMode < {modes[0]}) OR (RequestedMode > {modes[-1]}) THEN\n"
+                          f"  ErrorID := {ERRORS['OutOfRange']};\n"
+                          f"ELSIF NOT ({changes}) THEN\n  ErrorID := {ERRORS['NotReady']};\n"
+                          "ELSE\n  Accepted := TRUE;\n  ErrorID := 0;\nEND_IF;")
+    # The new mode is published before the answer: a client that reads Mode after SetMode sees it.
+    g.state("GoSetMode", "Mode := RequestedMode;", "MODE_CHG", ["SETMODE_RSP"])
+    g.state("NoSetMode", None, "SETMODE_RSP")
     for m in MODULE_COMMANDS:
         g.trans("Wait", "Chk" + m, f"{m.upper()}_REQ")
         g.trans("Chk" + m, "Go" + m, "Accepted")
         g.trans("Chk" + m, "Wait", "1")
         g.trans("Go" + m, "Wait", "1")
+    g.trans("Wait", "ChkSetMode", "SETMODE_REQ")
+    g.trans("ChkSetMode", "GoSetMode", "Accepted")
+    g.trans("ChkSetMode", "NoSetMode", "1")
+    g.trans("GoSetMode", "Wait", "1")
+    g.trans("NoSetMode", "Wait", "1")
     g.write()
 
     ei = {m.upper(): [] for m in MODULE_COMMANDS}
@@ -528,9 +562,10 @@ def make_state_manager(p: Project):
     b.write()
 
     c = Composite(p, LIB, "MOD_StateManager",
-                  "Module state manager: OPC UA methods Reset/Start/Stop/Abort/Clear(Session) answer [Accepted, ErrorID]; "
-                  "publishes the PackML State over OPC UA and on the module's state channel; RUN_RESETTING and "
-                  "RUN_STOPPING start the procedures, which answer with *_DONE or *_FAILED",
+                  "Module state manager: OPC UA methods Reset/Start/Stop/Abort/Clear(Session) and SetMode(Session, Mode) "
+                  "answer [Accepted, ErrorID]; publishes the PackML State and unit Mode over OPC UA and on the module's "
+                  "state and mode channels; RUN_RESETTING and RUN_STOPPING start the procedures, which answer with "
+                  "*_DONE or *_FAILED",
                   {"INIT": (["Module", "UaRoot", "UaEnable", "StopTimeout"], "EInit"), "RESETTING_DONE": [],
                    "RESETTING_FAILED": [], "STOPPING_DONE": [], "STOPPING_FAILED": []},
                   {"INITO": ([], "EInit"), "RUN_RESETTING": [], "RUN_STOPPING": []},
@@ -541,19 +576,24 @@ def make_state_manager(p: Project):
     servers = list(MODULE_COMMANDS)
     for m in servers:
         c.fb(m, p.server(2, 1))
+    c.fb("SetMode", p.server(2, 2))
     c.fb("Gate", q("MOD_StateGate"))
     c.fb("Logic", q("MOD_StateLogic"))
     c.fb("PubUa", p.publish(1))
     c.fb("PubState", p.publish(1), QI="TRUE")
     c.fb("SubQuery", p.subscribe(0), QI="TRUE")
     c.fb("SubAct", p.subscribe(1), QI="TRUE")
+    c.fb("PubModeUa", p.publish(1))
+    c.fb("PubMode", p.publish(1), QI="TRUE")
+    c.fb("SubModeQuery", p.subscribe(0), QI="TRUE")
     c.fb("Count", q("MOD_ActivityCount"))
     c.fb("Wd", STD["E_DELAY"])
-    c.chain("INIT", ["Ids", "Owner", *servers, "PubUa", "PubState", "SubQuery", "SubAct"],
-            ["PubUa.REQ", "PubState.REQ", "INITO"])
+    c.chain("INIT", ["Ids", "Owner", *servers, "SetMode", "PubUa", "PubState", "SubQuery", "SubAct", "PubModeUa",
+                     "PubMode", "SubModeQuery"],
+            ["PubUa.REQ", "PubState.REQ", "PubModeUa.REQ", "PubMode.REQ", "INITO"])
     c.da("Module", "Ids.Module", "Owner.Module")
     c.da("UaRoot", "Ids.UaRoot")
-    c.da("UaEnable", *[f"{m}.QI" for m in servers], "PubUa.QI")
+    c.da("UaEnable", *[f"{m}.QI" for m in servers], "SetMode.QI", "PubUa.QI", "PubModeUa.QI")
     c.da("StopTimeout", "Wd.DT")
     c.ev("Owner.CHG", "Gate.OWNER_CHG")
     c.da("Owner.Owner", "Gate.Owner")
@@ -565,6 +605,20 @@ def make_state_manager(p: Project):
         c.da("Gate.Accepted", f"{m}.SD_1")
         c.da("Gate.ErrorID", f"{m}.SD_2")
         c.ev(f"Gate.GO_{m.upper()}", f"Logic.{m.upper()}")
+    c.da("Gate.Accepted", "SetMode.SD_1")
+    c.da("Gate.ErrorID", "SetMode.SD_2")
+    # The unit mode: SetMode(Session, Mode) decided in the gate, the mode published where it changes.
+    c.da("Ids.IdSetMode", "SetMode.ID")
+    c.ev("SetMode.IND", "Gate.SETMODE_REQ")
+    c.da("SetMode.RD_1", "Gate.SetModeSession")
+    c.da("SetMode.RD_2", "Gate.RequestedMode")
+    c.ev("Gate.SETMODE_RSP", "SetMode.RSP")
+    c.da("Ids.IdPubMode", "PubModeUa.ID")
+    c.da("Ids.IdMode", "PubMode.ID")
+    c.da("Ids.IdModeQuery", "SubModeQuery.ID")
+    c.ev("Gate.MODE_CHG", "PubModeUa.REQ", "PubMode.REQ")
+    c.ev("SubModeQuery.IND", "PubMode.REQ")
+    c.da("Gate.Mode", "PubModeUa.SD_1", "PubMode.SD_1")
     c.da("Ids.IdPub", "PubUa.ID")
     c.da("Ids.IdState", "PubState.ID")
     c.da("Ids.IdQuery", "SubQuery.ID")
@@ -603,7 +657,8 @@ def make_skill_gate(p: Project):
 
     A call of Start, Stop, Abort or Reset over OPC UA is answered at once with [Accepted,
     ResponseError]: only the module's owner may call (5 NotPermitted); Start only with the module in
-    Execute (4 NotReady), the skill neither running (6 Busy) nor aborted (4), its parameters in range
+    Execute (4 NotReady), in a unit mode the skill's Modes allow (9 WrongMode; the module's mode from its
+    mode channel, UMODE_CHG), the skill neither running (6 Busy) nor aborted (4), its parameters in range
     (8 OutOfRange) and its equipment free (6); Stop only while it runs, Abort unless it is aborted, Reset
     only when it is (4). An accepted call goes on as the same command a parent gives (GO_START with
     ByClient, GO_HALT, GO_ABORT, GO_RESET); a parent's command goes on unchecked. The module commands
@@ -612,26 +667,30 @@ def make_skill_gate(p: Project):
     publishes (SKILL_CHG).
     """
     e, s = ERRORS, SKILL_STATES
-    reqs = {"START": ["Session", "ParamsInRange", "EquipmentFree"], "STOP": ["StopSession"],
+    reqs = {"START": ["Session", "ParamsInRange", "EquipmentFree", "Modes"], "STOP": ["StopSession"],
             "ABORT": ["AbortSession"], "RESET": ["ResetSession"]}
     ei = {**{f"{k}_REQ": v for k, v in reqs.items()}, "OWNER_CHG": ["Owner"], "MOD_CHG": ["ModuleState"],
+          "UMODE_CHG": ["UnitMode"],
           "SKILL_CHG": ["State"], "START": [], "HALT": [], "ABORT": [], "RESET": []}
     eo = {**{f"{k}_RSP": ["Accepted", "ResponseError"] for k in reqs}, "GO_START": ["ByClient"], "GO_HALT": [],
           "GO_ABORT": [], "GO_RESET": []}
     iv = {"Session": "WSTRING", "ParamsInRange": "BOOL", "EquipmentFree": "BOOL", "StopSession": "WSTRING",
           "AbortSession": "WSTRING", "ResetSession": "WSTRING", "Owner": "WSTRING", "ModuleState": "USINT",
-          "State": "USINT"}
+          "State": "USINT", "Modes": ("USINT", str(ALL_MODES)), "UnitMode": ("USINT", str(UNIT_MODES["Production"]))}
     ov = {"Accepted": "BOOL", "ResponseError": "UINT", "ByClient": "BOOL"}
     b = Basic(p, LIB, "SKILL_Gate",
-              "Decides a client's Start/Stop/Abort/Reset (owner only; Start only in module Execute, not running, "
-              "parameters in range, equipment free) and passes accepted ones and a parent's on as GO_START, "
+              "Decides a client's Start/Stop/Abort/Reset (owner only; Start only in module Execute, in a unit mode "
+              "the skill's Modes allow, not running, parameters in range, equipment free) and passes accepted ones and a parent's on as GO_START, "
               "GO_HALT, GO_ABORT, GO_RESET to SKILL_Control", ei, eo, iv, ov, {"Owned": "BOOL"}, folder="Skills/Base")
     owned = 'Owned := ({0} = Owner) AND (Owner <> "");\n'
     running, stopping, aborted = s["Running"], s["Stopping"], s["Aborted"]
+    # A client's Start only in a unit mode the skill allows (Modes: a mask of MODE_BITS); a parent's is not asked.
+    allowed = " OR ".join(f"((UnitMode = {UNIT_MODES[m]}) AND (((Modes / {bit}) MOD 2) = 1))" for m, bit in MODE_BITS.items())
     b.state("Wait")
     b.state("ChkStart", owned.format("Session") + "Accepted := FALSE;\n"
             f"IF NOT Owned THEN\n  ResponseError := {e['NotPermitted']};\n"
             f"ELSIF ModuleState <> {STATES['Execute']} THEN\n  ResponseError := {e['NotReady']};\n"
+            f"ELSIF NOT ({allowed}) THEN\n  ResponseError := {e['WrongMode']};\n"
             f"ELSIF (State = {running}) OR (State = {stopping}) THEN\n  ResponseError := {e['Busy']};\n"
             f"ELSIF State = {aborted} THEN\n  ResponseError := {e['NotReady']};\n"
             f"ELSIF NOT ParamsInRange THEN\n  ResponseError := {e['OutOfRange']};\n"
@@ -799,13 +858,13 @@ def make_skill_core(p: Project):
     when ReleaseAll is set (a module level skill: everything it holds is given up).
     """
     iv = {"Module": "WSTRING", "UaRoot": "WSTRING", "UaPath": "WSTRING", "UaEnable": "BOOL", "Methods": "BOOL",
-          "Holder": "WSTRING", "ReleaseAll": ("BOOL", "FALSE"),
+          "Holder": "WSTRING", "ReleaseAll": ("BOOL", "FALSE"), "Modes": ("USINT", str(ALL_MODES)),
           "Session": "WSTRING", "ParamsInRange": ("BOOL", "TRUE"), "EquipmentFree": ("BOOL", "TRUE"), "ExecuteError": "UINT"}
     c = Composite(p, LIB, "SKILL_Core",
                   "Skill core: state machine, OPC UA Stop/Abort/Reset(Session) -> [Accepted, ErrorID], State and ErrorID "
                   "published, activity counted; the Start method (with the skill's parameters) is wired to START_REQ "
                   "and START_RSP; RUN starts the execution, SUCCESS or FAILURE(ErrorID) ends it",
-                  {"INIT": (["Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAll"], "EInit"),
+                  {"INIT": (["Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAll", "Modes"], "EInit"),
                    "START_REQ": ["Session", "ParamsInRange", "EquipmentFree"], "START": [], "HALT": [], "ABORT": [], "RESET": [],
                    "EXECUTE_DONE": [], "EXECUTE_FAILED": ["ExecuteError"], "STOPPING_DONE": []},
                   {"INITO": (["StartMethodId"], "EInit"), "START_RSP": ["Accepted", "StartError"], "RUN": ["CalledByClient"],
@@ -817,6 +876,7 @@ def make_skill_core(p: Project):
     c.fb("Control", q("SKILL_Control"))
     c.fb("Owner", q("MOD_OwnerView"))
     c.fb("Mode", q("MOD_StateView"))
+    c.fb("UnitMode", q("MOD_ModeView"))
     # Method blocks are UaStop etc.: IEC names are case-insensitive, so "Stop" clashes with STOP.
     methods = ["Stop", "Abort", "Reset"]
     for m in methods:
@@ -825,9 +885,10 @@ def make_skill_core(p: Project):
     c.fb("Act", p.publish(1), QI="TRUE")
     c.fb("ToIdle", STD["E_DELAY"], DT=SUCCEEDED_FOR)
     c.fb("PubRelease", p.publish(1))
-    c.chain("INIT", ["Control", "Owner", "Mode", *[f"Ua{m}" for m in methods], "PubState", "Act", "PubRelease"],
-            ["PubState.REQ", "INITO"])
-    c.da("Module", "Control.Module", "Owner.Module", "Mode.Module")
+    c.chain("INIT", ["Control", "Owner", "Mode", "UnitMode", *[f"Ua{m}" for m in methods], "PubState", "Act",
+                     "PubRelease"], ["PubState.REQ", "INITO"])
+    c.da("Module", "Control.Module", "Owner.Module", "Mode.Module", "UnitMode.Module")
+    c.da("Modes", "Gate.Modes")
     c.da("UaRoot", "Control.UaRoot")
     c.da("UaPath", "Control.UaPath")
     c.da("Methods", *[f"Ua{m}.QI" for m in methods])
@@ -853,6 +914,8 @@ def make_skill_core(p: Project):
     c.da("Owner.Owner", "Gate.Owner")
     c.ev("Mode.CHG", "Gate.MOD_CHG")
     c.da("Mode.State", "Gate.ModuleState")
+    c.ev("UnitMode.CHG", "Gate.UMODE_CHG")
+    c.da("UnitMode.Mode", "Gate.UnitMode")
     c.ev("Gate.GO_START", "Control.START")
     c.da("Gate.ByClient", "Control.ByClient")
     for cmd in ["HALT", "ABORT", "RESET"]:
@@ -882,7 +945,8 @@ def make_skill_core(p: Project):
     c.ev("Control.RELEASE", "PubRelease.REQ")
     c.group("StateMachine", "The skill's states; in front of them the gate, which decides a client's command; "
             "when a client's Start is answered; and when a Succeeded returns to Idle", ["Gate", "Answer", "Control", "ToIdle"])
-    c.group("ModuleViews", "The module's owner and state in, the activity count out", ["Owner", "Mode", "Act"])
+    c.group("ModuleViews", "The module's owner, state and unit mode in, the activity count out",
+            ["Owner", "Mode", "UnitMode", "Act"])
     c.group("OpcUa", "The methods Stop, Abort and Reset, and the published State and ErrorID",
             ["UaStop", "UaAbort", "UaReset", "PubState"])
     c.group("Release", "At the end of a run of a module level skill: everything it holds given up",
@@ -1166,6 +1230,7 @@ def make_library(p: Project):
     make_io(p)
     make_view(p, "Owner", "owner", "Owner", "WSTRING", "occupation owner")
     make_view(p, "State", "state", "State", "USINT", "PackML state")
+    make_view(p, "Mode", "mode", "Mode", "USINT", "PackML unit mode")
     make_occupation(p)
     make_state_manager(p)
     make_skill_gate(p)

@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<FBType Name="MOD_StateManager" Comment="The module's PackML state: Stopped, Resetting, Idle, Execute, Stopping, Aborted. The owner changes it with the OPC UA methods Reset, Start, Stop, Abort and Clear. It runs the Resetting and Stopping procedures and publishes the state for clients and for every block. Technical: Module state manager: OPC UA methods Reset/Start/Stop/Abort/Clear(Session) answer [Accepted, ErrorID]; publishes the PackML State over OPC UA and on the module's state channel; RUN_RESETTING and RUN_STOPPING start the procedures, which answer with *_DONE or *_FAILED">
+<FBType Name="MOD_StateManager" Comment="The module's PackML state: Stopped, Resetting, Idle, Execute, Stopping, Aborted. The owner changes it with the OPC UA methods Reset, Start, Stop, Abort and Clear. It runs the Resetting and Stopping procedures and publishes the state for clients and for every block. It also keeps the unit mode (Production, Maintenance, Manual), which the owner changes with SetMode while the module is Stopped. Technical: Module state manager: OPC UA methods Reset/Start/Stop/Abort/Clear(Session) and SetMode(Session, Mode) answer [Accepted, ErrorID]; publishes the PackML State and unit Mode over OPC UA and on the module's state and mode channels; RUN_RESETTING and RUN_STOPPING start the procedures, which answer with *_DONE or *_FAILED">
   <Identification Standard="61499-2" />
   <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
   <CompilerInfo packageName="modlib" />
@@ -34,11 +34,12 @@
     <FB Name="Owner" Type="modlib::MOD_OwnerView" x="4380" y="1000" Comment="Knows who occupies the module: only the owner may change the state." />
     <FB Name="Reset" Type="iec61499::net::SERVER_2_1" x="7110" y="1000" Comment="The OPC UA method Module/Reset(Session)." />
     <FB Name="Start" Type="iec61499::net::SERVER_2_1" x="9760" y="1000" Comment="The OPC UA method Module/Start(Session)." />
-    <FB Name="Stop" Type="iec61499::net::SERVER_2_1" x="1830" y="2500" Comment="The OPC UA method Module/Stop(Session)." />
-    <FB Name="Abort" Type="iec61499::net::SERVER_2_1" x="4460" y="2500" Comment="The OPC UA method Module/Abort(Session)." />
-    <FB Name="Clear" Type="iec61499::net::SERVER_2_1" x="7110" y="2500" Comment="The OPC UA method Module/Clear(Session)." />
-    <FB Name="Gate" Type="modlib::MOD_StateGate" x="13305" y="1000" Comment="Decides the commands: only from the owner, only in a state PackML allows them in; answers at once." />
-    <FB Name="Logic" Type="modlib::MOD_StateLogic" x="10080" y="2500" Comment="The PackML state machine." />
+    <FB Name="Stop" Type="iec61499::net::SERVER_2_1" x="4500" y="2500" Comment="The OPC UA method Module/Stop(Session)." />
+    <FB Name="Abort" Type="iec61499::net::SERVER_2_1" x="7170" y="2500" Comment="The OPC UA method Module/Abort(Session)." />
+    <FB Name="Clear" Type="iec61499::net::SERVER_2_1" x="9880" y="2500" Comment="The OPC UA method Module/Clear(Session)." />
+    <FB Name="SetMode" Type="iec61499::net::SERVER_2_2" x="19220" y="1000" Comment="The OPC UA method Module/SetMode(Session, Mode): 1 Production, 2 Maintenance, 3 Manual." />
+    <FB Name="Gate" Type="modlib::MOD_StateGate" x="16275" y="1000" Comment="Decides the commands: only from the owner, only in a state PackML allows them in; answers at once." />
+    <FB Name="Logic" Type="modlib::MOD_StateLogic" x="12910" y="2500" Comment="The PackML state machine." />
     <FB Name="PubUa" Type="iec61499::net::PUBLISH_1" x="1830" y="4900" Comment="Writes Module/State to OPC UA." />
     <FB Name="PubState" Type="iec61499::net::PUBLISH_1" x="4220" y="4900" Comment="Tells every block the module state, on the state channel.">
       <Parameter Name="QI" Value="TRUE" />
@@ -47,6 +48,13 @@
       <Parameter Name="QI" Value="TRUE" />
     </FB>
     <FB Name="SubAct" Type="iec61499::net::SUBSCRIBE_1" x="9640" y="4900" Comment="Hears the skills say +1 when they start and -1 when they end.">
+      <Parameter Name="QI" Value="TRUE" />
+    </FB>
+    <FB Name="PubModeUa" Type="iec61499::net::PUBLISH_1" x="22010" y="1000" Comment="Writes Module/Mode to OPC UA." />
+    <FB Name="PubMode" Type="iec61499::net::PUBLISH_1" x="24380" y="1000" Comment="Tells every block the unit mode, on the mode channel.">
+      <Parameter Name="QI" Value="TRUE" />
+    </FB>
+    <FB Name="SubModeQuery" Type="iec61499::net::SUBSCRIBE_0" x="26950" y="1000" Comment="Answers a block that asks for the unit mode (at its start).">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
     <FB Name="Count" Type="modlib::MOD_ActivityCount" x="1590" y="5900" Comment="Counts the running skills: Stopping waits until none runs." />
@@ -73,7 +81,10 @@
       <Connection Source="Abort.INITO" Destination="Clear.INIT">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="Clear.INITO" Destination="PubUa.INIT">
+      <Connection Source="Clear.INITO" Destination="SetMode.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SetMode.INITO" Destination="PubUa.INIT">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="PubUa.INITO" Destination="PubState.INIT">
@@ -85,13 +96,28 @@
       <Connection Source="SubQuery.INITO" Destination="SubAct.INIT">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="SubAct.INITO" Destination="PubUa.REQ">
+      <Connection Source="SubAct.INITO" Destination="PubModeUa.INIT">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="SubAct.INITO" Destination="PubState.REQ">
+      <Connection Source="PubModeUa.INITO" Destination="PubMode.INIT">
         <Attribute Name="Visible" Value="false" />
       </Connection>
-      <Connection Source="SubAct.INITO" Destination="INITO">
+      <Connection Source="PubMode.INITO" Destination="SubModeQuery.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SubModeQuery.INITO" Destination="PubUa.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SubModeQuery.INITO" Destination="PubState.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SubModeQuery.INITO" Destination="PubModeUa.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SubModeQuery.INITO" Destination="PubMode.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SubModeQuery.INITO" Destination="INITO">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Owner.CHG" Destination="Gate.OWNER_CHG">
@@ -140,6 +166,21 @@
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Gate.GO_CLEAR" Destination="Logic.CLEAR">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SetMode.IND" Destination="Gate.SETMODE_REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.SETMODE_RSP" Destination="SetMode.RSP">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.MODE_CHG" Destination="PubModeUa.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.MODE_CHG" Destination="PubMode.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SubModeQuery.IND" Destination="PubMode.REQ">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Logic.CNF" Destination="PubUa.REQ">
@@ -213,7 +254,13 @@
       <Connection Source="UaEnable" Destination="Clear.QI">
         <Attribute Name="Visible" Value="false" />
       </Connection>
+      <Connection Source="UaEnable" Destination="SetMode.QI">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
       <Connection Source="UaEnable" Destination="PubUa.QI">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="UaEnable" Destination="PubModeUa.QI">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="StopTimeout" Destination="Wd.DT">
@@ -280,6 +327,36 @@
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Gate.ErrorID" Destination="Clear.SD_2">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.Accepted" Destination="SetMode.SD_1">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.ErrorID" Destination="SetMode.SD_2">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.IdSetMode" Destination="SetMode.ID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SetMode.RD_1" Destination="Gate.SetModeSession">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SetMode.RD_2" Destination="Gate.RequestedMode">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.IdPubMode" Destination="PubModeUa.ID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.IdMode" Destination="PubMode.ID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.IdModeQuery" Destination="SubModeQuery.ID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.Mode" Destination="PubModeUa.SD_1">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Gate.Mode" Destination="PubMode.SD_1">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Ids.IdPub" Destination="PubUa.ID">

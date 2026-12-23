@@ -37,7 +37,7 @@ def children(element: dict) -> list[dict]:
     return [c for c in held if isinstance(c, dict) and "modelType" in c] if isinstance(held, list) else []
 
 
-CONTROL = ["Occupy", "Release", "Reset", "Start", "Stop", "Abort", "Clear"]       # the module's own commands
+CONTROL = ["Occupy", "Release", "Reset", "Start", "Stop", "Abort", "Clear", "SetMode"]   # the module's own commands
 
 
 def submodel(env: dict, id_short: str) -> dict:
@@ -425,6 +425,14 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
         action = resolve(envs, at(held, "Start", "InterfaceReference")["value"])
         assert at(action, "forms", "href")["value"] == f"{root}/1:{node}"
         assert variables(at(held, "Start", "Start"), "outputVariables") == ["Accepted", "ErrorID"]
+    # SetMode takes the unit mode after the session, as the module's method takes it (RD_2, a Byte).
+    assert variables(at(skills, "SetMode", "Start", "Start"), "inputVariables") == ["Session", "Mode"]
+    mode = at(skills, "SetMode", "Start", "Start")["inputVariables"][1]["value"]
+    assert mode["value"] == "1" and ids(mode)[0] == "https://w3id.org/2026/apex/semantic/state/mode"   # Production
+    action = resolve(envs, at(skills, "SetMode", "Start", "InterfaceReference")["value"])
+    arguments = children(at(action, "input", "properties"))
+    assert [(a["idShort"], at(a, "title")["value"]) for a in arguments] == [("RD_1", "Session"), ("RD_2", "Mode")]
+    assert ids(at(skills, "SetMode"))[2:] == ["https://w3id.org/2026/apex/semantic/state/mode/SetMode"]
     assert ids(at(skills, "Reset"))[2:] == ["https://w3id.org/2026/apex/semantic/state/operational/Reset"]
     assert ids(at(skills, "Occupy"))[2:] == [f"{BASE}/skills/Occupy"]
     # What the module runs itself while resetting and stopping are the steps of Reset and of Stop.
@@ -442,8 +450,9 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
         profiles.describe(ModuleSpec.model_validate(data), "pi")
     # Its state and its occupation are data points, as are the states of those steps.
     data = fields(env)
-    assert {"PackMLState", "OccupationState", "Procedure_Resetting_RetractPiston_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
+    assert {"PackMLState", "PackMLMode", "OccupationState", "Procedure_Resetting_RetractPiston_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
     assert {data["PackMLState"]["series"], data["Procedure_Stopping_Home_ErrorID"]["series"]} == {"State/Module", "State/Procedures"}
+    assert data["PackMLMode"]["series"] == "State/Module"
     values = expected_values(spec, expected(spec, "pi"))
     assert values["Resetting.RetractPiston.UaPath"].strip('"') == "/Procedures/Resetting/RetractPiston"
     instance = at(record(spec), "Instances", "Resetting_RetractPiston")
@@ -629,8 +638,11 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     inputs = [f"{item}_{s}" for item, eq in spec.equipment.items() for s in eq.inputs]
     assert {"PackMLState", "OccupationState", *inputs} <= set(points)
     assert {points[name]["series"] for name in inputs} == {f"Measurements/{item}" for item, eq in spec.equipment.items() if eq.inputs}
-    # A field is a decimal and the concept it stands for (its supplemental id).
-    assert all(d["valueType"] == "xs:decimal" and ids(d)[0] == RECORD_FIELD and len(ids(d)) == 2 for d in points.values())
+    # A field is a decimal, but the module's PackML state and unit mode, written by name (as the stations' are),
+    # and the concept it stands for (its supplemental id).
+    named = {"PackMLState", "PackMLMode"}
+    assert all(d["valueType"] == ("xs:string" if n in named else "xs:decimal") and ids(d)[0] == RECORD_FIELD
+               and len(ids(d)) == 2 for n, d in points.items())
     # A series says where its rows are: a measurement of the database, tagged with the module.
     series = at(data, "Measurements", "LinearAxis")
     target = at(series, "Segments", "Live", "InfluxDb2Target")
@@ -640,6 +652,8 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     # waits for the database to acknowledge it (no WriteMode: Synchronous, the default).
     assert at(target, "WriteMode")["value"] == "Asynchronous"
     assert "WriteMode" not in names(at(data, "State", "Module", "Segments", "Live", "InfluxDb2Target"))
+    # The module's own series, with strings, in a measurement of its own (not beside state_module's numbers).
+    assert at(data, "State", "Module", "Segments", "Live", "InfluxDb2Target", "Measurement")["value"] == "module_state"
     # Beside the series, where the module and its points are.
     assert names(at(data, "Measurements"))[-1] == "Coordinates"
     # Every field has a source: the property of the interface that publishes it.
@@ -661,7 +675,11 @@ def test_the_dmp_reads_the_mappings_as_written(stoppering_all):
     module = next(c for c in children(mappings)
                   if [k["value"] for k in at(children(at(c, "Sinks"))[0], "Sink")["value"]["keys"]][1:3] == ["State", "Module"])
     lua = base64.b64decode(at(module, "Transformation")["value"]).decode("utf-8")
-    assert "OccupationState = number(sources.OccupationState)," in lua and "PackMLState = sources.PackMLState," in lua
+    assert "OccupationState = number(sources.OccupationState)," in lua
+    # The module's state and mode by name, in capitals, as the stations write theirs.
+    assert 'PackMLState = named("PackMLState", sources.PackMLState),' in lua and '[6] = "EXECUTE"' in lua
+    assert 'PackMLMode = named("PackMLMode", sources.PackMLMode),' in lua and '[3] = "MANUAL"' in lua
+    assert 'if type(value) ~= "number" then return nil end' in lua           # JSON null is no state
 
 
 def test_every_reference_resolves(stoppering_all):

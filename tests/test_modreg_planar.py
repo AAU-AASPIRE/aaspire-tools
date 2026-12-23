@@ -17,7 +17,7 @@ from modreg.ontology import Blueprint, check
 from modreg.planar import NotShown, Table, _read, describe_all
 
 ROOT = Path(__file__).resolve().parents[2]
-CONTROLLER, HMI = ROOT / "planar-controller", ROOT / "iec61499-opcua-hmi"
+CONTROLLER = ROOT / "planar-controller"                # beside this repository; no dependency: skipped without it
 SIM = Table(columns=4, rows=3, holes=frozenset({(2, 1)}), shuttles=(1, 2))
 
 
@@ -37,7 +37,9 @@ def test_the_table_lists_its_shuttles_and_its_flyways_with_where_they_are():
     assert nodes["Flyway_0_0"]["supplementalSemanticIds"][0]["keys"][0]["value"].endswith("/semantics/Flyway")
     # The frame the flyways are in, as the PMC is set up: the hole is a position without a flyway.
     frame = {e["idShort"]: at(e, "Value")["value"] for e in children(submodel(envs["PlanarTable"], "Parameters"))}
-    assert frame == {"Columns": "4", "Rows": "3", "FlywaySize": "240.0"}
+    assert frame == {"Columns": "4", "Rows": "3", "FlywaySize": "240.0", "Speed": "500.0", "Acceleration": "2000.0",
+                     "TurnSpeed": "171.9", "TurnAcceleration": "573.0", "TravelSlack": "1.3", "TravelOverhead": "0.0",
+                     "TravelTime": "Route * TravelSlack + TravelOverhead"}
     # The table's base is the root; a shuttle's xbot is relative to it and follows the controller's pose.
     assert chain(list(envs.values()), "PlanarShuttle1", "Xbot") == [("PlanarShuttle1", "Xbot"), ("PlanarTable", "TableBase")]
     xbot = coordinates(envs["PlanarShuttle1"])["Xbot"]
@@ -73,9 +75,9 @@ def free_port() -> int:
 def controllers():
     """Makes the planar controller on its simulated driver, in this process (as its own tests run it):
     ``controllers(xbots, **speeds)`` gives the controller, its OPC UA server (not started) and endpoint."""
-    if not (CONTROLLER / "planar").is_dir() or not (HMI / "modlink").is_dir():
-        pytest.skip("the planar-controller and iec61499-opcua-hmi submodules are needed")
-    sys.path[:0] = [str(CONTROLLER), str(CONTROLLER / "tests"), str(HMI)]
+    if not (CONTROLLER / "planar").is_dir():
+        pytest.skip("needs the planar controller beside this repository")
+    sys.path[:0] = [str(CONTROLLER), str(CONTROLLER / "tests")]
     from planar.layout import Layout
     from planar.modules import PlanarController
     from planar.opcua_server import OpcUaServer
@@ -83,8 +85,10 @@ def controllers():
     made = []
 
     def make(xbots: dict, **speeds):
-        sim = SimDriver(Layout(cols=SIM.columns, rows=SIM.rows, holes=SIM.holes), xbots, **speeds)
-        ctl = PlanarController(sim, sorted(xbots))
+        # The controller gives each straight move its speed (planar-controller, 10 Nov); the simulated table turns at its own.
+        turns = {k: v for k, v in speeds.items() if k.startswith("turn_")}
+        sim = SimDriver(Layout(cols=SIM.columns, rows=SIM.rows, holes=SIM.holes), xbots, **turns)
+        ctl = PlanarController(sim, sorted(xbots), **{k: v for k, v in speeds.items() if k not in turns})
         ctl.coordinator.on_tick.insert(0, lambda: sim.advance(time.monotonic()))
         endpoint = f"opc.tcp://127.0.0.1:{free_port()}/"
         made.append(ctl)
@@ -95,7 +99,7 @@ def controllers():
     finally:
         for ctl in made:
             ctl.shutdown()
-        del sys.path[:3]
+        del sys.path[:2]
 
 
 @pytest.fixture
@@ -122,13 +126,15 @@ def test_the_line_runs_to_the_stations_its_aass_say(controllers):
     from line_scenario import run_line, summary
     if "places" not in inspect.signature(run_line).parameters:
         pytest.skip("the planar controller in the submodule takes no stations from outside yet")
-    sys.path.insert(0, str(ROOT / "aseptic-line" / "cell" / "examples"))
+    from conftest import EXAMPLES, need_line
+    need_line()
+    sys.path.insert(0, str(EXAMPLES))
     try:
         import example_line
         resources, _ = example_line.build()
         places = example_line.stations([example_line.table(), example_line.line(resources), *resources.values()])
     finally:
-        sys.path.remove(str(ROOT / "aseptic-line" / "cell" / "examples"))
+        sys.path.remove(str(EXAMPLES))
     # Three xbots on the flyway centres of the left column, fast moves: as the scenario's own test.
     ctl, server, endpoint = controllers({1: (0.12, 0.12, 0.0), 2: (0.12, 0.36, 0.0), 3: (0.12, 0.60, 0.0)},
                                         speed=2.0, accel=10.0, turn_speed=20.0, turn_accel=200.0)

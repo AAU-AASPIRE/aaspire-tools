@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .aas import Resource
-from .codes import MODULE_COMMANDS, SKILL_COMMANDS, SKILL_ENDS, ModuleState, SkillState, as_int
+from asyncua import ua
+
+from .codes import MODULE_COMMANDS, SKILL_COMMANDS, SKILL_ENDS, UNIT_MODE_NAMES, ModuleState, SkillState, as_int
 from .link import Answer, Change, Link
 
 ERROR_WAIT = 1.0
@@ -69,6 +71,9 @@ class Paths:
     def module_state(self) -> str:
         return (self.resource.module_state if self.resource else "") or "Module/State"
 
+    def module_mode(self) -> str:
+        return (self.resource.module_mode if self.resource else "") or "Module/Mode"
+
     def skill_command(self, skill: str, command: str) -> str:
         link = self.resource.skills.get(skill) if self.resource else None
         if self.resource and link is None:
@@ -99,6 +104,11 @@ class Module:
     @property
     def state(self) -> int:
         return as_int(self.value(self.paths.module_state()))
+
+    @property
+    def mode(self) -> int:
+        """The PackML unit mode (``UnitMode``); -1 if the module does not show one."""
+        return as_int(self.value(self.paths.module_mode()))
 
     @property
     def occupied(self) -> bool:
@@ -132,6 +142,14 @@ class Module:
             raise ValueError(f"unknown module command '{command}'")
         return await self.call(self.paths.module_command(command), check=check)
 
+    async def set_mode(self, mode: int, check: bool = True) -> Answer:
+        """Put the module in a unit mode (``UnitMode``): only its occupant, only while it is Stopped."""
+        if as_int(mode) not in UNIT_MODE_NAMES:
+            raise ValueError(f"unknown unit mode '{mode}'")
+        # The module takes the mode as a Byte (USINT).
+        return await self.call(self.paths.module_command("SetMode"), ua.Variant(int(mode), ua.VariantType.Byte),
+                               check=check)
+
     async def skill(self, skill: str, command: str, *params: float, check: bool = True) -> Answer:
         if command not in SKILL_COMMANDS:
             raise ValueError(f"unknown skill command '{command}'")
@@ -146,20 +164,47 @@ class Module:
                                                timeout))
 
     async def bring_to_execute(self, timeout: float = 120.0) -> None:
-        """Clear, reset and start the module, from wherever it is, to Execute."""
+        """Clear, reset and start the module, from wherever it is, to Execute. An abort that comes while it
+        is brought up is not cleared: it stops here (RuntimeError), as Aborted it stays."""
         async def settle() -> int:
             return await self.wait_state(ModuleState.STOPPED, ModuleState.IDLE, ModuleState.EXECUTE,
                                          ModuleState.ABORTED, timeout=timeout)
 
-        for _ in range(4):
+        for step in range(4):
             state = await settle()
             if state == ModuleState.EXECUTE:
                 return
+            if state == ModuleState.ABORTED and step > 0:
+                raise RuntimeError(f"{self.root} was aborted while it was brought to Execute")
             command = {ModuleState.ABORTED: "Clear", ModuleState.STOPPED: "Reset", ModuleState.IDLE: "Start"}[state]
             await self.command(command)
             await self.link.wait_for(self.root, self.paths.module_state(), lambda v, s=state: as_int(v) != s, timeout)
         if self.state != ModuleState.EXECUTE:
             raise RuntimeError(f"{self.root} did not reach Execute (state {self.state})")
+
+    async def bring_to_stopped(self, timeout: float = 120.0) -> None:
+        """Stop the module (its Stopping procedure runs), or clear it from Aborted, to Stopped. An abort that
+        comes while it is stopped is not cleared: it stops here (RuntimeError), as Aborted it stays."""
+        for step in range(3):
+            state = await self.wait_state(ModuleState.STOPPED, ModuleState.IDLE, ModuleState.EXECUTE,
+                                          ModuleState.ABORTED, timeout=timeout)
+            if state == ModuleState.STOPPED:
+                return
+            if state == ModuleState.ABORTED and step > 0:
+                raise RuntimeError(f"{self.root} was aborted while it was stopped")
+            await self.command("Clear" if state == ModuleState.ABORTED else "Stop")
+            await self.link.wait_for(self.root, self.paths.module_state(), lambda v, s=state: as_int(v) != s, timeout)
+        if self.state != ModuleState.STOPPED:
+            raise RuntimeError(f"{self.root} did not reach Stopped (state {self.state})")
+
+    async def put_in_mode(self, mode: int, timeout: float = 120.0) -> None:
+        """The module in the unit mode ``mode``: stopped first unless it is in that mode already (it is
+        changed only while Stopped), and left Stopped."""
+        if self.mode == int(mode):
+            return
+        await self.bring_to_stopped(timeout)
+        await self.set_mode(mode)
+        await self.link.wait_for(self.root, self.paths.module_mode(), lambda v: as_int(v) == int(mode), timeout)
 
     async def run(self, skill: str, *params: float, timeout: float | None = 120.0) -> Run:
         """Start a skill and wait until it has succeeded, failed or been aborted.

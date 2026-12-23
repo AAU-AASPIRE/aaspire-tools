@@ -57,6 +57,7 @@ KINDS = ("Primitive", "Composite", "ModuleControl")
 # What the two values every resource publishes mean.
 MODULE_STATE = "https://w3id.org/2026/apex/semantic/state/operational"
 OCCUPIED = "https://w3id.org/2026/apex/semantic/state/occupied"
+UNIT_MODE = "https://w3id.org/2026/apex/semantic/state/mode"
 
 
 class AasError(ValueError):
@@ -335,6 +336,7 @@ class Resource:
     module_commands: dict[str, str]          # Reset, Start, Stop, Abort, Clear -> method
     module_state: str
     occupation: dict[str, str]               # Occupy, Release -> method; Occupied -> variable
+    module_mode: str = ""                    # the PackML unit mode, where the module shows it
 
     @property
     def root(self) -> str:
@@ -384,7 +386,7 @@ def describe(env: Environment) -> Resource:
     skills: dict[str, SkillLink] = {}
     occupation: dict[str, str] = {}
     module_commands: dict[str, str] = {}
-    module_state = ""
+    module_state = module_mode = ""
     machine = env.submodel("Module")
     by_commands = machine is not None or any(at(s, "Start") is not None for s in skills_in(skills_sm))
     if by_commands:
@@ -459,6 +461,7 @@ def describe(env: Environment) -> Resource:
             target = occupation if skill["idShort"] in OCCUPATION else module_commands
             target[skill["idShort"]] = browse(called(at(skill, "Start")), f"the module's {skill['idShort']}")
         module_state = watched(MODULE_STATE, "the module state", needed=machine is not None or bool(control))
+        module_mode = watched(UNIT_MODE, "the unit mode", needed=False)
         if OCCUPIED in shown:
             occupation["Occupied"] = watched(OCCUPIED, "the occupation")
     for skill in ([] if by_commands else skills_in(skills_sm)):
@@ -539,7 +542,7 @@ def describe(env: Environment) -> Resource:
         aas_id=env.shell.get("id", ""), id_short=name, endpoint=endpoint,
         interface=Interface.of(root, variables, methods, namespace=namespace, endpoint=endpoint),
         skills=skills, capabilities=capabilities, module_commands=module_commands, module_state=module_state,
-        occupation=occupation)
+        occupation=occupation, module_mode=module_mode)
 
 
 def load(source: str) -> list[Resource]:

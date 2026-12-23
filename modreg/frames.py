@@ -9,9 +9,9 @@ RelativeTo): a module's base is relative to it, the module's points and mounts t
 an end effector to its mount. A coordinate that moves names the variable each moving value is
 (XSource ... YawSource); its values here are the latest known.
 
-    where(envs, "FillingModule", "Transfer")                     # in the root's frame (the table's)
-    relative(envs, ("PlanarTable", "TableBase"), ("FillingModule", "Transfer"))
-    place(env, "ModuleBase", ("PlanarTable", "TableBase"), Location(x=240.0, y=720.0, rz=180.0))
+    where(envs, "FillingModule", "Fill")                         # in the root's frame (the table's)
+    relative(envs, ("PlanarTable", "TableBase"), ("FillingModule", "Fill"))
+    place(env, "ModuleBase", ("PlanarTable", "TableBase"), Location(x=0.0, y=960.0, rz=-90.0))
 """
 from __future__ import annotations
 
@@ -146,3 +146,4 @@ def place(env: dict, name: str, parent: tuple[str, str] | None, location) -> dic
                 {"type": "SubmodelElementCollection", "value": "Coordinates"},
                 {"type": "SubmodelElementCollection", "value": parent[1]}]}})
     return env
+

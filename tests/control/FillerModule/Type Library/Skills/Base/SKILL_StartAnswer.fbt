@@ -24,7 +24,7 @@
       <VarDeclaration Name="Accepted" Type="BOOL" Comment="SKILL_Gate accepted the Start" />
       <VarDeclaration Name="StartError" Type="UINT" Comment="Why SKILL_Gate refused the Start (0 when it accepted it)" />
       <VarDeclaration Name="State" Type="USINT" Comment="Skill state: 0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted" />
-      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode" />
     </InputVars>
     <OutputVars>
       <VarDeclaration Name="Answered" Type="BOOL" Comment="The Start was accepted and the run succeeded, failed or was aborted (FALSE: refused)" />

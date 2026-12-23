@@ -6,7 +6,7 @@
       <Group Name="ModuleLevel" Comment="Module level: occupation, PackML state manager, start-up and the target's IO lines" x="1000" y="1000" width="6065" height="2230" locked="false" />
       <Group Name="ModuleLevelSkills" Comment="Module level skills: Control, Sequences (Execute, Stop) of skill primitives and Release; OPC UA /Skills/&lt;name&gt;" x="7365" y="1000" width="1615" height="1760" locked="false" />
       <Group Name="Procedures" Comment="Procedures the module state manager runs while Resetting and Stopping" x="9280" y="1000" width="5890" height="1730" locked="false" />
-      <Group Name="SkillPrimitives" Comment="Skill primitives: one equipment command until a sensor or a time; OPC UA /Skills/&lt;name&gt;" x="1000" y="3530" width="6630" height="2730" locked="false" />
+      <Group Name="SkillPrimitives" Comment="Skill primitives: one equipment command until a sensor or a time; OPC UA /Skills/&lt;name&gt;" x="1000" y="3530" width="6630" height="2830" locked="false" />
       <Group Name="EquipmentIO" Comment="Equipment IO: the only owners of the IO points; skills send them output values over local channels" x="7930" y="3530" width="3855" height="2940" locked="false" />
       <FB Name="Occupation" Type="modlib::MOD_Occupation" x="1065" y="500" Comment="Who may command the module. A client calls Occupy(Session) at /Objects/Filler/Occupation first; until it calls Release, only commands with that session id are accepted. Every block hears the owner on loc[Filler/owner].">
         <Parameter Name="Module" Value="&quot;Filler&quot;" />
@@ -14,7 +14,7 @@
         <Parameter Name="UaEnable" Value="TRUE" />
         <Attribute Name="GroupName" Type="STRING" Value="ModuleLevel" />
       </FB>
-      <FB Name="Module" Type="modlib::MOD_StateManager" x="3710" y="500" Comment="The module's PackML state. The owner calls Reset, Start, Stop, Abort or Clear at /Objects/Filler/Module; State is at /Objects/Filler/Module/State and on loc[Filler/state]. Reset runs the Resetting procedure, Stop the Stopping procedure; skills may be started only in Execute.">
+      <FB Name="Module" Type="modlib::MOD_StateManager" x="3710" y="500" Comment="The module's PackML state. The owner calls Reset, Start, Stop, Abort or Clear at /Objects/Filler/Module; State is at /Objects/Filler/Module/State and on loc[Filler/state]. Reset runs the Resetting procedure, Stop the Stopping procedure; skills may be started only in Execute. The unit mode (1 Production, 2 Maintenance, 3 Manual) is at /Objects/Filler/Module/Mode and on loc[Filler/mode]; the owner changes it with SetMode while the module is Stopped, and a skill starts only in the modes it allows.">
         <Parameter Name="Module" Value="&quot;Filler&quot;" />
         <Parameter Name="UaRoot" Value="&quot;/Objects/Filler&quot;" />
         <Parameter Name="UaEnable" Value="TRUE" />
@@ -162,7 +162,7 @@
           </SubAppEventOutputs>
         </SubAppInterfaceList>
         <SubAppNetwork>
-          <Group Name="Core" Comment="The skill's state machine: Stop, Abort, Reset, State and ErrorID over OPC UA; gives up everything the skill holds when a run ends" x="1000" y="2900" width="3575" height="3440" locked="false" />
+          <Group Name="Core" Comment="The skill's state machine: Stop, Abort, Reset, State and ErrorID over OPC UA; gives up everything the skill holds when a run ends" x="1000" y="2900" width="3575" height="3540" locked="false" />
           <Group Name="Start" Comment="The Start method: one block per parameter (range check, value for this run), the values published" x="1000" y="6640" width="8915" height="2230" locked="false" />
           <Group Name="Sequences" Comment="What the skill does: Execute, and Stop when it is interrupted; private skill primitives in order" x="5955" y="1000" width="5680" height="1930" locked="false" />
           <FB Name="Control" Type="modlib::SKILL_Core" x="1065" y="500" Comment="The state machine of the skill Fill: checks a client's Start (occupation, module in Execute, not running, values in range), publishes State and ErrorID at /Objects/Filler/Skills/Fill, offers Stop, Abort and Reset there, starts Execute and runs Stop when the skill is stopped.">
@@ -514,7 +514,7 @@
       <Group Name="ModuleLevel" Comment="Module level: occupation, PackML state manager, start-up and the target's IO lines" x="1000" y="1000" width="6065" height="2230" locked="false" />
       <Group Name="ModuleLevelSkills" Comment="Module level skills: Control, Sequences (Execute, Stop) of skill primitives and Release; OPC UA /Skills/&lt;name&gt;" x="7365" y="1000" width="1615" height="1760" locked="false" />
       <Group Name="Procedures" Comment="Procedures the module state manager runs while Resetting and Stopping" x="9280" y="1000" width="5890" height="1730" locked="false" />
-      <Group Name="SkillPrimitives" Comment="Skill primitives: one equipment command until a sensor or a time; OPC UA /Skills/&lt;name&gt;" x="1000" y="3530" width="6630" height="2730" locked="false" />
+      <Group Name="SkillPrimitives" Comment="Skill primitives: one equipment command until a sensor or a time; OPC UA /Skills/&lt;name&gt;" x="1000" y="3530" width="6630" height="2830" locked="false" />
       <Group Name="EquipmentIO" Comment="Equipment IO: the only owners of the IO points; skills send them output values over local channels" x="7930" y="3530" width="3850" height="2940" locked="false" />
       <FB Name="Occupation" Type="modlib::MOD_Occupation" x="1065" y="500" Comment="Who may command the module. A client calls Occupy(Session) at /Objects/Filler/Occupation first; until it calls Release, only commands with that session id are accepted. Every block hears the owner on loc[Filler/owner].">
         <Parameter Name="Module" Value="&quot;Filler&quot;" />
@@ -522,7 +522,7 @@
         <Parameter Name="UaEnable" Value="TRUE" />
         <Attribute Name="GroupName" Type="STRING" Value="ModuleLevel" />
       </FB>
-      <FB Name="Module" Type="modlib::MOD_StateManager" x="3710" y="500" Comment="The module's PackML state. The owner calls Reset, Start, Stop, Abort or Clear at /Objects/Filler/Module; State is at /Objects/Filler/Module/State and on loc[Filler/state]. Reset runs the Resetting procedure, Stop the Stopping procedure; skills may be started only in Execute.">
+      <FB Name="Module" Type="modlib::MOD_StateManager" x="3710" y="500" Comment="The module's PackML state. The owner calls Reset, Start, Stop, Abort or Clear at /Objects/Filler/Module; State is at /Objects/Filler/Module/State and on loc[Filler/state]. Reset runs the Resetting procedure, Stop the Stopping procedure; skills may be started only in Execute. The unit mode (1 Production, 2 Maintenance, 3 Manual) is at /Objects/Filler/Module/Mode and on loc[Filler/mode]; the owner changes it with SetMode while the module is Stopped, and a skill starts only in the modes it allows.">
         <Parameter Name="Module" Value="&quot;Filler&quot;" />
         <Parameter Name="UaRoot" Value="&quot;/Objects/Filler&quot;" />
         <Parameter Name="UaEnable" Value="TRUE" />
@@ -670,7 +670,7 @@
           </SubAppEventOutputs>
         </SubAppInterfaceList>
         <SubAppNetwork>
-          <Group Name="Core" Comment="The skill's state machine: Stop, Abort, Reset, State and ErrorID over OPC UA; gives up everything the skill holds when a run ends" x="1000" y="2900" width="3575" height="3440" locked="false" />
+          <Group Name="Core" Comment="The skill's state machine: Stop, Abort, Reset, State and ErrorID over OPC UA; gives up everything the skill holds when a run ends" x="1000" y="2900" width="3575" height="3540" locked="false" />
           <Group Name="Start" Comment="The Start method: one block per parameter (range check, value for this run), the values published" x="1000" y="6640" width="8915" height="2230" locked="false" />
           <Group Name="Sequences" Comment="What the skill does: Execute, and Stop when it is interrupted; private skill primitives in order" x="5955" y="1000" width="5680" height="1930" locked="false" />
           <FB Name="Control" Type="modlib::SKILL_Core" x="1065" y="500" Comment="The state machine of the skill Fill: checks a client's Start (occupation, module in Execute, not running, values in range), publishes State and ErrorID at /Objects/Filler/Skills/Fill, offers Stop, Abort and Reset there, starts Execute and runs Stop when the skill is stopped.">

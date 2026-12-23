@@ -1,4 +1,4 @@
-"""The numbers a module publishes: PackML module states, skill states and ErrorIDs.
+"""The numbers a module publishes: PackML module states and unit modes, skill states and ErrorIDs.
 
 The same tables as the controller's ModLib (iec61499-mgmt-py: MOD_StateLogic,
 SKILL_Control). They are IntEnums, so they compare equal to the plain values
@@ -25,6 +25,14 @@ class ModuleState(IntEnum):
     RESETTING = 15
 
 
+class UnitMode(IntEnum):
+    """PackML unit mode of the module (``Module/Mode``), set by ``Module/SetMode`` while Stopped."""
+
+    PRODUCTION = 1
+    MAINTENANCE = 2
+    MANUAL = 3
+
+
 class SkillState(IntEnum):
     """State of a skill, a step or a procedure step (``.../State``)."""
 
@@ -48,10 +56,12 @@ class ErrorId(IntEnum):
     BUSY = 6
     INTERRUPTED = 7
     OUT_OF_RANGE = 8
+    WRONG_MODE = 9                       # the skill does not run in the module's unit mode
 
 
 # The names the controller and the AAS use (PascalCase).
 MODULE_STATE_NAMES: dict[int, str] = {s.value: s.name.title() for s in ModuleState}
+UNIT_MODE_NAMES: dict[int, str] = {m.value: m.name.title() for m in UnitMode}
 SKILL_STATE_NAMES: dict[int, str] = {s.value: s.name.title() for s in SkillState}
 ERROR_NAMES: dict[int, str] = {
     e.value: "".join(part.title() for part in e.name.split("_")) for e in ErrorId

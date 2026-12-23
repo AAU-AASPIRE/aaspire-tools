@@ -252,6 +252,8 @@ def differences(wanted: dict, running: dict, spec: ModuleSpec) -> Differences:
     for name, skill in wanted["skills"].items():
         if skill["offered"] != running["skills"].get(name, {}).get("offered"):
             found.restart.append(f"{name}: {'offered' if skill['offered'] else 'not offered'} in the AAS, the program differs")
+        elif skill["modes"] != running["skills"].get(name, {}).get("modes", skill["modes"]):
+            found.restart.append(f"{name}: other unit modes in the AAS than in the program")
 
     def text(value, typ: str) -> str:
         return Parameter(type=typ, default=value).literal()
@@ -287,6 +289,8 @@ def differences(wanted: dict, running: dict, spec: ModuleSpec) -> Differences:
         if (list(comp["parameters"]), comp["results"], comp["offered"]) != (list(have["parameters"]), have["results"], have["offered"]):
             found.restart.append(f"{name}: parameters, results or whether it is offered differ from the AAS")
             continue
+        if comp["modes"] != have["modes"]:
+            found.restart.append(f"{name}: other unit modes in the AAS than in the program")
         for p, decl in comp["parameters"].items():
             if decl["type"] != have["parameters"][p]["type"]:
                 found.restart.append(f"{name}.{p}: {decl['type']} in the AAS, {have['parameters'][p]['type']} in the program")

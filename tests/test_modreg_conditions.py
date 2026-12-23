@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from aas_model.constants import LAB
+from modgen import SPECS
 from modgen.spec import load
 from modreg.conditions import NotTerms, parse, skill_conditions
 from modreg.profile import signal_concept
@@ -29,7 +30,7 @@ def shape(term: dict):
 
 
 def test_an_axis_with_a_position_reads_what_its_signals_mean():
-    spec = load(HERE / "fixtures" / "stoppering.yaml")
+    spec = load(SPECS / "stoppering.yaml")
     move, used = conditions(spec, "MoveAxis")
     assert [shape(t) for t in move["Pre"]["term"].values()] == [("eq", "Referenced", "true")]
     assert [shape(t) for t in move["Post"]["term"].values()] == [

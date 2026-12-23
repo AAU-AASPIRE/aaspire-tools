@@ -1,18 +1,20 @@
-# Filling module ("Filling"). It began as a port of the ESP32 station
-# (arduino_cpp_examples/Physical-Stations, FillingModule.cpp); since 8 Oct 2026 it is built from the
-# components every module of the line is built from: a linear axis (a stepper motor with a limit
-# switch, moved to a position), the filling pump, and a scale that is simulated.
+# The second filling module (23 Nov 2026): the same station as filling.yaml, built the same way, so a copy
+# of its spec with a name, an OPC UA root, a simulator port and a Pi of its own. It keeps the package
+# `filling`: its blocks are the first module's, already in FORTE, so it needs no build of its own
+# (runtime/validate.ps1 compiles a package once). Its positions are the first module's until measured.
 # Regenerate: python -m modgen
-module: Filling
-project: FillingModule
+module: Filling2
+project: Filling2Module
 package: filling
-opcua_root: /Objects/Filling
-modbus: {host: 127.0.0.1, port: 1502, unit: 1, poll_ms: 10}   # 4diac/tools/module_sim.py
+opcua_root: /Objects/Filling2
+modbus: {host: 127.0.0.1, port: 1508, unit: 1, poll_ms: 10}   # cell/sim/module_sim.py
+aas: {derived_from: FillingModule}   # its AAS: of aas-model's Type AAS FillingModule (asset type its class)
 
 targets:
   pc: {host: localhost, io: modbus}
-  pi: {host: 192.168.0.203, user: admin, io: gpio, board: pi5,
-       pwm_root: /hostsys/class/pwm}   # the filling Pi, a Raspberry Pi 5
+  # 192.168.0.173 until the lab network (its Wi-Fi; Ethernet .172), then its name filling-module-2.
+  pi: {host: 192.168.0.173, user: admin, io: gpio, board: pi5,
+       pwm_root: /hostsys/class/pwm}   # its Pi, a Raspberry Pi 5, by its name on the lab network
 
 equipment:
   LinearAxis:
@@ -128,9 +130,17 @@ composites:
     description: Needle down, dispense the volume, needle up, weigh (runFillingCycle)
     parameters:
       Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
-    # The filling position and the flow rate are the station's: constants of the steps, changed by
-    # reconfiguration. The needle goes back up by homing, so every cycle starts from the switch again.
-    execute: [{MoveAxis: {Position: 40.0}, as: NeedleDown}, {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
+      # Where the needle goes: InsertDepth below the rim of the container under it (D40), the axis's origin less
+      # the mount of the shuttle holding it, less its rim height, plus the station's insert depth: 100 - 30 - 35 + 5
+      # = 40 mm for the 2 mL vial on the lab's shuttles. The planner resolves it (it is read through the frames) and
+      # the module only drives the axis there: it knows neither shuttles nor vials (12-15). The limits are the
+      # axis's travel.
+      InsertPosition: {unit: mm, minimum: 0.0, maximum: 60.0, default: 40.0, meaning: InsertPosition,
+                       description: Where along the axis the needle's tip goes}
+    # The flow rate is the station's: a constant of the step, changed by reconfiguration. The needle goes back
+    # up by homing, so every cycle starts from the switch again.
+    execute: [{MoveAxis: {Position: InsertPosition}, as: NeedleDown},
+              {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
     stop: [Home]                     # after an interruption the switch is what is certain
     results: {Weight: Weigh.Weight}
 

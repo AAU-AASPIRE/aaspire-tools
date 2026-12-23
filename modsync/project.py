@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from iec61499_mgmt.protocol import Client
 from modgen import generate, project_dir
 from modgen.fbxml import keep_layout
-from modgen.spec import Composite, Modbus, ModuleSpec, Parameter
+from modgen.spec import Composite, Modbus, ModuleSpec, Parameter, mode_mask, modes_of
 
 from .compare import Candidate
 from .device import literal, read_values
@@ -75,7 +75,7 @@ def running_spec(client: Client, status: Status) -> tuple[ModuleSpec, list[str]]
         composites[name] = Composite(description=old.description if old else "",
                                      parameters=parameters(c["parameters"], old.parameters if old else {}),
                                      execute=steps(c["execute"]), stop=steps(c["stop"]), results=c["results"],
-                                     offered=c["offered"])
+                                     offered=c["offered"], modes=modes_of(c["modes"]))
     changes += [f"{name}: in the spec, not in the program" for name in spec.composites if name not in composites]
 
     skills = {}
@@ -87,10 +87,13 @@ def running_spec(client: Client, status: Status) -> tuple[ModuleSpec, list[str]]
                 written = value(f"{name}.{p}")
                 if written is not None:
                     params[p] = decl.model_copy(update={"default": typed(literal(written), decl.type)})
+        modes = modes_of(found["skills"][name]["modes"]) if offered and name in found["skills"] else skill.modes
         if offered != skill.offered or params != skill.parameters:
             changes.append(f"{name}: {'offered' if offered else 'not offered'}" if offered != skill.offered
                            else f"{name}: other parameter values than the spec's")
-        skills[name] = skill.model_copy(update={"offered": offered, "parameters": params})
+        if mode_mask(modes) != mode_mask(skill.modes):
+            changes.append(f"{name}: started by a client in {modes}, the spec says {skill.modes}")
+        skills[name] = skill.model_copy(update={"offered": offered, "parameters": params, "modes": modes})
 
     target = spec.targets[cand.target].model_copy(update={"host": snap.host, "port": snap.port})
     if (server := modbus_server(spec, cand.target, value)) is not None:

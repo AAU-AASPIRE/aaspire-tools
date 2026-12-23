@@ -13,6 +13,7 @@
         <With Var="Methods" />
         <With Var="Holder" />
         <With Var="ReleaseAfter" />
+        <With Var="Modes" />
         <With Var="Timeout" />
       </Event>
       <Event Name="START" Type="Event" Comment="Start a run, from the parent (a step of a sequence): no session check" />
@@ -35,15 +36,16 @@
       <VarDeclaration Name="Methods" Type="BOOL" Comment="Offer the OPC UA methods Start, Stop, Abort, Reset (FALSE: a step, run by its parent)" />
       <VarDeclaration Name="Holder" Type="WSTRING" Comment="The name the equipment is held under: the skill's own, or for a step the skill it belongs to" />
       <VarDeclaration Name="ReleaseAfter" Type="BOOL" InitialValue="TRUE" Comment="Give up the equipment when the run ends (FALSE: the next step keeps it)" />
+      <VarDeclaration Name="Modes" Type="USINT" InitialValue="7" Comment="The unit modes a client may start the skill in: a sum of 1 Production, 2 Maintenance, 4 Manual (7: every one)" />
       <VarDeclaration Name="Timeout" Type="TIME" InitialValue="T#5000ms" Comment="How long the run may take before it fails with Timeout (3)" />
     </InputVars>
     <OutputVars>
       <VarDeclaration Name="State" Type="USINT" Comment="Skill state: 0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted" />
-      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode" />
     </OutputVars>
   </InterfaceList>
   <FBNetwork>
-    <Group Name="SkillControl" Comment="State machine and OPC UA: Start(Session, parameters) with the range check, Stop, Abort, Reset; State, parameters and results published" x="1000" y="1000" width="6470" height="2980" locked="false" />
+    <Group Name="SkillControl" Comment="State machine and OPC UA: Start(Session, parameters) with the range check, Stop, Abort, Reset; State, parameters and results published" x="1000" y="1000" width="6470" height="3080" locked="false" />
     <Group Name="Execution" Comment="What the skill is (its contract) and one run of it, the same for every primitive" x="1000" y="4280" width="6435" height="2580" locked="false" />
     <Group Name="Equipment" Comment="The equipment as the skill sees it: its state in, the command out" x="7735" y="4280" width="2910" height="1780" locked="false" />
     <FB Name="Control" Type="modlib::SKILL_Core" x="1150" y="150" Comment="The skill's state machine (SKILL_Core): checks a client's Start, publishes State and ErrorID, offers Stop, Abort and Reset over OPC UA, and starts the run when it may begin.">
@@ -155,6 +157,9 @@
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Methods" Destination="Control.Methods">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Modes" Destination="Control.Modes">
         <Attribute Name="Visible" Value="false" />
       </Connection>
       <Connection Source="Methods" Destination="UaStart.QI">
