@@ -15,7 +15,7 @@ from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
     SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome,
     OutcomeCondition, PreTerms,
-    RequirementSubject, SubjectElement, SubjectSet, TermValue, TermValueReference, condition, effect, fluent, individual,
+    RequirementSubject, SubjectElement, SubjectSet, TermValue, TermValueReference, condition, effect, expected_outcome, fluent, individual,
     name_capability_terms, type_element, type_reference,
 )
 from aas_model.product_template.asset import LiquidProduct
@@ -58,7 +58,8 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
     - what its steps' capabilities say of the product as a literal, in the order the steps run (Dosing: Weighed false, then
       Weighing: Weighed true), unless the End says it already;
     - a property that classifies a measured one (vocabulary 0.18: FillResult of FillWeight): InTolerance where the output lies
-      within what the product requires of it, else OutOfTolerance (D40: a OneOf whose outcomes have Conditions)."""
+      within what the product requires of it, as it normally does, else OutOfTolerance (D40: a OneOf whose outcomes have
+      Conditions; D77 (3): the expected one)."""
     from .capabilities import vocabulary
     voc, composite = vocabulary(), spec.composites[composite_name]
     effects = relations.EffectSet or EffectSet()
@@ -95,6 +96,7 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
                                lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)
             put(OneOfEffects(description=f"{classifier} of the {result}", outcome={
                 outcome: Outcome(supplemental_semantic_ids=[f"{LAB}{outcome}"],
+                                 qualifiers=[expected_outcome()] if outcome == "InTolerance" else [],
                                  Condition=OutcomeCondition(term={"Term_00": condition(iri, unit(), op, required, description=text)}),
                                  term={"Term_00": effect(f"{LAB}{classifier}", unit(), "assign", individual(f"{LAB}{outcome}"),
                                                          description=text)})

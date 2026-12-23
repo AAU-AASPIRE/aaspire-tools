@@ -157,6 +157,9 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end OutOfTolerance", "FillResult", "assign", "OutOfTolerance"), ("end OutOfTolerance", "FillWeight", "notin", "Required FillWeight"),
         ("invariant", "OccupiedBy", "eq", "Task served"), ("pre", "ContentVolume", "eq", "0.0"), ("pre", "HeldBy", "eq", "Shuttle holding it"), ("pre", "Location", "eq", "Coordinates")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
+    (classified,) = [t for t in read(merged(filling)).capability("CapabilityDescription/OfferedCapabilities/Filling").end
+                     if isinstance(t, execution.OneOf)]
+    assert classified.expected.id == "InTolerance"                                             # D77 (3): what normally happens
 
 
 def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capability_names_it(filling):
