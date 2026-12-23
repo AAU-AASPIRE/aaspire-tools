@@ -1,9 +1,9 @@
-"""The reader of the process graph (``docs/execution-model.md`` of aas-model, section 17): a Process AAS's ProcessStructure
-(flat, plan D54) with its roles and the bindings of its processes (17.5, D53), and the findings where it breaks a rule of
+"""The reader of the process graph (``docs/execution-model.md`` of aas-model, section 17): the structures of a Process AAS's
+ProcessStructures (plan D77), each flat (D54) with its roles and the bindings of its processes (17.5, D53), and the findings where it breaks a rule of
 section 17.8 that the graph alone decides.
 
-    graphs = read_graph(environment)       # one per ProcessStructure of the environment
-    graph.processes["ProcessStructure/Processes/..."], graph.edges, graph.findings
+    graphs = read_graph(environment)       # one per structure of the environment's ProcessStructures
+    graph.processes["ProcessStructures/Main/Processes/..."], graph.edges, graph.findings
     graph.to_canonical()                   # section 17.9, as JSON
     check_bound(graph, reading)            # the rules that need the processes' bound capabilities
 
@@ -27,7 +27,9 @@ from modplan.execution.read import _Reader, _children as _collection_children, _
 from modplan.execution.vocabulary import Vocabulary
 
 STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure"
-PROCESS_STRUCTURE = f"{STRUCTURE}/2/0/Submodel"
+PROCESS_STRUCTURES = "https://smartproductionlab.aau.dk/ProcessStructures/1/0/Submodel"      # the graphs' submodel (D77)
+PROCESS_STRUCTURE = f"{STRUCTURE}/3/0"                          # one graph, a collection in it
+PROCESS_STRUCTURE_2 = f"{STRUCTURE}/2/0/Submodel"         # a submodel per graph, before D77: refused
 PROCESS_STRUCTURE_1 = f"{STRUCTURE}/1/0/Submodel"          # nested (D52), before D54: refused
 PROCESSES, PROCESS = f"{STRUCTURE}/Processes/1/0", f"{STRUCTURE}/Process/1/0"
 PRECEDES_SET, PRECEDES = f"{STRUCTURE}/PrecedesSet/1/0", f"{STRUCTURE}/Precedes/1/0"
@@ -199,12 +201,17 @@ class Process:
 class Graph:
     aas: str
     submodel: str
-    name: str                                               # the submodel's idShort, the paths' first segment
+    name: str                                               # its path, ``<submodel idShort>/<structure>``: the paths start with it
     processes: dict = field(default_factory=dict)           # path -> Process
     edges: tuple[Edge, ...] = ()
     guards: dict = field(default_factory=dict)              # path -> Terms
     findings: tuple[Finding, ...] = ()
     roles: dict = field(default_factory=dict)               # name -> Role
+
+    @property
+    def structure(self) -> str:
+        """The structure's idShort in its submodel."""
+        return self.name.rsplit("/", 1)[-1]
 
     def after(self) -> dict[str, set]:
         """Each process -> the processes an edge leads to from it."""
@@ -258,21 +265,22 @@ class GraphReading:
         return self.graphs[0] if len(self.graphs) == 1 else None
 
     def to_canonical(self) -> dict:
-        """Section 17.9: graphs keyed by the submodel's idShort (by its id where two have the same), findings sorted."""
+        """Section 17.9: graphs keyed by their path (by their identity where two have the same), findings sorted."""
         names = [g.name for g in self.graphs]
         unique = len(set(names)) == len(names)
-        return {"graphs": {(name if unique else g.submodel): g.to_canonical() for name, g in zip(names, self.graphs)},
+        return {"graphs": {(name if unique else f"{g.submodel}#{g.structure}"): g.to_canonical() for name, g in zip(names, self.graphs)},
                 "findings": [f.to_canonical() for f in sorted(self.findings, key=lambda f: (f.path, f.code))]}
 
 
 def read_graph(environment: dict, vocabulary: Optional[Vocabulary] = None) -> GraphReading:
-    """The process graphs of an AAS environment (each ProcessStructure with its roles and its processes' bindings), with the
-    findings of the graph's own rules and of the reader of the execution model in its Guards. A nested ProcessStructure
-    (1.0, before D54) is refused [`graph.version`]."""
+    """The process graphs of an AAS environment (each structure of a ProcessStructures with its roles and its processes'
+    bindings), with the findings of the graph's own rules and of the reader of the execution model in its Guards. A
+    ProcessStructure that is a submodel (2.0, before D77; 1.0, before D54) is refused [`graph.version`]."""
     reader = _GraphReader(environment, Vocabulary.default() if vocabulary is None else vocabulary)
-    graphs = tuple(reader.graph(s) for s in reader.submodels.values() if _sid(s) == PROCESS_STRUCTURE)
+    graphs = tuple(reader.graph(s, one) for s in reader.submodels.values() if _sid(s) == PROCESS_STRUCTURES
+                   for one in s.get("submodelElements") or () if _sid(one) == PROCESS_STRUCTURE)
     old = [Finding("graph.version", s.get("idShort", ""), GRAPH_SEVERITIES["graph.version"])
-           for s in reader.submodels.values() if _sid(s) == PROCESS_STRUCTURE_1]
+           for s in reader.submodels.values() if _sid(s) in (PROCESS_STRUCTURE_1, PROCESS_STRUCTURE_2)]
     findings = sorted(set(reader.findings) | {f for g in graphs for f in g.findings} | set(old), key=lambda f: (f.path, f.code))
     return GraphReading(graphs, tuple(findings))
 
@@ -313,23 +321,24 @@ class _GraphReader(_Reader):
         return _Reader._step(node, value)
 
     @staticmethod
-    def in_collection(reference: Optional[dict], submodel: dict, collection: str) -> Optional[str]:
-        """The idShort of the element of ``collection`` (a top-level collection of ``submodel``) a model reference names."""
-        keys = _keys(reference)
-        if (reference or {}).get("type") != "ModelReference" or len(keys) != 3 or keys[0].get("value") != submodel["id"] \
-                or keys[1].get("value") != collection:
+    def in_collection(reference: Optional[dict], at: tuple[str, str], collection: str) -> Optional[str]:
+        """The idShort of the element of ``collection`` of the structure ``at`` (submodel id, its idShort) a model reference
+        names; None where it names anything else, another structure's element too."""
+        keys = [k.get("value") for k in _keys(reference)]
+        if (reference or {}).get("type") != "ModelReference" or len(keys) != 4 or tuple(keys[:3]) != (*at, collection):
             return None
-        return keys[2].get("value")
+        return keys[3]
 
     @staticmethod
     def shell(reference: Optional[dict]) -> Optional[str]:
         keys = _keys(reference)
         return keys[0]["value"] if len(keys) == 1 and keys[0].get("type") == "AssetAdministrationShell" else None
 
-    def graph(self, submodel: dict) -> Graph:
+    def graph(self, submodel: dict, structure: dict) -> Graph:
         self.local = []
-        name = submodel.get("idShort", "")
-        top = submodel.get("submodelElements") or []
+        name = f"{submodel.get('idShort', '')}/{structure.get('idShort', '')}"
+        at = (submodel["id"], structure.get("idShort", ""))
+        top = _statements(structure)
         processes_sm = next((e for e in top if _sid(e) == PROCESSES), None)
         precedes_sm = next((e for e in top if _sid(e) == PRECEDES_SET), None)
         guards_sm = next((e for e in top if _sid(e) == GUARDS), None)
@@ -345,14 +354,14 @@ class _GraphReader(_Reader):
                         capability = next(iter(_supplemental(found)), "")
             refines, binding, join = (_one(element, sid) for sid in (REFINES, BINDING, JOIN))
             processes[path] = Process(
-                path, capability, self.binding(submodel, binding) if binding is not None else None,
+                path, capability, self.binding(at, binding) if binding is not None else None,
                 self.identity_of_keys(_keys(refines.get("value"))) if refines and _keys(refines.get("value")) else None,
                 str(join.get("value")) if join is not None else None)
         guards = {f"{name}/Guards/{g.get('idShort')}": self.terms(submodel, g, f"{name}/Guards/{g.get('idShort')}")
                   for g in _all(guards_sm or {}, GUARD)}
-        edges = tuple(self.edge(submodel, e, f"{name}/Precedes/{e.get('idShort')}")
+        edges = tuple(self.edge(at, name, e, f"{name}/Precedes/{e.get('idShort')}")
                       for e in sorted(_all(precedes_sm or {}, PRECEDES), key=lambda e: e.get("idShort", "")))
-        roles = self.roles(submodel, roles_sm) if roles_sm is not None else {}
+        roles = self.roles(at, roles_sm) if roles_sm is not None else {}
         graph = Graph(self.owner(submodel["id"]), submodel["id"], name, processes, edges, guards, roles=roles)
         _check(graph, {e.path: e for e in edges}, {p: e for p, e in zip(
             (f"{name}/Precedes/{e.get('idShort')}" for e in _all(precedes_sm or {}, PRECEDES)),
@@ -360,12 +369,11 @@ class _GraphReader(_Reader):
         from dataclasses import replace
         return replace(graph, findings=tuple(sorted(set(self.local), key=lambda f: (f.path, f.code))))
 
-    def edge(self, submodel: dict, element: dict, path: str) -> Edge:
-        name = submodel.get("idShort", "")
-        first, second = (self.in_collection(element.get(k), submodel, "Processes") for k in ("first", "second"))
+    def edge(self, at: tuple[str, str], name: str, element: dict, path: str) -> Edge:
+        first, second = (self.in_collection(element.get(k), at, "Processes") for k in ("first", "second"))
         outcome, condition = _one(element, OUTCOME), _one(element, CONDITION)
         outcome_iri = _keys(outcome.get("value"))[0]["value"] if outcome and _keys(outcome.get("value")) else None
-        guard = self.in_collection(condition.get("value"), submodel, "Guards") if condition else None
+        guard = self.in_collection(condition.get("value"), at, "Guards") if condition else None
         return Edge(path, f"{name}/Processes/{first}" if first else "", f"{name}/Processes/{second}" if second else "",
                     outcome=outcome_iri, condition=(f"{name}/Guards/{guard}" if guard else "") if condition else None)
 
@@ -378,11 +386,11 @@ class _GraphReader(_Reader):
         del self.findings[before:]
         return Terms(path, self._subjects(element, path), terms)
 
-    def role_name(self, reference: Optional[dict], submodel: dict) -> Optional[str]:
-        """The name of the role a model reference names (``Roles/<name>`` of ``submodel``), or None."""
-        return self.in_collection(reference, submodel, "Roles")
+    def role_name(self, reference: Optional[dict], at: tuple[str, str]) -> Optional[str]:
+        """The name of the role a model reference names (``Roles/<name>`` of the structure ``at``), or None."""
+        return self.in_collection(reference, at, "Roles")
 
-    def roles(self, submodel: dict, roles: dict) -> dict[str, Role]:
+    def roles(self, at: tuple[str, str], roles: dict) -> dict[str, Role]:
         found: dict[str, Role] = {}
         for role in _statements(roles):
             if _sid(role) != ROLE:
@@ -392,20 +400,20 @@ class _GraphReader(_Reader):
             found[name] = Role(
                 name, self.shell(kind.get("value")) if kind else None,
                 tuple(s for s in (self.shell(i.get("value")) for i in _statements(only or {})) if s),
-                tuple(r for r in (self.role_name(i.get("value"), submodel) for i in _statements(distinct or {})) if r))
+                tuple(r for r in (self.role_name(i.get("value"), at) for i in _statements(distinct or {})) if r))
         return found
 
-    def binding(self, submodel: dict, element: dict) -> Binding:
+    def binding(self, at: tuple[str, str], element: dict) -> Binding:
         """A process's Binding; a role it names that is not one of the roles leaves it unbound (``Graph.bound``)."""
         resource = _one(element, BINDING_RESOURCE)
-        role = (self.role_name(resource.get("value"), submodel) if resource else None) or ""
+        role = (self.role_name(resource.get("value"), at) if resource else None) or ""
         subjects = []
         for item in _statements(_one(element, BINDING_SUBJECTS) or {}):
             name = item.get("idShort", "")
             if _sid(item) != BINDING_SUBJECT or not (name.startswith("Subject_") and name[8:].isdigit()):
                 continue
             of, path = _one(item, SUBJECT_ROLE), _one(item, SUBJECT_PATH)
-            subjects.append((int(name[8:]), BoundSubject((self.role_name(of.get("value"), submodel) if of else None) or "",
+            subjects.append((int(name[8:]), BoundSubject((self.role_name(of.get("value"), at) if of else None) or "",
                                                           str(path.get("value")) if path and path.get("value") else None)))
         inputs = []
         for item in _statements(_one(element, BINDING_INPUTS) or {}):

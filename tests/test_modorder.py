@@ -13,7 +13,7 @@ import pytest
 
 from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
-from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, BtController, Checked, StoreUnits
+from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, PROCESS_STRUCTURES, BtController, Checked, StoreUnits
 from modorder.manager import Manager
 from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, SCHEDULED, Goal, OrderError, Sampling,
                             requested)
@@ -98,13 +98,15 @@ def ref(value: str) -> dict:
 
 
 def process(aas: FakeAas, process_id: str = PROCESS, status: str = "Draft", revision: str = "0", graph: bool = True,
-            product: str = PRODUCT):
+            product: str = PRODUCT, structures: tuple = ("Main",)):
     info = {"id": f"{process_id}/submodels/ProcessInformation", "idShort": "ProcessInformation",
             "semanticId": {"keys": [{"value": PROCESS_INFORMATION}]}, "submodelElements": [
                 {"idShort": "Product", "value": ref(product)}, {"idShort": "Line", "value": ref(LINE)},
                 {"idShort": "RecipeRevision", "value": revision}, {"idShort": "Status", "value": status}]}
-    structure = {"id": f"{process_id}/submodels/ProcessStructure", "idShort": "ProcessStructure",
-                 "semanticId": {"keys": [{"value": PROCESS_STRUCTURE}]}, "submodelElements": []}
+    structure = {"id": f"{process_id}/submodels/ProcessStructures", "idShort": "ProcessStructures",
+                 "semanticId": {"keys": [{"value": PROCESS_STRUCTURES}]},
+                 "submodelElements": [{"idShort": name, "semanticId": {"keys": [{"value": PROCESS_STRUCTURE}]}, "value": []}
+                                      for name in structures]}
     aas.add(process_id, info, *([structure] if graph else []))
     aas.shells[process_id]["assetInformation"] = {"assetType": "https://smartproductionlab.aau.dk/Process"}
 
@@ -184,6 +186,12 @@ def test_an_order_is_planned_on_its_lines_resources_its_products_and_free_parts(
 def test_bt_controller_runs_a_process_aas_that_holds_the_products_graph(aas):
     o = order(process=PROCESS)
     assert BtController("http://bt.test", aas).check(o).reasons == []
+
+
+def test_bt_controller_takes_a_process_aas_with_one_structure(aas):
+    process(aas, f"{PROCESS}TwoWays", structures=("OneFiller", "TwoFillers"))
+    (said,) = BtController("http://bt.test", aas).check(order(process=f"{PROCESS}TwoWays")).reasons
+    assert "holds 2 process structures" in said
 
 
 def test_what_stops_an_order_on_bt_controller_is_said(aas):
@@ -517,6 +525,19 @@ def test_a_resource_the_line_cannot_start_refuses_the_release(aas, monkeypatch):
     assert backend.calls == [] and backend.submitted == []
 
 
+def test_a_process_aas_that_changed_since_the_check_is_not_released(aas):
+    backend = FakeBackend()
+    backend.check = BtController("http://bt.invalid", aas).check
+    m = Manager(aas, backend, None)
+    m.submit({"product": PRODUCT, "quantity": 2, "process": PROCESS})
+    assert m.check(1).state == CHECKED
+    process(aas, structures=("Main", "TwoFillers"))
+    with pytest.raises(OrderError) as refused:
+        m.release(1)
+    assert "holds 2 process structures" in str(refused.value.reasons)
+    assert m.get(1).state == CHECKED and backend.submitted == []
+
+
 def test_the_products_an_order_can_name_are_the_product_type_aass(aas):
     aas.shells["https://example/product"] = {"id": "https://example/product", "idShort": "Vial",
                                              "displayName": [{"language": "en", "text": "Vial 2 mL"}],
@@ -567,6 +588,7 @@ def test_one_order_runs_at_a_time_and_a_refused_one_never_does(aas):
     aborted = m.abort(1)
     assert aborted.state == ABORTED and backend.calls == ["abort"] and aborted.outcome == "NotFulfilled"
     assert {t["status"] for t in aborted.tasks} == {"Aborted"}
+    backend.reasons = []
     assert m.release(2).state == RUNNING
 
 

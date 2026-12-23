@@ -185,6 +185,12 @@ class Manager:
                 raise OrderError(409, [f"{', '.join(busy)} still runs; one order at a time"])
             if self.recovering:
                 raise OrderError(409, [f"a deviation of {self.orders[self.recovering[0]].id_short} is being recovered"])
+            try:                                  # since it was Checked its Process AAS may have changed, or the form read
+                reasons = self.backend.check(order).reasons
+            except RuntimeError as e:
+                raise OrderError(503, [str(e)]) from e
+            if reasons:
+                raise OrderError(409, reasons)
             order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
             readiness = self._prepare(order)
             if readiness:

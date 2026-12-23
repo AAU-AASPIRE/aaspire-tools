@@ -70,15 +70,20 @@ def elements(submodel: dict) -> dict[str, dict]:
     return {e["idShort"]: e for e in submodel.get("submodelElements") or []}
 
 
-PROCESS_STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/2/0/Submodel"
+PROCESS_STRUCTURES = "https://smartproductionlab.aau.dk/ProcessStructures/1/0/Submodel"
+PROCESS_STRUCTURE = "https://smartproductionlab.aau.dk/ProcessStructure/3/0"            # one of them, a collection in it
 # Until bt-controller compiles each unit's tree from the graph (plan 4.14 step 7) it reads the tree from this submodel
 # (its AASClient::fetchBehaviourTree); a Process AAS holds the graph only (D41), so a planned order waits for step 7.
 
 
-def submodel_of(aas: AasServer, shell: dict, semantic_id: str) -> dict | None:
+def semantic_id(element: dict) -> str | None:
+    return ((element.get("semanticId") or {}).get("keys") or [{}])[0].get("value")
+
+
+def submodel_of(aas: AasServer, shell: dict, wanted: str) -> dict | None:
     for ref in shell.get("submodels") or []:
         sm = aas.get(f"submodels/{b64(ref['keys'][0]['value'])}")
-        if sm and ((sm.get("semanticId") or {}).get("keys") or [{}])[0].get("value") == semantic_id:
+        if sm and semantic_id(sm) == wanted:
             return sm
     return None
 
@@ -201,7 +206,7 @@ class BtController:
         return self._call("GET", "health")
 
     def check(self, order: Order) -> Checked:
-        """Whether bt-controller can run the order: its Process AAS holds a precedence graph (a ProcessStructure) of the
+        """Whether bt-controller can run the order: its Process AAS holds one precedence graph (in ProcessStructures) of the
         order's product, and the order asks for nothing the controller cannot take."""
         found = Checked(process=order.process)
         shell = self.aas.get(f"shells/{b64(order.process)}") if order.process else None
@@ -212,8 +217,13 @@ class BtController:
         product = reference_value(elements(info).get("Product")) if info else None
         if product not in (None, order.product):
             found.reasons.append(f"{order.process} is the process of {product}, not of {order.product}")
-        if submodel_of(self.aas, shell, PROCESS_STRUCTURE) is None:
-            found.reasons.append(f"{order.process} holds no precedence graph (ProcessStructure 2.0)")
+        structures = submodel_of(self.aas, shell, PROCESS_STRUCTURES)
+        if structures is None:
+            found.reasons.append(f"{order.process} holds no precedence graph (ProcessStructures 1.0): one planned before "
+                                 f"D77 is planned anew by an order that names no Process AAS")
+        elif len(ways := [e for e in structures.get("submodelElements") or [] if semantic_id(e) == PROCESS_STRUCTURE]) != 1:
+            found.reasons.append(f"{order.process} holds {len(ways)} process structures; bt-controller takes one, choosing "
+                                 f"between several is not built yet (D77)")
         if order.sampling.kind != "All":
             # bt-controller admits units it mints itself; it cannot yet take facts per unit (plan 4.16, gap 5).
             found.reasons.append("bt-controller cannot take sampled units yet (plan 4.16, gap 5): sampling All only")

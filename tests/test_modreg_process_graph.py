@@ -1,4 +1,4 @@
-"""modreg.projection on a process graph: aas-model's ProcessStructure read in PPRL's terms and checked by its SHACL rules.
+"""modreg.projection on a process graph: aas-model's ProcessStructures read in PPRL's terms and checked by its SHACL rules.
 
 The AAS says what its elements stand for by their supplemental semantic ids (css:Process, pprl:directlyPrecedes,
 pprl:until, ...); the projection's generic rules (05-concepts, 55-relations) state that, 60-process-graph and
@@ -27,11 +27,11 @@ from aas_model.submodel_templates.process_structure import precedes, role   # no
 from modreg.projection import CSS, ONTOLOGY, PPRL, project, vocabulary       # noqa: E402
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
-GRAPH = f"{AAS_ID}/submodels/ProcessStructure"
+GRAPH = f"{AAS_ID}/submodels/ProcessStructures/Main"
 
 
 def it(*path: str) -> URIRef:
-    """The #it of an element of the submodel; a bare name is a process of Processes."""
+    """The #it of an element of the structure; a bare name is a process of Processes."""
     if len(path) == 1:
         path = ("Processes", *path)
     return URIRef("/".join((GRAPH, *path)) + "#it")
@@ -105,18 +105,18 @@ def _variant(change):
 
 
 def _a_leaf_without_a_role(process):
-    process.process_structure.Processes.Process["Filling"].Binding = None
+    process.process_structures.ProcessStructure["Main"].Processes.Process["Filling"].Binding = None
 
 
 def _a_role_distinct_from_itself(process):
-    sid = process.process_structure.id
-    shuttle = process.process_structure.Roles.Role["Shuttle"]
+    sid = process.process_structures.id
+    shuttle = process.process_structures.ProcessStructure["Main"].Roles.Role["Shuttle"]
     shuttle.DistinctFrom = role("Shuttle", None, distinct_from=("Shuttle",), submodel_id=sid).DistinctFrom
 
 
 def _an_order_that_closes_a_cycle(process):
-    process.process_structure.Precedes.Precedes["ReleaseShuttle_OccupyShuttle"] = precedes(
-        "ReleaseShuttle", "OccupyShuttle", submodel_id=process.process_structure.id)
+    process.process_structures.ProcessStructure["Main"].Precedes.Precedes["ReleaseShuttle_OccupyShuttle"] = precedes(
+        "ReleaseShuttle", "OccupyShuttle", submodel_id=process.process_structures.id)
 
 
 @pytest.mark.parametrize("change, message", [
@@ -140,6 +140,18 @@ def test_a_role_with_neither_type_nor_only_does_not_conform():
             for child in node:
                 strip(child)
     assert any("Type or the instances" in m for m in violations(filling_slice(), strip))
+
+
+def test_a_join_and_the_whole_process_are_projected_per_structure():
+    """Fixture g06: Unload joins on All, Reject on Any; the whole process is the structure, not the submodel."""
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "aas-model" / "tests" / "fixtures" / "execution" / "g06-join" / "aas.json"
+    if not path.is_file():
+        pytest.skip("aas-model's fixtures are not here")
+    found = project([json.loads(path.read_text(encoding="utf-8"))], structure=False)
+    name = lambda node: str(node).removesuffix("#it").rsplit("/", 1)[-1]                                    # noqa: E731
+    assert {(name(s), str(o)) for s, o in found.subject_objects(PPRL.joinsOn)} == {("Unload", "All"), ("Reject", "Any")}
+    assert {name(s) for s in found.subjects(PPRL.hasSubProcess, None)} == {"Main"}
 
 
 def test_every_concept_the_process_aas_names_is_a_term_of_the_ontology():

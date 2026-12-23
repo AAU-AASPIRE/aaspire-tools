@@ -16,7 +16,7 @@ AAS_MODEL = Path(__file__).resolve().parents[2] / "aas-model"
 FIXTURES = AAS_MODEL / "tests" / "fixtures" / "execution"
 EXAMPLES = AAS_MODEL / "examples" / "aas"
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-P = "ProcessStructure/Processes"
+P = "ProcessStructures/Main/Processes"
 
 
 @pytest.fixture(scope="module")
@@ -79,9 +79,9 @@ def test_every_candidate_must_have_the_outcome():
     pump, other = "urn:pump", "urn:pump-2"
     from modplan.execution.graph import Graph
     dose, after = f"{P}/Dose", f"{P}/After"
-    graph = Graph("urn:process", "urn:process/submodels/ProcessStructure", "ProcessStructure",
+    graph = Graph("urn:process", "urn:process/submodels/ProcessStructures", "ProcessStructures/Main",
                   {dose: Process(dose, LAB + "Dosing", Binding("Pump")), after: Process(after, LAB + "Dosing", Binding("Last"))},
-                  (Edge("ProcessStructure/Precedes/Dose_After", dose, after, outcome=LAB + "Full"),),
+                  (Edge("ProcessStructures/Main/Precedes/Dose_After", dose, after, outcome=LAB + "Full"),),
                   roles={"Pump": Role("Pump", only=(pump, other)), "Last": Role("Last", only=(pump,))})
     wanted = LAB + "FillWeight"
     both = Reading((dosing(pump, wanted, ("Full",)), dosing(other, wanted, ("Full",))), (), (), ())

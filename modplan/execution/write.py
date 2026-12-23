@@ -1,13 +1,13 @@
 """The writer of the process graph: a ``Graph`` back into its Process AAS (aas-model's ``docs/execution-model.md``, section 17),
 so that what a planner made reaches the executors that read the AAS (D41).
 
-    env = write_graph(graph, environment, origin)      # the environment with its ProcessStructure rewritten
+    env = write_graph(graph, environment, origin)      # the environment with this structure rewritten
 
 The graph decides the structure (flat, D54): the Roles, the Processes with each one's Binding, and the Precedes, plain and
 guarded (D53; a Bindings submodel of before D53 that the AAS still has is removed). What it reads but does not hold whole
 is taken from the element it was read from, found through ``origin`` (a process's path in the graph to its path in the AAS,
 None for a process the AAS lacks; by default the same path): a process's RequiredCapability, Refines, display name and
-description, and the Guards' terms. Every model reference into the ProcessStructure that it copies is moved with the
+description, and the Guards' terms. Every model reference into the structure that it copies is moved with the
 process it names. A process new to the AAS is made from aas-model's classes; a Guard can only be copied, as the graph holds
 its terms as read, not as written.
 """
@@ -25,7 +25,7 @@ from basyx.aas.adapter.json import json_serialization
 from aas_model.submodel_templates import process_structure as ps
 
 from modplan.execution.graph import (
-    BINDING, BINDINGS, GUARD, GUARDS, JOIN, PRECEDES_SET, PROCESS, PROCESS_STRUCTURE, PROCESSES, REFINES, ROLES, Binding, Edge,
+    BINDING, BINDINGS, GUARD, GUARDS, JOIN, PRECEDES_SET, PROCESS, PROCESS_STRUCTURES, PROCESSES, REFINES, ROLES, Binding, Edge,
     Graph, Process, _all, _keys, _statements, read_graph,
 )
 from modplan.execution.read import _sid
@@ -34,18 +34,27 @@ _STRUCTURAL = {BINDING, JOIN}                     # what the graph decides whole
 
 
 def write_graph(graph: Graph, environment: dict, origin: Optional[dict] = None) -> dict:
-    """A copy of ``environment`` with the graph's ProcessStructure (the submodel ``graph.submodel``) written from ``graph``.
+    """A copy of ``environment`` with the graph's structure (``graph.structure`` in the ProcessStructures ``graph.submodel``)
+    written from ``graph``; the submodel's other structures stay as they are.
     ``origin`` maps a process's path to its path in ``environment`` (None: a process it lacks)."""
     env = copy.deepcopy(environment)
     origin = {path: path for path in graph.processes} if origin is None else origin
     submodels = env.setdefault("submodels", [])
     source = next((s for s in submodels if s.get("id") == graph.submodel), None)
-    if source is not None and _sid(source) != PROCESS_STRUCTURE:
-        raise ValueError(f"{graph.submodel} is not a ProcessStructure (2.0)")
-    if source is not None and source.get("idShort") != graph.name:
-        raise ValueError(f"the graph's paths start with {graph.name}, not {source.get('idShort')} ({graph.submodel})")
-    before = next((g for g in read_graph(environment).graphs if g.submodel == graph.submodel), None)
-    made = _Writer(graph, origin, source, before).structure(source)
+    if source is not None and _sid(source) != PROCESS_STRUCTURES:
+        raise ValueError(f"{graph.submodel} is not a ProcessStructures (1.0)")
+    if graph.name.count("/") != 1 or (source is not None and source.get("idShort") != graph.name.split("/")[0]):
+        raise ValueError(f"the graph's paths start with {graph.name}, not {(source or {}).get('idShort', 'ProcessStructures')}"
+                         f"/<structure> ({graph.submodel})")
+    before = next((g for g in read_graph(environment).graphs if (g.submodel, g.name) == (graph.submodel, graph.name)), None)
+    made = _structures(graph, source)
+    structures = made.setdefault("submodelElements", [])
+    n = next((i for i, e in enumerate(structures) if e.get("idShort") == graph.structure), None)
+    one = _Writer(graph, origin, structures[n] if n is not None else None, before).structure()
+    if n is None:
+        structures.append(one)
+    else:
+        structures[n] = one
     at = next((i for i, s in enumerate(submodels) if s.get("id") == made["id"]), None)
     if at is None:
         submodels.append(made)
@@ -56,6 +65,15 @@ def write_graph(graph: Graph, environment: dict, origin: Optional[dict] = None) 
         submodels.remove(old)
         _detach(env, graph.aas, old["id"])
     return env
+
+
+def _structures(graph: Graph, source: Optional[dict]) -> dict:
+    """The ProcessStructures submodel to write into: a copy of ``source``, or a new one without structures."""
+    if source is not None:
+        return copy.deepcopy(source)
+    from aas_pydantic import convert_model_to_submodel
+    empty = ps.ProcessStructures(id=graph.submodel, id_short=graph.name.split("/")[0])
+    return json.loads(json.dumps(convert_model_to_submodel(empty), cls=json_serialization.AASToJsonEncoder))
 
 
 def _bindings_of(env: dict, aas: str) -> list[dict]:
@@ -90,11 +108,13 @@ def _name(path: str) -> str:
 
 class _Writer:
     def __init__(self, graph: Graph, origin: dict, source: Optional[dict], before: Optional[Graph]):
-        self.graph, self.origin = graph, origin
+        self.graph, self.origin, self.source = graph, origin, source
         self.before: dict[str, Process] = before.processes if before is not None else {}
-        top = (source or {}).get("submodelElements") or []
+        top = _statements(source or {})
+        self.refs = dict(submodel_id=graph.submodel, structure=graph.structure)
         self.top = {_sid(e): e for e in top}
         prefix = f"{graph.name}/Processes/"
+        # (an ``origin`` in another structure is not copied from: that process is written new)
         self.sources = {prefix + e.get("idShort", ""): e for e in _all(self.top.get(PROCESSES) or {}, PROCESS)}
         self.moves: dict[str, set] = {}             # an old process's idShort -> the new ones made from it
         for new, old in origin.items():
@@ -109,27 +129,24 @@ class _Writer:
             return value
         value = {k: self.moved(v) for k, v in value.items()}
         keys = value.get("keys")
-        if (value.get("type") != "ModelReference" or not keys or len(keys) < 3 or keys[0].get("value") != self.graph.submodel
-                or keys[1].get("value") != "Processes" or keys[2].get("value") not in self.moves):
+        if (value.get("type") != "ModelReference" or not keys or len(keys) < 4 or [k.get("value") for k in keys[:3]]
+                != [self.graph.submodel, self.graph.structure, "Processes"] or keys[3].get("value") not in self.moves):
             return value
-        news = self.moves[keys[2]["value"]]
+        news = self.moves[keys[3]["value"]]
         if len(news) > 1:
-            raise ValueError(f"a reference to {keys[2]['value']}, which is written as {sorted(news)}: which is meant?")
-        return {**value, "keys": [*keys[:2], {**keys[2], "value": next(iter(news))}, *keys[3:]]}
+            raise ValueError(f"a reference to {keys[3]['value']}, which is written as {sorted(news)}: which is meant?")
+        return {**value, "keys": [*keys[:3], {**keys[3], "value": next(iter(news))}, *keys[4:]]}
 
-    # ── the ProcessStructure ───────────────────────────────────────────────────
+    # ── the structure ───────────────────────────────────────────────────
 
-    def structure(self, source: Optional[dict]) -> dict:
+    def structure(self) -> dict:
+        source = self.source
         if source is not None:
-            made = {k: copy.deepcopy(v) for k, v in source.items() if k != "submodelElements"}
-            kept = [self.moved(copy.deepcopy(e)) for e in source.get("submodelElements") or ()
+            made = {k: copy.deepcopy(v) for k, v in source.items() if k != "value"}
+            kept = [self.moved(copy.deepcopy(e)) for e in _statements(source)
                     if _sid(e) not in (ROLES, PROCESSES, PRECEDES_SET, GUARDS)]
         else:
-            from aas_pydantic import convert_model_to_submodel
-            empty = ps.ProcessStructure(id=self.graph.submodel)
-            made = json.loads(json.dumps(convert_model_to_submodel(empty), cls=json_serialization.AASToJsonEncoder))
-            made.pop("submodelElements", None)
-            kept = []
+            made, kept = _json(self.graph.structure, ps.ProcessStructure(id_short=self.graph.structure)), []
         elements = [*kept]
         if self.graph.roles:
             elements.append(self.roles())
@@ -137,7 +154,7 @@ class _Writer:
         elements.append(self.precedes())
         if self.graph.guards:
             elements.append(self.guards())
-        made["submodelElements"] = elements
+        made["value"] = elements
         return made
 
     def collection(self, name: str, cls, value: list) -> dict:
@@ -211,7 +228,7 @@ class _Writer:
             raise ValueError(f"{edge.path}: an edge whose processes or guard the graph does not have cannot be written")
         made = ps.precedes(_name(edge.first), _name(edge.second), when=edge.outcome,
                            condition=_name(edge.condition) if edge.condition is not None else None,
-                           submodel_id=self.graph.submodel)
+                           **self.refs)
         return _json(name, made.model_copy(update={"id_short": name}))
 
     def guards(self) -> dict:
@@ -226,15 +243,14 @@ class _Writer:
     # ── roles and bindings (D53) ───────────────────────────────────────────────
 
     def roles(self) -> dict:
-        sid = self.graph.submodel
-        return _json("Roles", ps.Roles(Role={name: ps.role(r.type, r.only, r.distinct_from, submodel_id=sid)
+        return _json("Roles", ps.Roles(Role={name: ps.role(r.type, r.only, r.distinct_from, **self.refs)
                                              for name, r in sorted(self.graph.roles.items())}))
 
     def binding(self, binding: Binding) -> dict:
         return _json("Binding", ps.binding(
             binding.role, {i: (s.role, s.path) for i, s in binding.subjects},
             [(i.name, i.variable, i.value if i.value is not None else _reference(i.source)) for i in binding.inputs],
-            submodel_id=self.graph.submodel))
+            **self.refs))
 
 
 def _reference(keys) -> ModelReference:

@@ -199,9 +199,9 @@ class Planner:
         process.validation.id = f"{process_id}/submodels/Validation"
         env = environment(process)
         identities = steps_of(product)
-        name = "ProcessStructure"
+        name = "ProcessStructures/Main"
         nodes = [s.node for s in steps.steps]
-        graph = Graph(process_id, f"{process_id}/submodels/{name}", name,
+        graph = Graph(process_id, f"{process_id}/submodels/ProcessStructures", name,
                       {f"{name}/Processes/{n}": Node(f"{name}/Processes/{n}", s.required[0] if s.required else None,
                                                       None, identities.get(n))
                        for n, s in zip(nodes, steps.steps)},
