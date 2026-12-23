@@ -92,7 +92,11 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
     runtimes = []
-    for path in args.specs:
+    paths = [p for given in args.specs                           # a * itself: PowerShell does not expand it
+             for p in (sorted(given.parent.glob(given.name)) if "*" in given.name else [given])]
+    if not paths:
+        parser.error(f"no spec matches {' '.join(map(str, args.specs))}")
+    for path in paths:
         spec = load(path)
         if args.live is None:
             points = SimPoints(spec, args.speed)

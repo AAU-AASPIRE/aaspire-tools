@@ -115,9 +115,10 @@ def library_specs() -> list[Path]:
 
 
 def spec_file(name: str) -> Path:
-    """A module's specification by its file name: the cell's, else a test module's."""
-    path = SPECS / f"{name}.yaml"
-    return path if path.exists() else LIBRARY_SPECS / f"{name}.yaml"
+    """A module's specification by its file name: the cell's (a Python module's in ``python/``), else a
+    test module's."""
+    found = (folder / f"{name}.yaml" for folder in (SPECS, SPECS / "python"))
+    return next((path for path in found if path.exists()), LIBRARY_SPECS / f"{name}.yaml")
 
 
 __all__ = ["ModuleSpec", "generate", "generate_library", "load", "manifest_path", "project_dir", "spec_file",

@@ -31,7 +31,7 @@ import sys
 import time
 
 from iec61499_mgmt.protocol import Client, Command, ManagementError
-from modgen import SPECS, load, specs
+from modgen import load, spec_file, specs
 
 from . import desired
 from .project import write_project
@@ -109,7 +109,7 @@ def endpoint(args, cand: Candidate | None) -> tuple[str, int]:
 def spec_path(arg: str) -> Path:
     """A module spec given as a file, or by its name among the cell's specs (``filling``)."""
     path = Path(arg)
-    return path if path.exists() or path.suffix else SPECS / f"{arg}.yaml"
+    return path if path.exists() or path.suffix else spec_file(arg)
 
 
 def chosen(args) -> Candidate | None:
