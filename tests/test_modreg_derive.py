@@ -104,7 +104,7 @@ def test_a_skill_described_in_the_aas_gets_a_capability_of_its_own(delivered):
     double = found["Filling_DoubleDose"]
     assert marks(double, "Capability") == {"CapabilityRoleQualifier/Offered": "true", "Derived": "true",
                                            "Availability": "AfterReconfiguration"}
-    assert {"ConditionSet", "EffectSet", "Subjects"} <= relations(double) and "ConstraintSet" not in relations(double)
+    assert {"ConditionSet", "EffectSet"} <= relations(double) and "SubjectSet" in {c["idShort"] for c in double["value"]} and "ConstraintSet" not in relations(double)
     facts = {c["idShort"] for c in next(c for c in double["value"] if c["idShort"] == "PropertySet")["value"]}
     # The facts and what it sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
     assert facts == {"ContainerType", "GraspDiameter", "AbsoluteFillError", "FillVolume"}
@@ -120,7 +120,7 @@ def test_a_capability_written_by_hand_stays_and_one_no_skill_offers_goes(deliver
     by_hand, gone = copy.deepcopy(boxes[0]), copy.deepcopy(boxes[0])
     for box in (by_hand, gone):                               # written by hand: its terms refer to the capability they were copied from
         relations = next(c for c in box["value"] if c["idShort"] == "CapabilityRelations")
-        relations["value"] = [r for r in relations["value"] if r["idShort"] not in ("Subjects", "ConditionSet", "EffectSet", "Duration")]
+        relations["value"] = [r for r in relations["value"] if r["idShort"] not in ("ConditionSet", "EffectSet", "Duration")]
     by_hand["idShort"] = "Weighing"
     capability = next(c for c in by_hand["value"] if c["idShort"] == "Capability")
     capability["supplementalSemanticIds"][0]["keys"][0]["value"] = f"{BASE}/semantics/Weighing"
@@ -161,7 +161,7 @@ def test_a_module_derives_what_it_was_described_with(name):
     found = capability_set(capabilities(module, components))
     assert found == capability_set(module)
     for box in found.values():                                    # effects and conditions, no ConstraintSet
-        assert {"ConditionSet", "EffectSet", "Subjects"} <= relations(box) and "ConstraintSet" not in relations(box)
+        assert {"ConditionSet", "EffectSet"} <= relations(box) and "SubjectSet" in {c["idShort"] for c in box["value"]} and "ConstraintSet" not in relations(box)
 
 
 def test_the_ranges_a_skill_reaches_follow_the_effects_of_its_capabilities():

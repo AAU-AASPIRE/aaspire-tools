@@ -288,7 +288,7 @@ def test_a_fluent_as_the_operand_is_the_state_of_another_property_or_subject(fil
     other = copy.deepcopy(first)
     other["idShort"] = "Term_01"
     subject = next(c for c in other["value"] if c["idShort"] == "Subject")
-    subject["value"]["keys"][-1]["value"] = "1"                                 # the unit of the product
+    subject["value"]["keys"][-1]["value"] = "Unit"                              # the unit of the product
     relation["value"] = [first, other]
     dosing = read(changed[0], changed[1:]).capabilities["Dosing"]
     constraint = dosing.pre[0]

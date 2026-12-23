@@ -15,7 +15,7 @@ from aas_model.constants import LAB
 from aas_model.submodel_templates.execution import (
     SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionSubject, FormulaOperand, InvariantTerms, OneOfEffects, Outcome,
     OutcomeCondition, PreTerms,
-    RequirementSubject, SubjectElement, Subjects, TermValue, TermValueReference, condition, effect, fluent, individual,
+    RequirementSubject, SubjectElement, SubjectSet, TermValue, TermValueReference, condition, effect, fluent, individual,
     name_capability_terms, type_element, type_reference,
 )
 from aas_model.product_template.asset import LiquidProduct
@@ -91,7 +91,7 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
             if said(f"{LAB}{classifier}"):
                 continue
             iri = f"{LAB}{result}"
-            required = subject(RequirementSubject.of(iri, display_name={"en": f"Required {result}"}),
+            required = subject(f"Required{result}", RequirementSubject.of(iri, display_name={"en": f"Required {result}"}),
                                lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)
             put(OneOfEffects(description=f"{classifier} of the {result}", outcome={
                 outcome: Outcome(supplemental_semantic_ids=[f"{LAB}{outcome}"],
@@ -199,23 +199,24 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     from .capabilities import vocabulary
     composite = spec.composites[composite_name]
     relations = container.CapabilityRelations
-    if relations.Subjects is None:
-        relations.Subjects = Subjects(value=[ExecutionSubject(display_name={"en": "This module"}, description="The resource owning the capability.",
-                                                              value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),)))])
-    subjects = relations.Subjects.value
+    if container.SubjectSet is None:
+        container.SubjectSet = SubjectSet.of(Resource=ExecutionSubject(
+            display_name={"en": "This module"}, description="The resource owning the capability.",
+            value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))))
+    subjects = container.SubjectSet.SubjectContainer
 
-    def subject(made, same) -> ModelReference:
-        index = next((i for i, s in enumerate(subjects) if same(s)), None)
-        if index is None:
-            subjects.append(made)
-            index = len(subjects) - 1
-        return path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "CapabilityRelations"),
-                    ("SubmodelElementList", "Subjects"), ("ReferenceElement", str(index)))
+    def subject(name: str, made, same) -> ModelReference:
+        """The subject ``same`` finds, else ``made`` added as ``name``."""
+        found = next((n for n, s in subjects.items() if same(s.Subject)), None)
+        if found is None:
+            subjects.update(SubjectSet.of(**{name: made}).SubjectContainer)
+            found = name
+        return path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "SubjectSet"), (SMC, found))
 
     unit_type = type_reference(UNIT_TYPE)
-    unit = lambda: subject(ExecutionSubject(display_name={"en": "Unit of the product"}, description="A unit of a product.",  # noqa: E731
+    unit = lambda: subject("Unit", ExecutionSubject(display_name={"en": "Unit of the product"}, description="A unit of a product.",  # noqa: E731
                                             value=unit_type), lambda s: s.value == unit_type)
-    occupant = lambda: subject(ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.",  # noqa: E731
+    occupant = lambda: subject("Task", ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.",  # noqa: E731
                                                 value=TASK_REF), lambda s: s.value == TASK_REF)
 
     # The properties with a value of the capabilities the composite's steps realize, and which of them each input is handed to.
@@ -246,7 +247,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     found = bind(meanings, unit_knowledge(), requirements(cls), properties, preferred, vocabulary().narrower,
                  framed={meanings[name] for name in axis if meanings[name] in FRAMED})
     carrier_type = type_reference(CARRIER_TYPE)
-    carrier = lambda: subject(ExecutionSubject(display_name={"en": "Shuttle holding it"}, description="A carrier.",  # noqa: E731
+    carrier = lambda: subject("Shuttle", ExecutionSubject(display_name={"en": "Shuttle holding it"}, description="A carrier.",  # noqa: E731
                                                value=carrier_type),
                               lambda s: s.value == carrier_type)
     variable = lambda name: ModelReference(key=(*skill_start(composite_name), Key(type_="Property", value=name)))  # noqa: E731
@@ -256,7 +257,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
         if source.kind == "unit":
             inputs.append((variable(name), fluent(iri, unit())))
         elif source.kind == "requirement":
-            inputs.append((variable(name), subject(RequirementSubject.of(iri, display_name={"en": f"Required {source.meaning}"}),
+            inputs.append((variable(name), subject(f"Required{source.meaning}", RequirementSubject.of(iri, display_name={"en": f"Required {source.meaning}"}),
                                                    lambda s, iri=iri: isinstance(s, RequirementSubject) and s.value.key[0].value == iri)))
         elif source.kind == "frames":
             if name not in axis:                    # the meaning is framed, but this input is handed to no one axis
@@ -294,8 +295,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
                                                 ("Range", "Value"))))
     # The module takes the call only from its occupant, the task the Session names: it serves the task throughout (Occupying,
     # D35, D50). The call failed where it answers an error code.
-    this = path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"),
-                ("ReferenceElement", "0"))
+    this = path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "SubjectSet"), (SMC, "Resource"))
     serves = condition(f"{LAB}OccupiedBy", this, "eq", occupant(), description="Serves the task")
     sets = relations.ConditionSet or ConditionSet()
     held = sets.Invariant or InvariantTerms()
@@ -317,4 +317,4 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             if not any(t == term for t in pre.term.values()):
                 pre.term[f"Term_{len(pre.term):02d}"] = term
         sets.Pre, relations.ConditionSet = pre, sets
-    name_capability_terms(relations)                # what was added after the build: named as the validator names terms
+    name_capability_terms(relations, container.SubjectSet)                # what was added after the build: named as the validator names terms

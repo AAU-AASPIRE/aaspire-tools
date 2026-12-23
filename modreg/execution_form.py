@@ -17,7 +17,7 @@ in the capability's CapabilityRelations:
 - a property that is the rate of what an End effect changes (lab:rateOf): the Rate of that effect;
 - a primitive's Completion After: the Duration, a Value or a Formula over the skill's parameters.
 
-Who a term is about is a **subject** of the capability (its Subjects): the component's own AAS for its state, another
+Who a term is about is a **subject** of the capability (its SubjectSet): the component's own AAS for its state, another
 component's AAS for the state of that one, the LiquidProduct type for a property of the unit being processed (draft 10). A name of a constraint
 that is a state (`LinearAxisPosition`, `ContentVolume`) is a (subject, meaning) of the new; a formula keeps its
 text, the names becoming the indexes `$0`, `$1`, ... of its Arguments (draft 7), each an item with the spec's name as its display name that
@@ -39,7 +39,7 @@ import re
 
 from aas_model.submodel_templates.execution import (
     ConditionSet, DuringTerms, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, FormulaOperand, InvariantTerms, PreTerms, Rate,
-    StateEffect, SubjectElement, Subjects, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
+    StateEffect, SubjectElement, SubjectSet, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
     OccupantSubject, type_element, type_reference,
 )
 from aas_model.submodel_templates.knowledge import Knowledge, StateVariable, StateVariableCardinality, StateVariableValueType
@@ -149,21 +149,22 @@ class Form:
     def __init__(self, box, spec, own: str | None, skill: str | None, decl: Skill | None, execution: Execution):
         self.box, self.spec, self.own, self.skill, self.decl, self.execution = box, spec, own, skill, decl, execution
         self.states: dict[str, tuple[str, str]] = {}          # a name a constraint uses that is a state -> (subject, meaning)
-        self.subjects: list[ExecutionSubject] = []
-        self.index: dict[str, int] = {}
+        self.subjects: dict[str, ExecutionSubject] = {}       # by the name of each in the SubjectSet
+        self.named: dict[str, str] = {}                       # a subject (SELF, UNIT, an item) -> its name there
         self.pre: list = []
         self.invariant: list = []
         self.during: list = []
         self.end: list = []
+        self.subject_set: SubjectSet | None = None            # written by `finish`, where the capability states anything
         self.subject(SELF)                                    # the capability's own resource is always the first
 
     # -- subjects ---------------------------------------------------------------------------
 
-    def subject(self, key: str) -> int:
-        """The index of the subject `key` (SELF, UNIT, or the item of a component), adding it if it is new."""
+    def subject(self, key: str) -> str:
+        """The name of the subject `key` (SELF, UNIT, or the item of a component), adding it if it is new."""
         if key == self.own:
             key = SELF
-        if key not in self.index:
+        if key not in self.named:
             # Always the base class and its value stated (not SelfSubject's default `{aas_id}`, nor UnitSubject's): a profile keeps
             # only what differs from the class, and could not tell the subjects' classes apart.
             if key == SELF:
@@ -180,9 +181,9 @@ class Form:
                     raise ValueError(f"{self.box.name}: {key} is no component of the module (no skill moves it), so it has no AAS to be a subject")
                 made = ExecutionSubject(display_name={"en": words(key).capitalize()}, value=ModelReference(key=(
                     Key(type_="AssetAdministrationShell", value=component_identity(self.spec, key)[1]),)))
-            self.index[key] = len(self.subjects)
-            self.subjects.append(made)
-        return self.index[key]
+            self.named[key] = {SELF: "Resource", UNIT: "Unit"}.get(key, key)
+            self.subjects[self.named[key]] = made
+        return self.named[key]
 
     def element_of(self, key: str, prop: str) -> ModelReference:
         """The state variable `prop` of the subject `key`: in the unit's Type AAS, or in the fixed subject's own AAS (where `declare`
@@ -195,8 +196,7 @@ class Form:
                                    Key(type_=SMC, value="Knowledge"), Key(type_=SMC, value=prop)))
 
     def subject_ref(self, key: str) -> ModelReference:
-        return self.box.at((SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"),
-                           ("ReferenceElement", str(self.subject(key))))
+        return self.box.at((SMC, "SubjectSet"), (SMC, self.subject(key)))
 
     def state(self, name: str, subject: str, meant: str | None, point: str | None = None) -> None:
         """The name `name` of a constraint is the property `meant` of `subject`; `point`: the data point that is its value (the module
@@ -314,8 +314,8 @@ class Form:
         return ExecutionDuration(**formula_fields(operand))
 
     def finish(self) -> dict:
-        """The Subjects, ConditionSet, EffectSet and Duration of the capability, as fields of its CapabilityRelations (none for
-        what it does not state)."""
+        """The ConditionSet, EffectSet and Duration of the capability, as fields of its CapabilityRelations (none for what it does
+        not state); ``subject_set`` then holds their subjects."""
         duration = self.duration()
         if not (self.pre or self.invariant or self.during or self.end or duration is not None):
             return {}
@@ -323,7 +323,7 @@ class Form:
 
         def terms(held, kind):
             return kind(term={f"Term_{i:02d}": term for i, term in enumerate(held)}) if held else None
-        found = {"Subjects": Subjects(value=self.subjects)}
+        found, self.subject_set = {}, SubjectSet.of(**self.subjects)
         if self.pre or self.invariant:
             found["ConditionSet"] = ConditionSet(Pre=terms(self.pre, PreTerms), Invariant=terms(self.invariant, InvariantTerms))
         if self.during or self.end:

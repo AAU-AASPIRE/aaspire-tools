@@ -145,7 +145,7 @@ def _capability_description():
          "qualifiers": [{"type": "Learnable", "valueType": "xs:boolean", "value": "true"}] if learnable else []}]}
     path = [("Submodel", CD), ("SubmodelElementCollection", "AuxiliaryCapabilities"),
             ("SubmodelElementCollection", "MoveToPosition"), ("SubmodelElementCollection", "CapabilityRelations")]
-    subject = lambda i: _ref(*path, ("SubmodelElementList", "Subjects"), ("SubmodelElementCollection", str(i)))
+    subject = lambda i: _ref(*path[:-1], ("SubmodelElementCollection", "SubjectSet"), ("SubmodelElementCollection", ("Resource", "Place")[i]))
     own = lambda name: _ref(("Submodel", CD), ("SubmodelElementCollection", "AuxiliaryCapabilities"),
                             ("SubmodelElementCollection", "MoveToPosition"), ("SubmodelElementCollection", "PropertySet"),
                             ("SubmodelElementCollection", name), ("Property", "Value"))
@@ -162,6 +162,8 @@ def _capability_description():
     move = {"idShort": "MoveToPosition", "modelType": "SubmodelElementCollection", "value": [
         {"idShort": "PropertySet", "modelType": "SubmodelElementCollection", "value": [
             prop("Speed", "500.0", True), prop("Acceleration", "2000.0", False), prop("CallOverhead", "0.5", True)]},
+        {"idShort": "SubjectSet", "modelType": "SubmodelElementCollection", "value": [
+            {"idShort": name, "modelType": "SubmodelElementCollection", "value": []} for name in ("Resource", "Place")]},
         {"idShort": "CapabilityRelations", "modelType": "SubmodelElementCollection", "value": [
             {"idShort": "Duration", "modelType": "SubmodelElementCollection", "value": [formula]}]}]}
     loading = {"idShort": "Loading", "modelType": "SubmodelElementCollection", "value": []}

@@ -787,7 +787,7 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
         call = at(control, name, "CapabilityRelations", "SkillInvocation")
         [sent] = children(at(call, "Inputs"))
         assert at(sent, "Variable")["value"]["keys"][1]["value"] == skill
-        assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "3"          # the task, as its IRI (D50)
+        assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "Task"        # the task, as its IRI (D50)
         assert not sent.get("supplementalSemanticIds")                                # no uuid conversion
         assert at(call, "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
     filling = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling", "CapabilityRelations")

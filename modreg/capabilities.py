@@ -6,7 +6,7 @@ offered ones composed of them (``composition``); and the constraints of every ca
 A capability's conditions and effects are what the vocabulary says of its class wherever it is used and, for a
 component's capability, what the module spec says holds on this module (a skill's ``capability``:
 named values, conditions on another item's state). They are written in the execution model (``execution_form``,
-docs/execution-model.md): Subjects, ConditionSet, EffectSet and Duration in the capability's CapabilityRelations, no state
+docs/execution-model.md): ConditionSet, EffectSet and Duration in the capability's CapabilityRelations, no state
 among its properties, and the states declared in the Knowledge of their subject's AAS. What stays in the ConstraintSet (a
 BasicConstraint about a property of the capability, IDTA 02020) is what is for matching: a requirement on the capability's own
 properties alone, never a state (rule ``constraint.state``).
@@ -20,7 +20,7 @@ from aas_model.constants import LAB
 from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
 from aas_model.resource_template.operational import ready_for_production
 from aas_model.submodel_templates.execution import (
-    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, Subjects, TermValue,
+    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, SubjectSet, TermValue,
     condition, effect, name_capability_terms, type_reference,
 )
 from aas_pydantic import Capability, Key, ModelReference, Qualifier
@@ -76,7 +76,7 @@ class Container:
         self.form = Form(self, spec, own, skill, decl, execution)
 
     def relations(self) -> dict:
-        """The fields of the CapabilityRelations the execution model adds: Subjects, ConditionSet, EffectSet, Duration."""
+        """The fields of the CapabilityRelations the execution model adds: ConditionSet, EffectSet, Duration."""
         return self.form.finish()
 
     def at(self, *steps: tuple[str, str]) -> ModelReference:
@@ -242,10 +242,11 @@ def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, c
         description=f"{voc.label(cls) or cls} of {item}, realized by {skill}",
         qualifiers=[Qualifier(type_="CapabilityRoleQualifier/NotAssigned", value="true", semantic_id=NOT_ASSIGNED, kind="ConceptQualifier")])
     realized = model.RealizedBySkill(id_short="RealizedBy", first=box.at(("Capability", "Capability")), second=path(SKILLS, (SMC, skill)))
+    relations = box.relations()
     return model.ModuleCapabilityContainer(
-        id_short=cls, Capability=capability, PropertySet=box.property_set(),
+        id_short=cls, Capability=capability, SubjectSet=box.form.subject_set, PropertySet=box.property_set(),
         CapabilityRelations=model.ModuleCapabilityRelations(id_short="CapabilityRelations", CapabilityRealizedBy={"RealizedBy": realized},
-                                                            ConstraintSet=box.constraint_set(), **box.relations()))
+                                                            ConstraintSet=box.constraint_set(), **relations))
 
 
 def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, cls: str, execution: Execution) -> None:
@@ -264,7 +265,8 @@ def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, c
         container.CapabilityRelations.ConstraintSet = box.constraint_set()
     for field, found in box.relations().items():
         setattr(container.CapabilityRelations, field, found)
-    name_capability_terms(container.CapabilityRelations)             # set after the build, so the validator that names the terms did not run
+    container.SubjectSet = box.form.subject_set or container.SubjectSet
+    name_capability_terms(container.CapabilityRelations, container.SubjectSet)             # set after the build, so the validator that names the terms did not run
 
 
 def module_control() -> model.ModuleCapabilitySet:
@@ -275,28 +277,26 @@ def module_control() -> model.ModuleCapabilitySet:
     shuttle (D39)."""
     def container(name: str, skill: str, carrier: str, unit: str, pre, end) -> model.ModuleCapabilityContainer:
         at = lambda *steps: path(CAPABILITIES, (SMC, MODULE_CONTROL), (SMC, name), *steps)                   # noqa: E731
-        subject = lambda i: at((SMC, "CapabilityRelations"), ("SubmodelElementList", "Subjects"), ("ReferenceElement", str(i)))  # noqa: E731
+        subject = lambda s: at((SMC, "SubjectSet"), (SMC, s))                                                  # noqa: E731
         start = lambda v: ModelReference(key=(*skill_start(skill), Key(type_="Property", value=v)))           # noqa: E731
-        this, shuttle, held, task = subject(0), subject(1), subject(2), subject(3)
+        this, shuttle, held, task = (subject(s) for s in ("Resource", "Shuttle", "Unit", "Task"))
+        subjects = SubjectSet.of(
+            Resource=ExecutionSubject(display_name={"en": "This module"}, description="The resource owning the capability.",
+                                      value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))),
+            Shuttle=ExecutionSubject(display_name={"en": carrier}, description="A carrier.", value=type_reference("Shuttle")),
+            Unit=ExecutionSubject(display_name={"en": unit}, description="A unit of a product.", value=type_reference(UNIT_TYPE)),
+            Task=ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.", value=TASK_REF))
         relations = model.ModuleCapabilityRelations(
             id_short="CapabilityRelations",
             CapabilityRealizedBy={"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=at(("Capability", "Capability")),
                                                                       second=path(SKILLS, (SMC, skill)))},
-            Subjects=Subjects(value=[
-                ExecutionSubject(display_name={"en": "This module"}, description="The resource owning the capability.",
-                                 value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))),
-                ExecutionSubject(display_name={"en": carrier}, description="A carrier.", value=type_reference("Shuttle")),
-                ExecutionSubject(display_name={"en": unit}, description="A unit of a product.", value=type_reference(UNIT_TYPE)),
-                ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.",
-                                 value=TASK_REF)]),
             ConditionSet=ConditionSet(Pre=PreTerms(term={f"Term_{i:02d}": t for i, t in enumerate(pre(this, shuttle, held, task))})),
             EffectSet=EffectSet(End=EndTerms(term={f"Term_{i:02d}": t for i, t in enumerate(end(this, shuttle, held, task))})),
             Duration=ExecutionDuration(Value=TermValue(value="2.0", value_type="xs:double")),      # nominal, s
             SkillInvocation=SkillInvocation.of([(start("Session"), task)], error_code=start("ErrorID")))
-        name_capability_terms(relations)
         capability = Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[f"{LAB}{name}"],
                                 display_name={"en": name}, description=f"{name}, realized by {skill}")
-        return model.ModuleCapabilityContainer(id_short=name, Capability=capability, CapabilityRelations=relations)
+        return model.ModuleCapabilityContainer(id_short=name, Capability=capability, SubjectSet=subjects, CapabilityRelations=relations)
 
     occupying = container(
         "Occupying", "Occupy", "Delivering shuttle", "Unit received",

@@ -92,6 +92,7 @@ class Aas:
         if element is None:
             return None
         found = Authored(sid, path)
+        subjects = [e.get("idShort") for e in children(child(element, "SubjectSet") or {})]       # by name (D75)
         element = child(child(element, "CapabilityRelations") or {}, "Duration")
         if element is None:
             return found    # no Duration authored (a Rate says it, or nothing): learned as a Value
@@ -104,8 +105,9 @@ class Aas:
                 first = (argument.get("first") or {}).get("keys") or []
                 second = argument.get("second") or {}
                 meanings = [s["keys"][0]["value"] for s in argument.get("supplementalSemanticIds") or []]
-                if len(first) >= 2 and first[-2].get("value") == "Subjects":
-                    found.arguments.append(Argument(int(first[-1]["value"]), meanings[0] if meanings else None,
+                if len(first) >= 2 and first[-2].get("value") in ("Subjects", "SubjectSet"):
+                    name = first[-1]["value"]
+                    found.arguments.append(Argument(int(name) if name.isdigit() else subjects.index(name), meanings[0] if meanings else None,
                                                     None, False, second))
                 else:
                     read = self.element(second.get("keys") or [])

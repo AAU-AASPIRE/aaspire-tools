@@ -1,7 +1,7 @@
 """The reader of the execution model: an AAS environment (the JSON a server or a file gives, several AASs and submodels) into
 the capabilities, goals and knowledge of ``docs/execution-model.md``, as the typed reading of ``model``.
 
-What an element is, is its semanticId (section 2): a capability is a container whose CapabilityRelations hold Subjects,
+What an element is, is its semanticId (section 2): a capability is a container with a SubjectSet, or whose CapabilityRelations hold Subjects,
 a ConditionSet or an EffectSet, a goal is the submodel with the Goal's semanticId, a declaration an SMC with the
 Knowledge's; nothing is found by idShort but the names of a formula's Arguments. References are resolved inside the
 environment: a subject by its index, a quantifier's variable by containment, an Operation's variable by passing through
@@ -169,7 +169,7 @@ class _Context:
     submodel: str
     aas: str
     subjects: str = ""
-    subject_count: int = 0
+    subject_names: tuple = ()                               # what a reference names each by: its index in Subjects, its name in a SubjectSet
     variables: frozenset = frozenset()                      # the paths of every quantifier variable here
     scope: dict = field(default_factory=dict)               # the paths of those that enclose, with their numbers
     declared: int = 0
@@ -310,7 +310,8 @@ class _Reader:
             return
         relations = _find(element, CAPABILITY_RELATIONS)
         if relations is not None and any(child.get("modelType") == "Capability" for child in _children(element)):
-            if any(_find(relations, sid) for sid in (c.EXECUTION_SUBJECTS, c.EXECUTION_CONDITION_SET, c.EXECUTION_EFFECT_SET)):
+            if _find(element, c.EXECUTION_SUBJECT_SET) or any(
+                    _find(relations, sid) for sid in (c.EXECUTION_SUBJECTS, c.EXECUTION_CONDITION_SET, c.EXECUTION_EFFECT_SET)):
                 capabilities.append(self._capability(submodel, element, relations, path))
             return
         if _sid(element) == c.VARIABLES_KNOWLEDGE:
@@ -330,9 +331,24 @@ class _Reader:
 
     # ── capabilities and goals ───────────────────────────────────────────────
 
-    def _context(self, submodel: dict, scope: dict, scope_path: str) -> _Context:
+    @staticmethod
+    def _held_subjects(scope: dict, scope_path: str, container: Optional[dict] = None, path: str = "") -> tuple[str, list]:
+        """The path of what holds the subjects of ``scope``, and each: the name a reference has for it, the element its display
+        name is on, the ReferenceElement. A capability's are in the SubjectSet of its ``container`` (at ``path``), by name (D75),
+        or like any other scope's in its Subjects, by index."""
+        held = _find(container, c.EXECUTION_SUBJECT_SET) if container is not None else None
+        if held is not None:
+            return f"{path}/{held.get('idShort')}", [
+                (_named(item, i), item, _find(item, c.EXECUTION_SUBJECT) or {})
+                for i, item in enumerate(_children(held)) if _sid(item) == c.EXECUTION_SUBJECT_CONTAINER]
+        listed = _find(scope, c.EXECUTION_SUBJECTS)
+        if listed is None:
+            return "", []
+        return f"{scope_path}/{listed.get('idShort')}", [(str(i), item, item) for i, item in enumerate(_children(listed))]
+
+    def _context(self, submodel: dict, scope: dict, scope_path: str, container: Optional[dict] = None, path: str = "") -> _Context:
         """The context of the capability (or goal) whose elements are ``scope`` at ``scope_path``."""
-        subjects = _find(scope, c.EXECUTION_SUBJECTS)
+        at, subjects = self._held_subjects(scope, scope_path, container, path)
         variables: set[str] = set()
 
         def walk(element: dict, path: str) -> None:
@@ -343,18 +359,14 @@ class _Reader:
                 walk(child, child_path)
 
         walk(scope, scope_path)
-        return _Context(submodel["id"], self.owner(submodel["id"]),
-                        f"{scope_path}/{subjects.get('idShort')}" if subjects else "",
-                        len(_children(subjects)) if subjects else 0, frozenset(variables))
+        return _Context(submodel["id"], self.owner(submodel["id"]), at, tuple(name for name, _, _ in subjects), frozenset(variables))
 
-    def _subjects(self, scope: dict, scope_path: str) -> tuple:
-        element = _find(scope, c.EXECUTION_SUBJECTS)
-        if element is None:
-            return ()
+    def _subjects(self, scope: dict, scope_path: str, container: Optional[dict] = None, container_path: str = "") -> tuple:
+        at, held = self._held_subjects(scope, scope_path, container, container_path)
         found = []
-        for i, item in enumerate(_children(element)):
-            path = f"{scope_path}/{element.get('idShort')}/{i}"
-            name = _english(item)
+        for key, labelled, item in held:
+            path = f"{at}/{key}"
+            name = _english(labelled)
             if name is None:
                 self.report("structure.subject-name", path)
             name = name or ""
@@ -376,8 +388,8 @@ class _Reader:
 
     def _capability(self, submodel: dict, container: dict, relations: dict, path: str) -> Capability:
         relations_path = f"{path}/{relations.get('idShort')}"
-        context = self._context(submodel, relations, relations_path)
-        subjects = self._subjects(relations, relations_path)
+        context = self._context(submodel, relations, relations_path, container, path)
+        subjects = self._subjects(relations, relations_path, container, path)
         phases: dict[str, tuple] = {name: () for _, name in CONDITION_PHASES + EFFECT_PHASES}
         for parent_id, table, mode in ((c.EXECUTION_CONDITION_SET, CONDITION_PHASES, "condition"),
                                        (c.EXECUTION_EFFECT_SET, EFFECT_PHASES, "effect")):
@@ -785,8 +797,8 @@ class _Reader:
             if target.text in context.variables:
                 return "scope", None
             parent, _, last = target.text.rpartition("/")
-            if parent == context.subjects and last.isdigit() and int(last) < context.subject_count:
-                return "ok", SubjectRef(int(last))
+            if parent == context.subjects and last in context.subject_names:
+                return "ok", SubjectRef(context.subject_names.index(last))
         return "other", None
 
     def _subject(self, element: dict, path: str, context: _Context):
@@ -811,7 +823,7 @@ class _Reader:
         kind, reference = self._classify(target, context)
         if kind == "ok":
             return reference
-        if kind == "scope" or (len(target.nodes) > 1 and _sid(target.nodes[-2]) == c.EXECUTION_SUBJECTS):
+        if kind == "scope" or (len(target.nodes) > 1 and _sid(target.nodes[-2]) in (c.EXECUTION_SUBJECTS, c.EXECUTION_SUBJECT_SET)):
             self.report("reference.scope" if kind == "scope" else "reference.subject", path)
             return None
         if target.operation_at is not None and len(target.path) > target.operation_at + 1:
