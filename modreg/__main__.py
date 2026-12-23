@@ -11,6 +11,7 @@
     modreg serve ... --discover                           # find the modules on the network and register each
     modreg generate --ontology ontology/ARSO              # templates of the ontology's own submodels, and all classes
     modreg graph filling --target pi --out filling.ttl    # the module's AASs as RDF, with what they describe (PPRL)
+    modreg pictures --basyx http://<host>:8081 --say      # which AASs would get which thumbnail (without --say: sent)
 
 A profile is an AAS on the lab's shared model (aas-model) without what its type says anyway; the
 service validates it, builds the AAS, checks it against the ontology and publishes it. A module
@@ -165,8 +166,17 @@ def main(argv=None) -> int:
     p = sub.add_parser("graph", help="write the AASs of a module as RDF with the individuals and relations they describe")
     source(p, "profile (.json) or module spec")
     p.add_argument("--out", default="graph.ttl", help="Turtle file to write")
+    p = sub.add_parser("pictures", help="give the AASs on a server their pictures as default thumbnails")
+    p.add_argument("--basyx", required=True, help="the AAS server, e.g. http://<host>:8081")
+    p.add_argument("--again", action="store_true", help="also those that have a thumbnail")
+    p.add_argument("--say", action="store_true", help="only say what would be sent")
     args = parser.parse_args(argv)
 
+    if args.command == "pictures":
+        from .pictures import send_pictures
+        done = send_pictures(AasServer(args.basyx), args.again, args.say)
+        print("\n".join([*done, f"{len(done)} thumbnails {'to send' if args.say else 'sent'}"]))
+        return 0
     if args.command == "generate":
         aas_model = Path(args.aas_model)
         written = templates.write_templates(args.ontology, aas_model / "templates" / "arso")

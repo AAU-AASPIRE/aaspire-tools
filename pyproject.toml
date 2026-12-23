@@ -34,5 +34,8 @@ modpy = "modpy.__main__:main"
 [tool.setuptools]
 packages = ["modgen", "modreg", "modplan", "modsync", "modlink", "modpy"]
 
+[tool.setuptools.package-data]
+modreg = ["pictures/*.svg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
