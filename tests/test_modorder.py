@@ -732,9 +732,11 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
     assert refines == {"Filling", "Stoppering", "Capping", "Inspection"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
-    # The cheapest plan (D58): one move to each station, none there and back; a continuation's move to reject the unit.
+    # The cheapest plan (D58): one move to each station, none there and back; one move and one Rejecting for whichever
+    # outcome rejects the unit (D77 (1)).
     moves = sorted(p.rsplit("/", 1)[-1] for p in graph.processes if p.rsplit("/", 1)[-1].startswith("MoveToPosition"))
-    assert len(moves) == 6 + 2
+    assert len(moves) == 6 + 1
+    assert [n.join for p, n in graph.processes.items() if p.rsplit("/", 1)[-1].startswith("Rejecting")] == ["Any"]
     assert not [s for s in server.shells.values()
                 if (s.get("assetInformation") or {}).get("assetType") == BATCH_ASSET_TYPE and s["id"] == o.process]
     assert (shell.get("assetInformation") or {}).get("assetType") == PROCESS_ASSET_TYPE
