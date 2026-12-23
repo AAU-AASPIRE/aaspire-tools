@@ -1,7 +1,8 @@
-"""[`call.realized-by`], [`call.coverage`] and [`call.range`] of the execution model (section 9 of ``docs/execution-model.md``, D40):
+"""[`call.realized-by`], [`call.coverage`], [`call.range`] and [`call.link`] of the execution model (section 9 of ``docs/execution-model.md``, D40):
 a capability with a Call is realized by exactly one Operation, and its Call fits that Operation: one Input for every input (and
 InOut) that is not optional, none for a variable it lacks, Success and ErrorCode name its outputs, and a free Input's Range lies
-within the Minimum and Maximum of the input it is sent to.
+within the Minimum and Maximum of the input it is sent to. A property linked to an input (its PropertyRealizedBy, 9.1) that has
+an Input too gives it the same operand.
 """
 from __future__ import annotations
 
@@ -36,8 +37,15 @@ def check(capability: Capability, environment: Environment) -> list[Finding]:
             and (call.error_code is None or (within(call.error_code) and call.error_code.rpartition("/")[2] in outputs)))
     if not fits:
         return [Finding("call.coverage", call.path, "error")]
-    return [Finding("call.range", i.path, "error") for i in call.inputs
+    stated = {i.target: _reading(i) for i in call.inputs}
+    differing = [Finding("call.link", link.path, "error") for link in capability.links if stated.get(link.target) != _reading(link)]
+    return differing + [Finding("call.range", i.path, "error") for i in call.inputs
             if kind(i.operand, capability) == "free" and not _within(property_of(i.operand, capability), inputs.get(i.variable))]
+
+
+def _reading(sent) -> tuple:
+    """What an input is sent, to compare."""
+    return sent.uuid, None if sent.operand is None else sent.operand.to_canonical()
 
 
 def _within(held, entry: Optional[dict]) -> bool:
