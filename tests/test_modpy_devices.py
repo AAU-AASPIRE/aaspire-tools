@@ -205,11 +205,19 @@ def test_a_lost_controller_reads_off_and_is_written_again_when_back(controller):
     eq = live_spec("loading", controller.port).equipment["Robot"]
     robot = C3Robot("Robot", eq, "127.0.0.1", controller.port, poll=0.01, retry=0.05)
     try:
+        robot.write("Start", False)
         robot.write("Job", 5.0)
         assert until(lambda: robot.read("Ready") is True and controller.get("AAS_JOB") == "5")
         robot.bridge.close()                                         # the connection lost ...
         controller.set(AAS_JOB=0)                                    # ... and the controller restarted
         assert until(lambda: controller.get("AAS_JOB") == "5")       # every output written again
+        robot.write("Start", True)
+        assert until(lambda: controller.get("AAS_START") == "TRUE")
+        before = len(controller.writes)
+        robot.bridge.close()
+        assert until(lambda: len(controller.writes) >= before + 2)
+        again = [name for name, _ in controller.writes[before:]]
+        assert again[-1] == "AAS_START"                              # the job before its start
     finally:
         robot.close()
     port = controller.port

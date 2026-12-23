@@ -99,8 +99,8 @@ class C3Robot(Device):
             try:
                 if not self.bridge.connected:
                     self.bridge.connect()
-                    with self.lock:                      # the controller may have restarted: all again
-                        self.pending = deque(self.outputs.items())
+                    with self.lock:                      # the controller may have restarted: all again, what is on last
+                        self.pending = deque(sorted(self.outputs.items(), key=lambda item: item[1] is True))
                 self._exchange()
                 if not up:
                     log.info("%s: C3 Bridge %s:%d connected", self.name, self.bridge.host, self.bridge.port)
