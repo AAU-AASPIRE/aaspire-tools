@@ -25,12 +25,12 @@ from basyx.aas.adapter.json import json_serialization
 from aas_model.submodel_templates import process_structure as ps
 
 from modplan.execution.graph import (
-    BINDING, BINDINGS, GUARD, GUARDS, PRECEDES_SET, PROCESS, PROCESS_STRUCTURE, PROCESSES, REFINES, ROLES, Binding, Edge,
+    BINDING, BINDINGS, GUARD, GUARDS, JOIN, PRECEDES_SET, PROCESS, PROCESS_STRUCTURE, PROCESSES, REFINES, ROLES, Binding, Edge,
     Graph, Process, _all, _keys, _statements, read_graph,
 )
 from modplan.execution.read import _sid
 
-_STRUCTURAL = {BINDING}                     # what the graph decides whole, inside a process
+_STRUCTURAL = {BINDING, JOIN}                     # what the graph decides whole, inside a process
 
 
 def write_graph(graph: Graph, environment: dict, origin: Optional[dict] = None) -> dict:
@@ -168,6 +168,8 @@ class _Writer:
         made["value"] = kept + self.missing(process, kept)
         if process.binding is not None:
             made["value"].append(self.binding(process.binding))
+        if process.join is not None:
+            made["value"].append(_json("Join", ps.Join(value=process.join)))
         return made
 
     @staticmethod

@@ -84,6 +84,16 @@ def test_what_the_graph_changes_is_written_not_the_source(name, path, change):
     assert read_graph(write_graph(graph, environment)).graph.to_canonical() == graph.to_canonical()
 
 
+def test_a_join_is_written_as_the_graph_has_it():
+    """Changed, dropped, and stated on a process that had none."""
+    environment = fixture("g06-join")
+    graph = read_graph(environment).graph
+    joins = {f"{P}/Unload": "Any", f"{P}/Reject": None, f"{P}/InspectTop": "All"}
+    graph = replace(graph, processes={p: replace(n, join=joins.get(p, n.join)) for p, n in graph.processes.items()})
+    again = read_graph(write_graph(graph, environment)).graph
+    assert {p: n.join for p, n in again.processes.items() if n.join} == {f"{P}/Unload": "Any", f"{P}/InspectTop": "All"}
+
+
 def test_a_process_copied_twice_keeps_both_bindings():
     environment = fixture("g02-condition-guard")
     graph = read_graph(environment).graph

@@ -96,5 +96,44 @@ def test_a_roles_candidates_are_the_instances_of_its_type_that_offer_its_leaves_
     assert candidates(only, "Shuttle", envs, reading) == ("urn:s2",)
 
 
+def judged(edges: dict, joins: dict = {}) -> list[str]:
+    """The processes of a graph of ``edges`` ((first, second) -> the outcome that guards it, or None) that must state a
+    Join and do not (17.8); ``joins``: those stated."""
+    from modplan.execution.graph import Edge, Graph, Process, _join_missing
+    names = sorted({n for ends in edges for n in ends})
+    graph = Graph("urn:p", "urn:p/s", "S", {n: Process(n, "urn:c", join=joins.get(n)) for n in names},
+                  tuple(Edge(f"{a}_{b}", a, b, outcome=o) for (a, b), o in edges.items()))
+    return [n for n in names if _join_missing(graph, n)]
+
+
+INSPECTED = {("Top", "Unload"): "Passed", ("Side", "Unload"): "Passed", ("Top", "Reject"): "Failed", ("Side", "Reject"): "Failed"}
+
+
+@pytest.mark.parametrize("edges, joins, missing", [
+    ({("A", "C"): None, ("B", "C"): None}, {}, []),                                                  # after both, in parallel
+    ({("Fill", "Unload"): "In", ("Fill", "Reject"): "Out", ("Unload", "Release"): None, ("Reject", "Release"): None}, {}, []),
+    ({("Fill", "Release"): "In", ("Fill", "Reject"): "Out", ("Reject", "Release"): None}, {}, []),   # alternatives, one longer
+    (INSPECTED, {}, ["Reject", "Unload"]),                                                           # choices made in parallel
+    (INSPECTED, {"Unload": "All"}, ["Reject"]),
+    (INSPECTED, {"Unload": "All", "Reject": "Any"}, []),
+    ({("Top", "A"): "Passed", ("Side", "B"): "Passed", ("A", "C"): None, ("B", "C"): None}, {}, ["C"]),   # unguarded, so too
+    ({("Fill", "Next"): "In", ("Clean", "Next"): None}, {}, ["Next"]),                               # beside a guard, past it
+    ({("Fill", "Next"): "In", ("Clean", "Next"): None}, {"Next": "All"}, []),
+    ({(f"I{n}", "End"): "Passed" for n in range(13)}, {}, ["End"]),                                  # more runs than are judged
+])
+def test_a_join_is_stated_where_what_was_decided_before_leaves_it_open(edges, joins, missing):
+    """17.2 (3), 17.8: without a Join, in every run either all edges into a process are true or exactly one is."""
+    assert judged(edges, joins) == missing
+
+
+def test_a_join_that_is_neither_any_nor_all_is_refused():
+    environment = _json(FIXTURES / "g06-join" / "aas.json")
+    structure = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructure")
+    processes = next(e for e in structure["submodelElements"] if e["idShort"] == "Processes")
+    unload = next(p for p in processes["value"] if p["idShort"] == "Unload")
+    next(e for e in unload["value"] if e["idShort"] == "Join")["value"] = "Most"
+    assert [(f.code, f.path) for f in read_graph(environment).findings] == [("graph.join", "ProcessStructure/Processes/Unload")]
+
+
 def test_an_environment_without_a_process_structure_has_no_graph():
     assert read_graph({"assetAdministrationShells": [], "submodels": []}).graphs == ()

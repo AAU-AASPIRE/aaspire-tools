@@ -16,6 +16,8 @@ other (section 17.4).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import product
+from math import prod
 from typing import Optional
 
 from aas_model import constants as c
@@ -32,6 +34,8 @@ PRECEDES_SET, PRECEDES = f"{STRUCTURE}/PrecedesSet/1/0", f"{STRUCTURE}/Precedes/
 OUTCOME, CONDITION = (f"{STRUCTURE}/Precedes/{n}/1/0" for n in ("Outcome", "Condition"))
 GUARDS, GUARD = f"{STRUCTURE}/Guards/1/0", f"{STRUCTURE}/Guard/1/0"
 REFINES = f"{STRUCTURE}/Refines/1/0"
+JOIN, ANY, ALL = f"{STRUCTURE}/Process/Join/1/0", "Any", "All"
+JOIN_RUNS = 4096                                          # combinations of outcomes a Join is judged by (section 17.8)
 BINDINGS = "https://smartproductionlab.aau.dk/ProcessBindings/1/0/Submodel"     # before D53: no longer read or written
 ROLES, ROLE = f"{STRUCTURE}/Roles/1/0", f"{STRUCTURE}/Role/1/0"
 ROLE_TYPE, ROLE_ONLY, ROLE_DISTINCT = (f"{STRUCTURE}/Role/{n}/1/0" for n in ("Type", "Only", "DistinctFrom"))
@@ -45,6 +49,7 @@ INPUT_NAME, INPUT_VARIABLE, INPUT_VALUE, INPUT_SOURCE = (f"{STRUCTURE}/Binding/I
 GRAPH_SEVERITIES = {
     "graph.leaf": "error", "graph.precedes": "error", "graph.cycle": "error", "graph.guard": "error",
     "graph.guard-outcome": "error", "graph.guard-condition": "error", "graph.binding": "error", "graph.version": "error",
+    "graph.join": "error",
 }
 
 
@@ -165,11 +170,17 @@ def _render(keys: Keys) -> str:
 
 @dataclass(frozen=True)
 class Process:
-    """A process of the graph: the capability it requires, its binding (D53), and the product step it refines, if any."""
+    """A process of the graph: the capability it requires, its binding (D53), the product step it refines, if any, and
+    whether it needs one of the edges into it to be true or ``All`` (its ``join``, None where it states none: one)."""
     path: str
     capability: Optional[str] = None
     binding: Optional[Binding] = None
     refines: Optional[str] = None
+    join: Optional[str] = None
+
+    def runs(self, edges: list[bool]) -> bool:
+        """Whether it runs once the edges into it are decided (section 17.2 (3)); else it is skipped."""
+        return not edges or (all(edges) if self.join == ALL else any(edges))
 
     def to_canonical(self) -> dict:
         found: dict = {}
@@ -179,6 +190,8 @@ class Process:
             found["binding"] = self.binding.to_canonical()
         if self.refines is not None:
             found["refines"] = self.refines
+        if self.join is not None:
+            found["join"] = self.join
         return found
 
 
@@ -330,10 +343,11 @@ class _GraphReader(_Reader):
                     found = next((x for x in _statements(container) if x.get("modelType") == "Capability"), None)
                     if found is not None:
                         capability = next(iter(_supplemental(found)), "")
-            refines, binding = _one(element, REFINES), _one(element, BINDING)
+            refines, binding, join = (_one(element, sid) for sid in (REFINES, BINDING, JOIN))
             processes[path] = Process(
                 path, capability, self.binding(submodel, binding) if binding is not None else None,
-                self.identity_of_keys(_keys(refines.get("value"))) if refines and _keys(refines.get("value")) else None)
+                self.identity_of_keys(_keys(refines.get("value"))) if refines and _keys(refines.get("value")) else None,
+                str(join.get("value")) if join is not None else None)
         guards = {f"{name}/Guards/{g.get('idShort')}": self.terms(submodel, g, f"{name}/Guards/{g.get('idShort')}")
                   for g in _all(guards_sm or {}, GUARD)}
         edges = tuple(self.edge(submodel, e, f"{name}/Precedes/{e.get('idShort')}")
@@ -416,18 +430,72 @@ def _check(graph: Graph, edges: dict, elements: dict, report) -> None:
         elif graph.bound(path) is None:
             report("graph.binding", path)
     order: dict[str, set] = {p: set() for p in graph.processes}
+    sound = True                                        # the edges: whether the joins can be judged
     for path, edge in edges.items():
         if edge.first not in graph.processes or edge.second not in graph.processes or edge.first == edge.second:
             report("graph.precedes", path)
+            sound = False
             continue
         order[edge.first].add(edge.second)
         annotated = elements[path].get("modelType") == "AnnotatedRelationshipElement"
         if annotated and (edge.outcome is None) == (edge.condition is None):
             report("graph.guard", path)                 # guarded: by an Outcome or a Condition, one of them
+            sound = False
         if edge.condition is not None and edge.condition not in graph.guards:
             report("graph.guard-condition", path)
+            sound = False
     if _cyclic(order):
         report("graph.cycle", graph.name)
+        sound = False
+    for path, process in graph.processes.items():
+        if process.join not in (None, ANY, ALL) or (sound and _join_missing(graph, path)):
+            report("graph.join", path)
+
+
+def _join_missing(graph: Graph, path: str) -> bool:
+    """Whether the process at ``path`` has to state a Join and does not (section 17.8): what is decided before it can make
+    the edges into it true in more than one way, neither always all of them nor always exactly one."""
+    into: dict[str, list[Edge]] = {}
+    for edge in graph.edges:
+        into.setdefault(edge.second, []).append(edge)
+    if graph.processes[path].join is not None or len(into.get(path, ())) < 2:
+        return False
+    before: list[str] = []                               # the processes before it, each after those before itself
+
+    def visit(p: str) -> None:
+        for edge in into.get(p, ()):
+            if edge.first not in before:
+                visit(edge.first)
+        if p != path:
+            before.append(p)
+
+    visit(path)
+    options: dict[tuple, list] = {}                      # (process, None): its outcome; (process, guard): whether it holds
+    for edge in (e for p in (*before, path) for e in into.get(p, ())):
+        if edge.outcome is not None:
+            named = options.setdefault((edge.first, None), [None])      # None: an outcome no guard names
+            if edge.outcome not in named:
+                named.append(edge.outcome)
+        elif edge.condition is not None:
+            options[edge.first, edge.condition] = [True, False]
+    if prod(len(o) for o in options.values()) > JOIN_RUNS:
+        return True
+    counts = set()
+    for run in product(*options.values()):
+        decided, ran = dict(zip(options, run)), {}
+
+        def true(edge: Edge) -> bool:
+            if not ran[edge.first]:
+                return False
+            if edge.outcome is not None:
+                return decided[edge.first, None] == edge.outcome
+            return edge.condition is None or decided[edge.first, edge.condition]
+
+        for p in before:
+            ran[p] = graph.processes[p].runs([true(e) for e in into.get(p, ())])
+        counts.add(sum(true(e) for e in into[path]))
+    counts.discard(0)
+    return not (counts <= {1} or counts <= {len(into[path])})
 
 
 def _cyclic(order: dict[str, set]) -> bool:
