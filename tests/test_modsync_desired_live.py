@@ -46,7 +46,7 @@ def test_a_skill_described_in_the_aas_is_created_while_another_runs(module, tmp_
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
     dispensing = ua.record("Skills/Filling/State")
-    assert ua.call("Skills/Filling/Start", a, 1.0) == [True, 0]
+    filling = ua.start("Skills/Filling/Start", a, 1.0, 40.0)                # answers when the run has ended
     ua.expect("Skills/Filling/State", S["Running"], timeout=1)
 
     assert read(module.client, module.host, module.port, wanted, components).differences.create == ["DoubleDose"]
@@ -65,11 +65,11 @@ def test_a_skill_described_in_the_aas_is_created_while_another_runs(module, tmp_
     while S["Succeeded"] not in dispensing and time.monotonic() < deadline:
         time.sleep(0.05)
     assert S["Succeeded"] in dispensing and S["Failed"] not in dispensing, dispensing
+    assert filling.result(10) == [True, 0, pytest.approx(2.0)]
     # The new skill is there as described: its default, its limits, what it does.
     assert ua.value("Skills/DoubleDose/Parameters/Dose") == 0.5
-    assert ua.call("Skills/DoubleDose/Start", a, 20.0) == [False, ERRORS["OutOfRange"]]
-    assert ua.call("Skills/DoubleDose/Start", a, 0.6) == [True, 0]
-    ua.expect("Skills/DoubleDose/State", S["Succeeded"], timeout=10)
+    assert ua.call("Skills/DoubleDose/Start", a, 20.0)[:2] == [False, ERRORS["OutOfRange"]]
+    assert ua.call("Skills/DoubleDose/Start", a, 0.6) == [True, 0, pytest.approx(2.0)]
     assert ua.value("Skills/DoubleDose/Results/Weight") == pytest.approx(2.0)
 
     # What was built is recorded, with the hashes of this FORTE, and holds when read again.
@@ -95,8 +95,8 @@ def test_a_skill_described_in_the_aas_is_created_while_another_runs(module, tmp_
 
 
 def test_a_skill_from_the_skill_editor_is_built_recorded_and_reached_through_its_aas(module):   # noqa: F811
-    """What the web UI's skill editor saved (tests/data/FillingSkills-edited.json.gz: DoubleDose, two
-    doses) is built on FORTE; recorded, the AAS says how the new skill is called and watched, and a
+    """A skill the web UI's skill editor saved (DoubleDose, two doses, in tests/data/FillingSkills-edited.json.gz; the
+    module's other skills there are October's) is built on FORTE; recorded, the AAS says how the new skill is called and watched, and a
     client that only follows the AAS runs it."""
     import gzip
     import json
@@ -105,7 +105,7 @@ def test_a_skill_from_the_skill_editor_is_built_recorded_and_reached_through_its
     delivered, components = aas(module.cand.spec, "pc")
     edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1",   # recorded before 21 Dec's names
                         gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8")))
-    delivered["submodels"] = [edited if s["idShort"] == "Skills" else s for s in delivered["submodels"]]
+    submodel(delivered, "Skills")["submodelElements"].append(at(edited, "DoubleDose"))
     done, after = reconfigure(module.client, module.host, module.port, delivered, components)
     assert done[0].startswith("create DoubleDose: "), done
     recorded = record(delivered, after, done, "two doses, from the skill editor")[0]
@@ -128,9 +128,9 @@ def test_a_skill_from_the_skill_editor_is_built_recorded_and_reached_through_its
     ua.expect("Module/State", STATES["Idle"], timeout=15)
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
-    assert ua.call(start, a, 6.0) == [False, ERRORS["OutOfRange"]]            # the editor set the largest volume to 5 mL
-    assert ua.call(start, a, 0.6) == [True, 0]
-    ua.expect(state, SKILL_STATES["Succeeded"], timeout=15)
+    assert ua.call(start, a, 6.0)[:2] == [False, ERRORS["OutOfRange"]]        # the editor set the largest volume to 5 mL
+    assert ua.call(start, a, 0.6) == [True, 0, pytest.approx(2.0)]
+    ua.expect(state, SKILL_STATES["Succeeded"], timeout=1)
     assert ua.value("Skills/DoubleDose/Execute/Dispense_2/State") in (SKILL_STATES["Succeeded"], SKILL_STATES["Idle"])
     assert read(module.client, module.host, module.port, recorded, components).differences.empty
 
@@ -158,10 +158,9 @@ def test_a_limit_and_a_constant_changed_in_the_aas_hold_at_the_next_start(module
     ua.expect("Module/State", STATES["Idle"], timeout=15)
     assert ua.call("Module/Start", a) == [True, 0]
     ua.expect("Module/State", STATES["Execute"])
-    assert ua.call("Skills/Filling/Start", a, 9.0) == [False, ERRORS["OutOfRange"]]      # 9 mL was allowed
+    assert ua.call("Skills/Filling/Start", a, 9.0, 40.0)[:2] == [False, ERRORS["OutOfRange"]]      # 9 mL was allowed
     started = time.monotonic()
-    assert ua.call("Skills/Filling/Start", a, 8.0) == [True, 0]
-    ua.expect("Skills/Filling/State", SKILL_STATES["Succeeded"], timeout=20)
+    assert ua.call("Skills/Filling/Start", a, 8.0, 40.0) == [True, 0, pytest.approx(2.0)]
     # 8 mL at 2 mL/s is 4 s of dispensing, 8 s at the old rate; the axis (40 mm down and up at 12.5 mm/s)
     # and the scale take about 7 s more.
     assert time.monotonic() - started < 13.0
