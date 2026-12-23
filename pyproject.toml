@@ -38,5 +38,8 @@ modorder = "modorder.__main__:main"
 [tool.setuptools]
 packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy", "modorder", "modlearn"]
 
+[tool.setuptools.package-data]
+modreg = ["pictures/*.svg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

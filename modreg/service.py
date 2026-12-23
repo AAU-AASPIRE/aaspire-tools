@@ -169,10 +169,11 @@ class AasServer:
     def __init__(self, url: str, timeout: float = 10):
         self.url, self.timeout = url.rstrip("/"), timeout
 
-    def call(self, method: str, path: str, body: dict | None = None) -> int:
-        data = json.dumps(body).encode() if body is not None else None
+    def call(self, method: str, path: str, body: dict | bytes | None = None,
+             content_type: str = "application/json") -> int:
+        data = json.dumps(body).encode() if isinstance(body, dict) else body
         request = urllib.request.Request(f"{self.url}/{path}", data, method=method,
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": content_type})
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return response.status
@@ -208,7 +209,12 @@ class AasServer:
                 return found
 
     def put(self, kind: str, item: dict) -> str:
-        """Replace the item, or create it if the server does not have it."""
+        """Replace the item, or create it if the server does not have it. A shell keeps the thumbnail
+        the server has for it (``thumbnail``): replaced without it, the server would drop the file."""
+        if kind == "shells" and not (item.get("assetInformation") or {}).get("defaultThumbnail"):
+            held = ((self.get(f"{kind}/{b64(item['id'])}") or {}).get("assetInformation") or {}).get("defaultThumbnail")
+            if held:
+                item = {**item, "assetInformation": {**item["assetInformation"], "defaultThumbnail": held}}
         if self.call("PUT", f"{kind}/{b64(item['id'])}", item) != 404:
             return f"PUT {kind} {item['id']}"
         self.call("POST", kind, item)
@@ -242,6 +248,16 @@ class AasServer:
         return [self.attach(submodel, path, element["value"], element.get("contentType", ""), content)
                 for path, element in files(submodel.get("submodelElements") or [])
                 if (content := packaged(element.get("value"))) is not None]
+
+    def thumbnail(self, shell_id: str, picture: Path) -> None:
+        """Store a picture (SVG) as the shell's default thumbnail: a file the server keeps with it."""
+        mark = "modreg-thumbnail"
+        body = (f'--{mark}\r\nContent-Disposition: form-data; name="fileName"\r\n\r\n{picture.name}\r\n'
+                f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{picture.name}"\r\n'
+                f"Content-Type: image/svg+xml\r\n\r\n").encode() + picture.read_bytes() + f"\r\n--{mark}--\r\n".encode()
+        if self.call("PUT", f"shells/{b64(shell_id)}/asset-information/thumbnail", body,
+                     f"multipart/form-data; boundary={mark}") == 404:
+            raise RuntimeError(f"{self.url} has no shell {shell_id}")
 
     def publish(self, env: dict) -> list[str]:
         # Submodels first, with the files their File elements name: a shell that is visible has its submodels.
