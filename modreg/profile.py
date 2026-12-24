@@ -282,14 +282,6 @@ def block_type(spec: ModuleSpec, skill: str) -> str:
     return f"{spec.package}::SK_{skill}"
 
 
-def declared_parameter(name: str, pr: Parameter, value) -> Property:
-    """A skill parameter holding ``value``, with its declaration (unit, limits, default) as qualifiers."""
-    declared = (("Unit", pr.unit), ("Minimum", pr.minimum), ("Maximum", pr.maximum), ("Default", pr.default))
-    return Property(
-        value=text(value), value_type=XSD[pr.type], description=pr.description or f"Parameter {name}",
-        qualifiers=[Qualifier(type_=k, value=text(v), kind="ConceptQualifier") for k, v in declared if v is not None])
-
-
 def signal_concept(item: str | None, signal: str) -> str:
     """What the data point of an item's signal is (its concept): what a signal no vocabulary term means is meant by."""
     return f"{BASE_URL}/variables/{item}/{signal}"

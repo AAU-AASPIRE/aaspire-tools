@@ -37,9 +37,6 @@ class Interface:
         """Browse names of a path below the root, namespaced."""
         return [f"{self.namespace}:{part}" for part in path.split("/") if part]
 
-    def root_path(self) -> list[str]:
-        return ["0:Objects", f"{self.namespace}:{self.root}"]
-
     def skills(self) -> list[str]:
         """The skills that can be started: those with a ``Skills/<name>/Start`` method."""
         return [m.split("/")[1] for m in self.methods if m.startswith("Skills/") and m.endswith("/Start")]
