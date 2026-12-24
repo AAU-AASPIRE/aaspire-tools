@@ -243,7 +243,7 @@ class ModuleServer:
     async def _variable(self, rt: Runtime, parent, name: str, read, vtype: ua.VariantType) -> None:
         with rt.lock:
             value = read()
-        node = await parent.add_variable(self.idx, name, ua.Variant(value, vtype))
+        node = await parent.add_variable(self.idx, name, value, vtype)
         self._published.append((rt, node, read, vtype))
         self._last[node.nodeid] = value
 
