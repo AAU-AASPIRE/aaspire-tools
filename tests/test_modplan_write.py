@@ -12,7 +12,7 @@ from modplan.execution import read_graph
 from modplan.execution.graph import BoundSubject, Binding, Edge, Process
 from modplan.execution.write import write_graph
 
-from tests.test_modplan_bound import line  # noqa: F401  (the slice on its line)
+from test_modplan_bound import line  # noqa: F401  (the slice on its line)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "aas-model" / "tests" / "fixtures" / "execution"
 GRAPHS = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir() and p.name.startswith("g")) if FIXTURES.is_dir() else []
