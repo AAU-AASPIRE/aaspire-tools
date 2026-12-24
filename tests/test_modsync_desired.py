@@ -439,7 +439,11 @@ def test_a_skill_written_in_the_skill_editor_is_built(delivered):
     # It is what the ontology describes, and the module still is what the recorded AAS describes.
     from modreg.ontology import Blueprint, check
     arso = Blueprint(Path(__file__).resolve().parents[2] / "ontologies" / "ARSO")
-    assert check(recorded, arso).ok and len(check(recorded, arso).unknown) == len(check(whole, arso).unknown)
+    # How long it takes is said by a spec alone (the AAS has no speed of the axis): not of a skill built later.
+    lasts = "Skills/DoubleDose/ExpectedDuration"
+    unknown = lambda env: len([f for f in check(env, arso).unknown if not f.path.startswith(lasts)])      # noqa: E731
+    assert check(recorded, arso).ok and unknown(recorded) == unknown(whole)
+    assert at(submodel(whole, "Skills"), "DoubleDose", "ExpectedDuration") is not None
     assert read(forte, "pi", 61499, recorded, components).differences.empty
     assert record(recorded, after)[0] == record(record(recorded, after)[0], after)[0]   # nothing is added twice
     # Stored on an AAS server, every submodel the record changed is put back, and no other.

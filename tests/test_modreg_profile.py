@@ -191,7 +191,7 @@ def test_a_skill_is_its_commands(stoppering, stoppering_all):
     stoppering_ = at(described_, "Stoppering")
     # A skill, what kind of skill, and what it does: the element's semantic id, then its supplemental ones.
     assert ids(stoppering_) == [f"{BASE}/skill", f"{BASE}/skill/Composite", f"{BASE}/skills/Stoppering"]
-    assert names(stoppering_) == ["Deployment", "Start", "Stop", "Abort", "Reset"]
+    assert names(stoppering_) == ["Deployment", "Start", "Stop", "Abort", "Reset", "ExpectedDuration"]
     for command in ("Start", "Stop", "Abort", "Reset"):
         held = at(stoppering_, command)
         assert ids(held) == [f"{BASE}/skill/{command}"]                          # the same on every skill
@@ -224,6 +224,23 @@ def test_a_skill_is_its_commands(stoppering, stoppering_all):
     assert ids(data["Stoppering_Execute_HeadDown_State"]) == [RECORD_FIELD, f"{BASE}/skills/Stoppering/Execute/HeadDown/State"]
     assert data["Stoppering_Execute_HeadDown_State"]["series"] == "State/Stoppering"           # the skill's run
     assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in children(at(stoppering_, "Stop", "Steps"))] == ["Home"]
+
+
+def test_an_offered_skill_says_how_long_it_is_expected_to_take_where_its_spec_does():
+    from modgen.timing import evaluate, expected as takes
+    for name in ("filling", "stoppering", "capping"):
+        spec = load(SPECS / f"{name}.yaml")
+        skills = {s["idShort"]: s for s in submodel(next(iter(described(spec).values())), "Skills")["submodelElements"]}
+        for skill in {**spec.skills, **spec.composites}:
+            if skill not in skills:
+                continue                                                    # in its component's AAS
+            offered, estimate = (spec.skills.get(skill) or spec.composites[skill]).offered, takes(spec, skill)
+            said = next((c["value"] for c in children(skills[skill]) if c["idShort"] == "ExpectedDuration"), None)
+            assert said == (str(estimate.expression) if offered and estimate.complete else None), (name, skill)
+            if said:                                                          # what an agent makes of it with the deployed values
+                values = {p: float(d.default or 0) for p, d in (spec.skills.get(skill) or spec.composites[skill]).parameters.items()
+                          if isinstance(d.default, (int, float))}
+                assert evaluate(said, values) >= 0
 
 
 def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):

@@ -28,6 +28,7 @@ from aas_model.resource_template.modules import (                      # noqa: F
     BasicConstraintContainer,
 )
 from aas_model.submodel_templates import SkillOperation
+from aas_model.submodel_templates.skills import ExpectedDuration         # noqa: F401 (the type, here too)
 from aas_model.types import TYPES as TYPE_SPECS, type_id
 from aas_pydantic import AAS, Qualifier, convert_model_to_aas
 from basyx.aas import model as basyx

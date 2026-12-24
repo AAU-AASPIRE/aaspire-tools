@@ -55,6 +55,7 @@ from modgen.library import q
 from modgen.module import parameter_port
 from modgen.spec import (AllOf, AnyOf, Capability as CapabilitySpec, CapabilityProperty, Decision, ModuleSpec, Parallel,
                          Parameter, Step, ms, walk)
+from modgen.timing import expected as expected_duration
 from modpy.images import IMAGE_NO, image_path
 from modsync.compare import Drift, expected, expected_values
 from modsync.device import Snapshot, literal
@@ -801,6 +802,9 @@ class Describer:
                                         f"{skill_id(name)}/Stopping", where, (*here, (SMC, "Stop")), "Stop")
             skill.Stop = stop
         if offered:
+            takes = expected_duration(spec, name)
+            if takes.complete:                          # what ends by a sensor alone has no time the spec gives
+                skill.ExpectedDuration = model.ExpectedDuration(value=str(takes.expression))
             skill.Abort = told("Abort", f"Abort {name}; the answer says whether it was accepted.")
             skill.Reset = told("Reset", f"Reset {name}; the answer says whether it was accepted.")
             state = self.property(f"{name}_State", f"{node}/State", "USINT", f"{name} state: {SKILL_STATES}")
