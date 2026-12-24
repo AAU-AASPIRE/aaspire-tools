@@ -304,7 +304,8 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
     command is out of its production cycle (an operator starts it); else the task's plan, its Task AAS and Process AAS.
 
     The goal names each resource that offers the PackML commands (its Resetting) and is not in Execute, unless it is in
-    Maintenance (taken out of production on purpose, D64 (7): it comes back once its deviation is approved). The plan
+    Maintenance (taken out of production on purpose, D64 (7): it comes back once its deviation is approved), and each that
+    is not as an order's plan assumes it (``_not_as_assumed``: a shuttle left landed). The plan
     starts from what the store has of those resources, every state variable their Knowledge declares (not the line at
     rest: this task is about the state). A resource no plan brings up (a shuttle with a unit on it: its Reset needs it
     empty) is left out of the goal and said in a warning; the order runs on the rest, where the scheduler leaves it out
@@ -322,21 +323,22 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
     if stuck:
         return Planned(reasons=[f"{', '.join(stuck)}: the line cannot start it (it offers no PackML commands); "
                                 f"start it at the machine"])
-    goal = [r for r in commandable if (states.get(r) or {}).get("state") not in (EXECUTE, None)
-            and (states.get(r) or {}).get("mode") != MAINTENANCE]
+    assumed = _not_as_assumed(reading, states)
+    goal = [r for r in commandable if (states.get(r) or {}).get("mode") != MAINTENANCE
+            and ((states.get(r) or {}).get("state") not in (EXECUTE, None) or r in assumed)]
     if not goal:
         return None
     task_id = f"{order.id}Readiness"
     process_id = readiness_process(order.id)
     try:
-        exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id)
+        exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id, assumed)
         left = []
         if exported is None:                                # one at a time: which of them no plan brings up
-            left = [r for r in goal if _plan_readiness(self, order, product, envs, [r], states, task_id, process_id) is None]
+            left = [r for r in goal if _plan_readiness(self, order, product, envs, [r], states, task_id, process_id, assumed) is None]
             goal = [r for r in goal if r not in left]
             if not goal:                                    # nothing to bring up: the order runs on what is up
                 return None
-            exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id)
+            exported = _plan_readiness(self, order, product, envs, goal, states, task_id, process_id, assumed)
             if exported is None:
                 return Planned(reasons=[f"the readiness task: no plan brings up {', '.join(r.rsplit('/', 1)[-1] for r in goal)}"])
         exported, task_env = exported
@@ -349,10 +351,28 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
     return found
 
 
-def _plan_readiness(self, order, product, envs, goal, states, task_id, process_id):
+def _not_as_assumed(reading, states: dict[str, dict]) -> dict[str, list[tuple[str, str, str]]]:
+    """What a free resource reports that is not as its Knowledge says it starts (the Initial an order's plan assumes, D81: a
+    shuttle left landed by an aborted task): id -> (property, the Initial, its type). Its PackML state and mode are the goal's
+    own; an occupied resource is left to the task it serves."""
+    found: dict[str, list[tuple[str, str, str]]] = {}
+    for k in reading.knowledge:
+        s = states.get(k.aas) or {}
+        held = (s.get("values") or {}).get(k.property)
+        if k.subject != k.aas or k.kind != "observed" or k.initial is None or held is None \
+                or (k.value_type or "").split(":")[-1] != "boolean" or s["values"].get(f"{LAB}OccupiedBy"):
+            continue
+        initial = str(k.initial.value).lower()
+        if str(held).lower() != initial:
+            found.setdefault(k.aas, []).append((k.property, initial, "xs:boolean"))
+    return found
+
+
+def _plan_readiness(self, order, product, envs, goal, states, task_id, process_id, assumed=None):
     """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none."""
     from aas_model.task_template import readiness_task
-    return plan_task(self, product, envs, states, readiness_task(task_id, task_id.rsplit("/", 1)[-1], goal),
+    return plan_task(self, product, envs, states, readiness_task(
+        task_id, task_id.rsplit("/", 1)[-1], goal, [(r, *a) for r in goal for a in (assumed or {}).get(r, ())]),
                      task_skeleton(process_id, task_id, order.line or self.line))
 
 
