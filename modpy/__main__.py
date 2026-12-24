@@ -1,7 +1,7 @@
 """Serve modules from their specs in Python.
 
     python -m modpy serve <spec.yaml> [<spec.yaml> ...] [--port 4840] [--speed 1] [--live [<item>,...]]
-                          [--announce] [--manifest <manifest.json> [--manifest-port 8088]]
+                          [--announce] [--packages <folder> [--package-port 8088]]
                           [--service-port 8000 [--data <folder>]]
     python -m modpy camera <spec.yaml> [--target pi] [--data data] [--port 8001] [--simulate]
 
@@ -9,8 +9,8 @@ Every module is below /Objects/<Module> of one OPC UA server, its devices simula
 ``--live`` drives the items that have a ``device`` in their spec instead (``LivePoints``: a robot over
 the C3 Bridge, a gripper over TCP); ``--live Robot`` only those items, the rest simulated. ``--announce`` announces the server by mDNS as FORTE does
 (``_opcua-tcp._tcp``), so that the registration service finds it (modreg serve --discover);
-``--manifest`` serves the modules' profiles where the service fetches them
-(http://<host>:8088/manifest.json, ``modreg manifest``). ``--service-port`` serves each module's own
+``--packages`` serves the modules' AASX files (``modreg package``), <Module>.aasx in that folder, where the
+service fetches them (http://<host>:8088/<Module>.aasx). ``--service-port`` serves each module's own
 service as a Pi's (health, position; modpy.service), its positions kept in ``--data``.
 
 ``camera`` runs only the module's cameras, beside the FORTE that runs the module (modpy.camera_service).
@@ -30,7 +30,7 @@ from modgen import load
 from .devices import LivePoints
 from .points import SimPoints
 from .run import Runtime
-from .service import ModuleService
+from .service import ModuleService, send_package
 
 log = logging.getLogger("modpy")
 SERVICE = "_opcua-tcp._tcp.local."
@@ -53,19 +53,12 @@ def announce(name: str, port: int):
     return zeroconf, info
 
 
-def serve_manifest(path: Path, port: int) -> ThreadingHTTPServer:
-    """``path`` at http://<host>:<port>/manifest.json, read again at every request."""
+def serve_packages(folder: Path, port: int) -> ThreadingHTTPServer:
+    """The AASX files in ``folder`` at http://<host>:<port>/<Module>.aasx, read again at every request."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.split("?")[0] != "/manifest.json":
-                return self.send_error(404)
-            body = path.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            send_package(self, folder / Path(self.path.split("?")[0]).name)
 
         def log_message(self, *args):
             pass
@@ -85,8 +78,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--live", nargs="?", const="", metavar="ITEMS",
                    help="drive the items' devices (all, or these, comma separated) instead of simulating them")
     p.add_argument("--announce", action="store_true", help="announce the server by mDNS")
-    p.add_argument("--manifest", type=Path, help="serve this manifest at /manifest.json")
-    p.add_argument("--manifest-port", type=int, default=8088)
+    p.add_argument("--packages", type=Path, metavar="FOLDER", help="serve the modules' AASX files in this folder")
+    p.add_argument("--package-port", type=int, default=8088)
     p.add_argument("--service-port", type=int, help="serve the modules' own service (health, position) on this port")
     p.add_argument("--service-host", default="0.0.0.0", help="the address the service listens on (default: all)")
     p.add_argument("--data", type=Path, default=Path("data"), help="where the service keeps the modules' positions")
@@ -123,11 +116,11 @@ def main(argv: list[str] | None = None) -> None:
     for rt in runtimes:
         threading.Thread(target=rt.loop, args=(stop,), name=rt.spec.module, daemon=True).start()
     announced = announce(f"modpy_{args.port}", args.port) if args.announce else None
-    manifest = serve_manifest(args.manifest, args.manifest_port) if args.manifest else None
+    packages = serve_packages(args.packages, args.package_port) if args.packages else None
     service = None
     if args.service_port:
         try:                                     # the modules are served without it, if its port is taken
-            service = ModuleService(runtimes, args.service_port, args.data, args.manifest, args.service_host).start()
+            service = ModuleService(runtimes, args.service_port, args.data, args.packages, args.service_host).start()
         except OSError as e:
             log.error("the modules' service on %s:%d: %s", args.service_host, args.service_port, e)
     try:
@@ -141,8 +134,8 @@ def main(argv: list[str] | None = None) -> None:
         if announced:
             announced[0].unregister_service(announced[1])
             announced[0].close()
-        if manifest:
-            manifest.shutdown()
+        if packages:
+            packages.shutdown()
         if service:
             service.shutdown()
 

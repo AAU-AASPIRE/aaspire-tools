@@ -6,7 +6,7 @@ serves: what each module is, where it stands and how it is, over HTTP, for the r
     GET /modules/<Module>/health        ok, degraded or down, the problems, the module and its devices
     GET /modules/<Module>/position      where it stands (404 until the registration set it)
     PUT /modules/<Module>/position      ... as the registration found it; kept in ``data`` across restarts
-    GET /modules/<Module>/aas           its profiles (from the manifest)
+    GET /modules/<Module>/aas           its AASX file: its AAS and its components', with their pictures and CAD
 
 Serving one module, it answers at /health, /position and /aas too, as a Pi's service does. ``<Module>``
 is its object below /Objects of the OPC UA server (Loading). The module is read from the running
@@ -31,6 +31,7 @@ from .run import Runtime
 
 log = logging.getLogger(__name__)
 
+AASX = ".aasx"
 TROUBLED = {"Aborting", "Aborted"}       # a stopped module is as it should be when the line is not running
 
 
@@ -110,13 +111,35 @@ def health(rt: Runtime) -> dict:
     return found
 
 
+def send_package(request: BaseHTTPRequestHandler, path: Path) -> None:
+    """Answer with an AASX file; 304 without it to who has this one already (its ETag), 404 if there is none."""
+    try:
+        if path.suffix != AASX:
+            raise OSError("not an AASX file")
+        stat, data = path.stat(), path.read_bytes()
+    except OSError:
+        return request.send_error(404)
+    tag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    known = request.headers.get("If-None-Match") == tag
+    request.send_response(304 if known else 200)
+    request.send_header("ETag", tag)
+    request.send_header("Access-Control-Allow-Origin", "*")
+    if not known:
+        request.send_header("Content-Type", "application/asset-administration-shell-package")
+        request.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+        request.send_header("Content-Length", str(len(data)))
+    request.end_headers()
+    if not known:
+        request.wfile.write(data)
+
+
 class ModuleService:
     """The service of the modules ``runtimes``, on ``port``, their positions kept in ``data``."""
 
     def __init__(self, runtimes: list[Runtime], port: int = 8000, data: Path = Path("data"),
-                 manifest: Path | None = None, host: str = "0.0.0.0"):
+                 packages: Path | None = None, host: str = "0.0.0.0"):
         self.runtimes = {object_name(rt): rt for rt in runtimes}
-        self.data, self.manifest = Path(data), manifest
+        self.data, self.packages = Path(data), packages
         self.lock = threading.Lock()
         service = self
 
@@ -184,8 +207,9 @@ class ModuleService:
             self._keep(name, position)
             return self._send(request, 200, position)
         if what == "aas" and method == "GET":
-            return self._send(request, 200, self._aas(name)) if self.manifest else \
-                self._send(request, 404, {"detail": "no manifest"})
+            if self.packages is None:
+                return self._send(request, 404, {"detail": "no AASX file: modreg package writes it, --packages names its folder"})
+            return send_package(request, self.packages / f"{name}{AASX}")
         return self._send(request, 404, {"detail": "not found"})
 
     def _position(self, name: str) -> dict | None:
@@ -200,11 +224,6 @@ class ModuleService:
             tmp = self.data / f"{name}.position.json.tmp"
             tmp.write_text(json.dumps(position, indent=2), encoding="utf-8")
             tmp.replace(self.data / f"{name}.position.json")
-
-    def _aas(self, name: str) -> dict:
-        found = json.loads(self.manifest.read_text(encoding="utf-8"))
-        return {"module": name, "profiles": [p for p in found.get("profiles", [])
-                                              if str(p.get("id_short", "")).startswith(name)]}
 
     @staticmethod
     def _send(request: BaseHTTPRequestHandler, code: int, body: dict) -> None:

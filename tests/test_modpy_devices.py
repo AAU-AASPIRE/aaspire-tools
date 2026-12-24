@@ -423,3 +423,33 @@ def test_a_live_robot_is_judged_by_its_connection_and_its_program(controller, tm
     finally:
         service.shutdown()
         points.close()
+
+
+def test_a_modules_aasx_file_is_served_and_not_sent_again_to_who_has_it(tmp_path):
+    """At its service (/aas), as on a Pi, and at /<Module>.aasx for the discovery."""
+    import urllib.error
+    import urllib.request
+    from modpy.__main__ import serve_packages
+    from modpy.points import SimPoints
+    from modpy.service import ModuleService
+    spec = load(ROBOTS / "loading.yaml")
+    (tmp_path / "Loading.aasx").write_bytes(b"PK the file")
+    (tmp_path / "secret.txt").write_text("no")
+    service = ModuleService([Runtime(spec, SimPoints(spec))], 0, tmp_path / "data", tmp_path, "127.0.0.1").start()
+    files = serve_packages(tmp_path, 0)
+    try:
+        for url in (f"http://127.0.0.1:{service.port}/modules/Loading/aas", f"http://127.0.0.1:{service.port}/aas",
+                    f"http://127.0.0.1:{files.server_port}/Loading.aasx"):
+            with urllib.request.urlopen(url, timeout=5) as answer:
+                assert answer.read() == b"PK the file" and "asset-administration-shell-package" in answer.headers["Content-Type"]
+                tag = answer.headers["ETag"]
+            with pytest.raises(urllib.error.HTTPError) as had:
+                urllib.request.urlopen(urllib.request.Request(url, headers={"If-None-Match": tag}), timeout=5)
+            assert had.value.code == 304
+        for name in ("Filling.aasx", "secret.txt", "../secret.txt"):
+            with pytest.raises(urllib.error.HTTPError) as none:
+                urllib.request.urlopen(f"http://127.0.0.1:{files.server_port}/{name}", timeout=5)
+            assert none.value.code == 404
+    finally:
+        service.shutdown()
+        files.shutdown()
