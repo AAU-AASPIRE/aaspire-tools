@@ -1,0 +1,60 @@
+"""The lab as it is published, read only: what a simulated line is described with."""
+from __future__ import annotations
+
+import re
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+from modreg.service import AasServer, b64
+
+from .describe import AAS, KIND, LINE, child
+
+VOCABULARY = "https://smartproductionlab.aau.dk/state/vocabulary"
+NOT_NEEDED = ("AssetInterfacesDescription", "Nameplate")       # large, and the controller reads neither
+
+
+def read(basyx: str, store: str) -> dict:
+    """{"shells", "submodels": {id: submodel}, "vocabulary": N-Triples, "routing", "order"}: the line's AASs with the newest
+    order whose process has every step, the state store's vocabulary and the table's routing. RuntimeError: why not."""
+    server = AasServer(basyx, timeout=30)
+    shells = {s["id"]: s for s in server.listing("shells")}
+    orders = sorted((int(m[1]) for s in shells.values() if (m := re.fullmatch(r"Order(\d+)Process", s.get("idShort", "")))),
+                    reverse=True)
+    of = lambda shell: [r["keys"][-1]["value"] for r in shell.get("submodels", [])]        # noqa: E731
+    get = lambda id_: server.get(f"submodels/{b64(id_)}")                                  # noqa: E731
+    for number in orders:
+        order = f"Order{number:04d}"
+        structures = f"{AAS}{order}Process/submodels/ProcessStructures"
+        if f"{AAS}{order}" in shells and structures in of(shells[f"{AAS}{order}Process"]) and whole(get(structures)):
+            break
+    else:
+        raise RuntimeError("no order on the AAS server has a process with every step")
+    mine = [s for s in shells.values() if not re.fullmatch(r"Order\d+(Process)?", s.get("idShort", ""))
+            or s["idShort"] in (order, f"{order}Process")]
+    wanted = [id_ for s in mine for id_ in of(s) if id_.rsplit("/", 1)[-1] not in NOT_NEEDED]
+    with ThreadPoolExecutor(8) as pool:
+        submodels = {id_: found for id_, found in zip(wanted, pool.map(get, wanted)) if found}
+    routing = server.get(f"submodels/{b64(f'{AAS}{LINE}/submodels/Parameters')}/submodel-elements/PlanarRouting/$value")
+    return {"shells": mine, "submodels": submodels, "vocabulary": vocabulary(store), "routing": routing or {}, "order": order}
+
+
+def whole(structures: dict | None) -> bool:
+    try:
+        found = {p["idShort"] for p in child(structures or {}, "Main", "Processes")["value"]}
+    except (StopIteration, KeyError, TypeError):     # (no such graph, or an empty one)
+        return False
+    return {capability for _, capability in KIND.values()} <= found
+
+
+def vocabulary(store: str) -> str:
+    request = urllib.request.Request(f"{store.rstrip('/')}/query", headers={
+        "Content-Type": "application/sparql-query", "Accept": "application/n-triples"},
+        data=f"CONSTRUCT {{ ?s ?p ?o }} WHERE {{ GRAPH <{VOCABULARY}> {{ ?s ?p ?o }} }}".encode())
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            found = response.read().decode()
+    except OSError as e:
+        raise RuntimeError(f"the state store {store}: {e}") from e
+    if not found.strip():
+        raise RuntimeError(f"the state store {store} has no vocabulary: it is loaded when the stack starts")
+    return found

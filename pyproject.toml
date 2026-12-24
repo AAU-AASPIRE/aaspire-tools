@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 dependencies = [
     "iec61499-mgmt @ git+https://github.com/AAU-AASPIRE/iec61499-mgmt-py",
     # The archive, not git+: pip would fetch aas-model's submodules, whose paths are too long for Windows.
-    "aas-model @ https://github.com/AAU-AASPIRE/aas-model/archive/16c986011e9b6c97efe6450f52b46fa4b97abf30.zip",
+    "aas-model @ https://github.com/AAU-AASPIRE/aas-model/archive/cd05583fda3ce6116155e4cae0bc39c685e4b657.zip",
     "basyx-python-sdk>=2.1,<3", "pydantic>=2.9,<3", "rdflib>=7,<8", "pyyaml>=6,<7", "defusedxml>=0.7,<1",
     "gtpyhop-core==2.0.2",
     # OPC UA (modlink, modpy) and discovery by mDNS (modreg serve --discover, modpy).
@@ -24,6 +24,8 @@ dependencies = [
 planners = ["unified-planning==1.3.0", "up-enhsp==0.1.1", "up-aries==0.5.0"]
 # modlearn's fits (modorder --learn).
 learn = ["numpy>=1.26", "scipy>=1.11"]
+# modsim's state store; it also needs aaspire-mas and planar-controller beside this repository, and bt-controller.
+simulation = ["pyoxigraph>=0.5,<0.6"]
 # A module's camera (modpy camera): its images drawn, judged and saved; the USB camera itself.
 camera = ["pillow>=10,<13", "numpy>=1.26,<3", "opencv-python-headless>=4.9,<5"]
 test = ["pillow>=10,<13", "numpy>=1.26,<3", "pytest>=7,<9", "owlrl", "pyshacl"]
@@ -38,7 +40,7 @@ modpy = "modpy.__main__:main"
 modorder = "modorder.__main__:main"
 
 [tool.setuptools]
-packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy", "modorder", "modlearn"]
+packages = ["modgen", "modreg", "modplan", "modplan.execution", "modsync", "modlink", "modpy", "modorder", "modlearn", "modsim"]
 
 [tool.setuptools.package-data]
 modreg = ["pictures/*.svg"]

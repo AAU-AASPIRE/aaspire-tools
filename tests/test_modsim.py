@@ -1,0 +1,179 @@
+"""modsim: a line of the web UI's simulation under bt-controller. The controller itself is stood in for by a script of its
+calls; the test with the real one runs where ``BT_CONTROLLER`` or ``BT_CONTROLLER_IMAGE`` is set."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("pyoxigraph")
+pytest.importorskip("aaspire_mas")
+from modsim import describe, lab, run                                  # noqa: E402
+from modsim.line import Line, Store                                    # noqa: E402
+
+PLACES = {"stoppering": [60, 360, 90], "capping": [120, 840, 0], "filling": [360, 900, 0], "inspection": [600, 360, -90]}
+UNIT = "https://smartproductionlab.aau.dk/aas/Order0001Process/tasks/1"
+
+
+def line(**more) -> dict:
+    return {"modules": [{"id": kind.capitalize(), "kind": kind, "dock": dock, "seconds": 5.0, "spread": 0.0} for kind, dock in PLACES.items()],
+            "recipe": ["filling", "stoppering", "capping", "inspection"], "shuttles": 1, "vials": 1, "load": 2, "unload": 2, **more}
+
+
+def property_(name, value):
+    return {"modelType": "Property", "idShort": name, "valueType": "xs:double", "value": str(value)}
+
+
+def collection(name, *value):
+    return {"modelType": "SubmodelElementCollection", "idShort": name, "value": list(value)}
+
+
+def controlled(line_: dict, seed: int = 1) -> tuple[Line, dict]:
+    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls."""
+    names = {m["id"]: describe.KIND[m["kind"]][0] for m in line_["modules"]}
+    sim = Line(line_, {"modules": names}, Store(""), seed)
+    sim.hello()
+    docks = {names[m["id"]]: m["dock"] for m in line_["modules"]} | {"LoadingModule": (120, 120, 0), "UnloadingModule": (600, 120, 0)}
+    ids = iter(range(1000))
+
+    def call(at: str, skill: str, **given) -> dict:
+        submodel = base64.urlsafe_b64encode(f"{describe.AAS}{at}/submodels/Skills".encode()).decode().rstrip("=")
+        body = {"inoutputArguments": [], "inputArguments": [{"value": {"idShort": k, "value": str(v)}} for k, v in {"Uuid": UNIT, **given}.items()]}
+        sim.call({"id": next(ids), "url": f"http://x/submodels/{submodel}/submodel-elements/{skill}.Start/invoke", "body": json.dumps(body)})
+        answer = sim.go_on(sim.now + 60)
+        assert answer, f"{at} {skill} is not answered"
+        found = {a["value"]["idShort"]: a["value"]["value"] for a in json.loads(answer[0]["body"])["outputArguments"]}
+        assert found.get("State", "SUCCESS") == "SUCCESS" and found.get("Accepted", "true") == "true", (at, skill, found)
+        return found
+
+    said = {}
+    call("PlanarShuttle1", "Occupy")
+    for at, skill in (("LoadingModule", "Loading"), ("FillingModule", "Filling"), ("StopperingModule", "Stoppering"),
+                      ("CappingModule", "Capping"), ("InspectionModule", "Inspection"), ("UnloadingModule", "Unloading")):
+        call(at, "Occupy")
+        x, y, theta = describe.place(docks[at])
+        call("PlanarShuttle1", "MoveToPosition", X=x, Y=y, Theta=theta)
+        if at == "UnloadingModule" and said["Inspection"].get("Result", "").endswith("Failed"):
+            skill = "Rejecting"
+        said[skill] = call(at, skill)
+        call(at, "Release")
+    call("PlanarShuttle1", "Release")
+    return sim, {"modules": names}
+
+
+def test_a_run_is_told_as_the_agents_runs_are():
+    given = line()
+    sim, env = controlled(given)
+    told = run.told(given, 1, "", env, sim, True)
+    assert told["ok"] and told["givenUp"] == 0 and told["span"] == told["log"]["units"][0]["t1"]
+    assert told["rate"] == pytest.approx(3600 / told["span"], rel=1e-3)
+    assert told["parts"]["work"] == pytest.approx(20.0) and told["parts"]["handling"] == pytest.approx(4.0)
+    assert sum(told["parts"].values()) == pytest.approx(told["flow"]) and min(told["parts"].values()) >= -1e-9
+    assert told["parts"]["move"] > 3 and 0 < told["parts"]["talk"] < 3
+    assert [s["done"] for s in told["stations"]] == [1, 1, 1, 1] and {s["id"] for s in told["stations"]} == {m["id"] for m in given["modules"]}
+    log = told["log"]
+    assert [s["at"] for s in log["units"][0]["steps"]] == ["Filling", "Stoppering", "Capping", "Inspection"]
+    moves = log["shuttles"][0]["moves"]
+    assert log["shuttles"][0]["start"] == moves[0]["a"] and [600, 120] in [m["b"] for m in moves]
+    assert all(a["b"] == b["a"] and a["t1"] <= b["t0"] + 1e-6 for a, b in zip(moves, moves[1:]))
+    assert set(log["docks"]) == {"Infeed", "Outfeed", *(m["id"] for m in given["modules"])}
+    ends = {m["from"] for m in log["messages"]} | {m["to"] for m in log["messages"]}
+    assert ends == {"Controller", "Table", "Loading", "Unloading", *(m["id"] for m in given["modules"])}
+    assert told["messages"] == len(log["messages"]) and "log" not in run.told(given, 1, "", env, sim, False)
+
+
+def test_a_rejected_vial_is_not_a_good_one():
+    given = line(reject=1)
+    sim, env = controlled(given)
+    told = run.told(given, 1, "", env, sim, True)
+    assert told["ok"] and told["rate"] == 0 and told["log"]["units"][0]["rejected"]
+
+
+def test_what_came_of_a_batch_that_did_not_end():
+    given = line(vials=2)
+    sim, env = controlled(given)
+    assert run.told(given, 1, "", env, sim, False) | {"stations": []} | {"ok": True, "givenUp": 1, "why": "1 of 2 vials given up"} == \
+        run.told(given, 1, "", env, sim, False) | {"stations": []}
+    stopped = run.told(given, 1, "the controller stopped", env, sim, False)
+    assert not stopped["ok"] and stopped["why"] == "the controller stopped: 1 of 2 vials done" and stopped["rate"] == 0
+
+
+def test_steps_take_the_times_of_the_agents_runs():
+    given = line()
+    for module in given["modules"]:
+        module["spread"] = 0.5
+    from aaspire_mas.baby import simulate
+    import random
+    sim, _ = controlled(given, seed=7)
+    done = next(c for c in sim.log if c["what"] == "Filling")
+    assert done["t1"] - done["t0"] == pytest.approx(random.Random(f"{simulate._agent('Filling')} time 7").gauss(5.0, 0.5))
+
+
+def test_a_call_that_is_not_simulated_fails_and_the_line_goes_on():
+    sim, _ = controlled(line())
+    submodel = base64.urlsafe_b64encode(f"{describe.AAS}PlanarShuttle1/submodels/Skills".encode()).decode()
+    sim.call({"id": 1, "url": f"http://x/submodels/{submodel}/submodel-elements/Stop.Start/invoke",
+              "body": json.dumps({"inputArguments": [{"value": {"idShort": "Uuid", "value": UNIT}}], "inoutputArguments": []})})
+    answer = json.loads(sim.go_on(sim.now + 5)[0]["body"])
+    assert answer["outputArguments"][0]["value"]["value"] == "FAILURE"
+
+
+def test_what_this_control_does_not_run():
+    assert describe.problem(line()) == ""
+    assert "leaves out capping" in describe.problem(line(recipe=["filling", "stoppering", "inspection"]))
+    faulty = line()
+    faulty["modules"][0]["faultEvery"] = 5
+    assert "operator" in describe.problem(faulty)
+    told = run.one(faulty, 3, {})
+    assert not told["ok"] and told["seed"] == 3 and "operator" in told["why"]
+
+
+def test_a_place_is_where_the_vial_is():
+    assert describe.place((60, 360, 90)) == pytest.approx((30, 360, 180)) or describe.place((60, 360, 90)) == pytest.approx((30, 360, -180))
+    for at in PLACES.values():
+        x, y, rz = describe.dock(*describe.place(at))
+        assert (x, y) == pytest.approx(at[:2]) and (rz - at[2]) % 360 == pytest.approx(0)
+
+
+def test_time_covered():
+    assert run.covered([]) == 0 and run.covered([(0, 2), (1, 3), (5, 6), (5.5, 5.7)]) == pytest.approx(4)
+
+
+def test_the_newest_order_with_the_whole_process(monkeypatch):
+    aas = describe.AAS
+    shell = lambda name, *submodels: {"id": aas + name, "idShort": name, "submodels": [                       # noqa: E731
+        {"keys": [{"value": f"{aas}{name}/submodels/{s}"}]} for s in submodels]}
+    graph = lambda *steps: {"modelType": "Submodel", "submodelElements": [                                   # noqa: E731
+        collection("Main", collection("Processes", *(collection(s) for s in steps)))]}
+    whole = [name for _, name in describe.KIND.values()]
+    shells = [shell("Order0003"), shell("Order0003Process", "ProcessStructures"), shell("Order0002", "Order"),
+              shell("Order0002Process", "ProcessStructures"), shell("Order0001"), shell("Order0001Process", "ProcessStructures"),
+              shell("Vial2mL", "Nameplate", "Parameters")]
+    submodels = {f"{aas}Order0003Process/submodels/ProcessStructures": graph("Filling"),
+                 f"{aas}Order0002Process/submodels/ProcessStructures": graph(*whole), f"{aas}Order0002/submodels/Order": {"id": "o"},
+                 f"{aas}Order0001Process/submodels/ProcessStructures": graph(*whole), f"{aas}Vial2mL/submodels/Parameters": {"id": "p"}}
+
+    def get(self, path, query=None):
+        kind, id_, *rest = path.split("/")
+        return {"Lanes": {}} if rest else submodels.get(base64.urlsafe_b64decode(id_ + "=" * (-len(id_) % 4)).decode())
+    monkeypatch.setattr(lab.AasServer, "listing", lambda self, kind, query=None: shells)
+    monkeypatch.setattr(lab.AasServer, "get", get)
+    monkeypatch.setattr(lab, "vocabulary", lambda store: "")
+    found = lab.read("http://x", "http://y")
+    assert found["order"] == "Order0002" and found["routing"] == {"Lanes": {}}
+    assert {s["idShort"] for s in found["shells"]} == {"Order0002", "Order0002Process", "Vial2mL"}
+    assert set(found["submodels"]) == {k for k in submodels if "Order0002" in k or "Vial2mL" in k}
+    submodels[f"{aas}Order0002Process/submodels/ProcessStructures"] = submodels[f"{aas}Order0001Process/submodels/ProcessStructures"] = None
+    with pytest.raises(RuntimeError, match="every step"):
+        lab.read("http://x", "http://y")
+
+
+@pytest.mark.skipif(not (os.environ.get("BT_CONTROLLER") or os.environ.get("BT_CONTROLLER_IMAGE")) or not os.environ.get("MODSIM_LAB"),
+                    reason="BT_CONTROLLER or BT_CONTROLLER_IMAGE, and MODSIM_LAB (the lab's AASs as modsim.lab reads them)")
+def test_the_controller_runs_a_batch():
+    told = run.one(line(vials=2), 1, json.loads(Path(os.environ["MODSIM_LAB"]).read_text(encoding="utf-8")), True)
+    assert told["ok"], told["why"]
+    assert told["span"] > 60 and len(told["log"]["units"]) == 2 and not told["problems"]
