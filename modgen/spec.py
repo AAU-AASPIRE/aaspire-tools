@@ -664,6 +664,8 @@ class Capability(Model):
     properties: dict[str, CapabilityProperty] = Field(default_factory=dict)
     # The point of the module (``points``) the unit has to be at for it: a Pre on where the shuttle holding it is.
     at: str | None = None
+    # The shuttle holding the unit is set down there (lab:Landed): the unit rests on a scale, or a support takes a force.
+    landed: bool = False
 
 
 class CapabilityUse(Model):
@@ -740,6 +742,8 @@ class ModuleSpec(Model):
             self.check_capability(name, cap)
             if cap.at is not None and cap.at not in self.points:
                 raise ValueError(f"capabilities.{name}.at: {cap.at} is not a point of the module")
+            if cap.landed and cap.at is None:
+                raise ValueError(f"capabilities.{name}.landed: says nothing without the point the shuttle stands at (at)")
         for name in self.points:
             if not re.match(IDENT, name) or name in self.equipment:
                 raise ValueError(f"Point {name}: an identifier, and not the name of an item of equipment")

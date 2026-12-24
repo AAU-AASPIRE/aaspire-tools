@@ -532,7 +532,7 @@ def goals(model: _Model) -> list[Finding]:
 # ── Through the types (draft 10, D39) ────────────────────────────────────────
 
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-POSE = {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY", f"{LAB}AbsoluteZ"}       # what an Argument reads of a coordinate
+POSE = {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY", f"{LAB}AbsoluteZ", f"{LAB}AbsoluteYaw"}   # what an Argument reads of a coordinate
 
 
 def _type_of(subjects: tuple, reference) -> Optional[dict]:

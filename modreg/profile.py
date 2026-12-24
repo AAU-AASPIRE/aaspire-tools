@@ -1021,8 +1021,8 @@ class Describer:
 
     def places(self):
         """Where the module's places are in the line's frame (D36), so that a query can tell whether a shuttle is at one: for each
-        point of a kind of place (one with a lab:placeTolerance: a ProcessingPoint), the variables <point>X and <point>Y of the
-        Knowledge, about the point's coordinate (its AbsoluteX, AbsoluteY), and the mapping that composes them from the point
+        point of a kind of place (one with a lab:placeTolerance: a ProcessingPoint), the variables <point>X, <point>Y and <point>Yaw of the
+        Knowledge, about the point's coordinate (its AbsoluteX, AbsoluteY, AbsoluteYaw), and the mapping that composes them from the point
         and the base it is relative to (the base's pose, yaw in degrees; the base is placed on the line). None without such a
         point."""
         from aas_model.submodel_templates.knowledge import StateVariable, StateVariableCardinality, StateVariableValueType
@@ -1037,13 +1037,14 @@ class Describer:
         variables, sources, sinks, lines = {}, [source("ModuleBase", coordinate_ref("ModuleBase"))], [], []
         for name in named:
             sources.append(source(name, coordinate_ref(name)))
-            for axis in ("X", "Y"):
+            for axis in ("X", "Y", "Yaw"):
                 variables[f"{name}{axis}"] = StateVariable.about(
                     f"{LAB}Absolute{axis}", coordinate_ref(name), ValueType=StateVariableValueType(value="number"),
                     Cardinality=StateVariableCardinality(value="single"))
                 sinks.append(sink(f"{name}{axis}", path(DATA, (SMC, "Knowledge"), (SMC, f"{name}{axis}"))))
             lines.append(f"    local {name} = at(sources.{name})\n")
-        values = "".join(f"        {name}X = {name}.x,\n        {name}Y = {name}.y,\n" for name in named)
+        values = "".join(f"        {name}X = {name}.x,\n        {name}Y = {name}.y,\n        {name}Yaw = {name}.yaw,\n"
+                         for name in named)
         return variables, mapping_configuration(
             id_short="Places", sources=sources, sinks=sinks,
             transformation=("-- Where the module's places are in the line's frame: each point relative to the module's base\n"
@@ -1054,7 +1055,8 @@ class Describer:
                             "        point = point or {}\n"
                             "        local x, y = tonumber(point.X) or 0, tonumber(point.Y) or 0\n"
                             "        return { x = (tonumber(base.X) or 0) + x * math.cos(yaw) - y * math.sin(yaw),\n"
-                            "                 y = (tonumber(base.Y) or 0) + x * math.sin(yaw) + y * math.cos(yaw) }\n"
+                            "                 y = (tonumber(base.Y) or 0) + x * math.sin(yaw) + y * math.cos(yaw),\n"
+                            "                 yaw = 180 - (180 - (tonumber(base.Yaw) or 0) - (tonumber(point.Yaw) or 0)) % 360 }\n"
                             "    end\n" + "".join(lines) + "    return {\n" + values + "    }\nend\n"))
 
     def occupation(self):

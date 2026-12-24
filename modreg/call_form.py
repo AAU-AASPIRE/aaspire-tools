@@ -314,8 +314,10 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
         place = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, stated.at))
         sets = relations.ConditionSet or ConditionSet()
         pre = sets.Pre or PreTerms()
+        landed = [condition(f"{LAB}Landed", held_by, "eq", TermValue(value="true", value_type="xs:boolean"),
+                            description="Shuttle landed")] if stated.landed else []
         for term in (condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle"),
-                     condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}")):
+                     condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}"), *landed):
             if not any(t == term for t in pre.term.values()):
                 pre.term[f"Term_{len(pre.term):02d}"] = term
         sets.Pre, relations.ConditionSet = pre, sets

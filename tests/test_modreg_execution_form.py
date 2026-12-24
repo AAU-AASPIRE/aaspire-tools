@@ -85,7 +85,8 @@ def test_every_state_a_term_reads_or_changes_is_declared_in_the_aas_of_its_subje
     # where its places are in the line's frame (observed: the Places mapping composes them).
     spec = built(name)[0]
     assert declared[next(a for a in declared if a.endswith("Module"))] == ["OccupiedBy", "PackMLState", "UnitMode", *(
-        f"{p}{axis}" for p, point in spec.points.items() if point.meaning in ("TransferPoint", "ProcessingPoint") for axis in "XY")]
+        f"{p}{axis}" for p, point in spec.points.items() if point.meaning in ("TransferPoint", "ProcessingPoint")
+        for axis in ("X", "Y", "Yaw"))]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -157,7 +158,7 @@ def test_what_the_module_publishes_of_a_state_is_observed_and_the_rest_asserted(
     sunk = {point for lua in (l for variables in sinks_of(new).values() for l in variables.values()) for point in re.findall(r"= sources\.(\w+)", lua)}
     assert sunk >= {"LinearAxis_ActualPosition", "LinearAxis_Homed"}
     kinds = knowledge_kinds(new)
-    places = {f"{p}{axis}": f"Absolute{axis}" for p in spec.points for axis in "XY"}            # a place's variable means its position
+    places = {f"{p}{axis}": f"Absolute{axis}" for p in spec.points for axis in ("X", "Y", "Yaw")}            # a place's variable means its position
     assert {key for key, kind in kinds.items() if kind == "observed"} == {(a, places.get(v, v)) for a, vs in sinks_of(new).items() for v in vs}
     assert {kind for kind in kinds.values()} <= {"observed", "asserted"}
     assert kinds[next(k for k in kinds if k[0].endswith("LinearAxis") and k[1] == "Position")] == "observed"
