@@ -36,8 +36,9 @@ CLAIMS = ("Occupy", "Release")
 
 
 def wall_for(line: dict) -> float:
-    """The computing a run may take, s: the scheduler's part of it is the greater, and grows with the batch."""
-    return 120.0 + 12.0 * line["vials"]
+    """The computing a run may take, s: the scheduler's part of it is the greater, and grows with the batch (some 13 s a vial
+    with two runs at once: it plans again about twice a vial, for up to 3 s each time)."""
+    return 120.0 + 25.0 * line["vials"]
 
 
 def one(line: dict, seed: int, lab: dict, log: bool = False) -> dict:
