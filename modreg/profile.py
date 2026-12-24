@@ -3,7 +3,7 @@ read, what runs on it.
 
 ``describe`` fills a ``Module``, and ``describe_all`` also a ``Component`` for every
 part of the module that has skills; ``model.profile`` turns each into the profile it is registered
-with (its manifest), ``model.environment`` into the AAS.
+with (its AASX file, ``modreg.aasx``), ``model.environment`` into the AAS.
 
 - **Asset Interfaces Description**: the OPC UA server; every method as an action (browse path,
   arguments in call order) and every published variable as a property.

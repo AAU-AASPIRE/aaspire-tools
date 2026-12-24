@@ -30,6 +30,10 @@ if not os.environ.get("MODGEN_CELL"):
     for spec in sorted(SPECS.glob("*.yaml")):
         generate(load(spec))
 
+# The lab's CAD (aaspire-internal/cad/aas, private) is not used, so the results are the same without it: the tests of the
+# pictures and 3D models make a small one (cad_folder.py).
+os.environ["AASPIRE_CAD"] = "nowhere"
+
 # A whole line, for the integration tests that need one: its examples and its module simulator.
 LINE = Path(os.environ.get("AASPIRE_LINE") or WORKSPACE / "aseptic-line") / "cell"
 EXAMPLES, SIM = LINE / "examples", LINE / "sim"

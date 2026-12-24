@@ -71,21 +71,22 @@ def publish(status: Status | None, args, spec=None, target=None, path=None):
 
 
 def register(found: list[dict], args):
-    """Send the profiles of the module and of its components to the registration service; a refusal
-    is reported, not raised."""
-    from modreg.service import mapped_last, send
-    for profile in mapped_last(found):
-        try:
-            code, answer = send(args.register, profile)
-        except OSError as e:
-            print(f"  registration: {args.register} not reached ({e})")
-            return
-        if code >= 400:
-            print(f"  registration of {profile['id_short']} refused at {answer.get('step')} (HTTP {code})")
-            for line in answer.get("reasons", [])[:20]:
-                print(f"    {line}")
-        else:
-            print(f"  registration: {'unchanged' if answer['unchanged'] else 'registered'} {answer['id_short']} at {args.register}")
+    """Send the AASs of the module and of its components, as one AASX file, to the registration service; a
+    refusal is reported, not raised."""
+    from modreg import aasx
+    from modreg.service import send
+    try:
+        code, answer = send(args.register, aasx.of(found))
+    except OSError as e:
+        print(f"  registration: {args.register} not reached ({e})")
+        return
+    if code >= 400:
+        print(f"  registration refused at {answer.get('step')} (HTTP {code})")
+        for line in answer.get("reasons", [])[:20]:
+            print(f"    {line}")
+        return
+    for done in answer:
+        print(f"  registration: {'unchanged' if done['unchanged'] else 'registered'} {done['id_short']} at {args.register}")
 
 
 def report(status: Status):

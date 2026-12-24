@@ -1,21 +1,23 @@
-"""The registration service: a resource sends its profile, the service makes its AAS known.
+"""The registration service: a resource sends its AAS, the service checks it and makes it known.
 
-A registration runs in four steps, and stops at the first that fails:
+What it sends is an AASX file (``modreg.aasx``): its AASs, a module's and its components', with their pictures and their
+CAD. A registration stops at the first step that fails, and a file with an AAS that is refused is refused whole:
 
-1. **Read** the profile into the lab's shared AAS model (pydantic): it has to be a valid AAS of
-   its type.
-2. **Build** the AAS from the model (shell and submodels).
+1. **Read** the file: it has to hold AASs that are valid by the metamodel. Or read a profile, the short JSON form of one AAS on
+   the lab's shared model (pydantic), which carries no files.
+2. **Build** the AAS from a profile (shell and submodels); an AASX file holds it built.
 3. **Check** the AAS against the ontology, if one is given: every restriction the ontology states
    has to hold. What the ontology does not describe is reported, and refuses the registration only
    in strict mode.
-4. **Publish**: keep the profile and the AAS in the service's folder and, if an AAS server is
-   given, create or replace the shell and its submodels there.
+4. **Publish**: keep the AAS (and its profile) in the service's folder and, if an AAS server is
+   given, create or replace the shell and its submodels there, with their files.
 
-A profile that is registered again unchanged is answered from what is kept, without publishing.
+What is registered again unchanged is answered from what is kept, without publishing.
 
-HTTP (JSON):
+HTTP (JSON, but for the AASX file):
 
-    POST   /profiles            register a profile; ?check=1 runs steps 1 to 3 only
+    POST   /packages            register the AASs of an AASX file; ?check=1 runs steps 1 to 3 only
+    POST   /profiles            register a profile; ?check=1 the same
     GET    /profiles            the registered resources
     GET    /profiles/<idShort>  one registration; /profile the profile, /aas the AAS
     DELETE /profiles/<idShort>  forget a resource (and remove its AAS from the server)
@@ -66,6 +68,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 from pathlib import Path
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -75,12 +78,21 @@ import uuid
 from aas_model.attachments import packaged
 from modsync import desired
 
-from . import match as matching, model
+from . import aasx, match as matching, model
+from .cad import content_type, submodel_id
 from .offer import at as offer_at, capabilities, children as offer_children
 from .conformance import check as check_conformance
 from .execution import check as check_execution
 from .ontology import Blueprint, check
 from .profile import OFFERED_SET
+
+
+UPLOAD_S = 120.0                 # a CAD file takes longer than an AAS
+
+
+class TooLarge(RuntimeError):
+    """The AAS server takes no file of this size: BaSyx 1 MB, unless it is told otherwise (SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE
+    and _MAX_REQUEST_SIZE, as deploy's stack does)."""
 
 
 class Refused(Exception):
@@ -96,7 +108,7 @@ class Registration:
     id_short: str
     id: str
     aas_type: str
-    digest: str                     # SHA-256 of the profile
+    digest: str                     # SHA-256 of what was sent of it: its profile, or its AAS and files
     registered_at: str
     submodels: list[str]
     published: list[str] = field(default_factory=list)       # what was done on the AAS server
@@ -163,6 +175,21 @@ def files(elements: list[dict], prefix: str = "", listed: bool = False):
             yield from files(children, path, kind == "SubmodelElementList")
 
 
+def values(submodel: dict) -> list[tuple[str, object]]:
+    """What a submodel says: the value of every Property and text, by its idShortPath; not where its files are."""
+    def walk(elements, prefix="", listed=False):
+        for index, element in enumerate(elements):
+            path = f"{prefix}[{index}]" if listed else f"{prefix}.{element.get('idShort', '')}"
+            kind, value = element.get("modelType"), element.get("value")
+            if kind in ("SubmodelElementCollection", "SubmodelElementList"):
+                yield from walk(value or [], path, kind == "SubmodelElementList")
+            elif kind == "MultiLanguageProperty":
+                yield path, sorted((text["language"], text["text"]) for text in value or [])
+            else:
+                yield path, None if kind == "File" else value
+    return sorted(walk(submodel.get("submodelElements") or []), key=lambda found: found[0])
+
+
 class AasServer:
     """An AAS repository with the HTTP API of the AAS specification part 2 (BaSyx AAS environment)."""
 
@@ -170,16 +197,18 @@ class AasServer:
         self.url, self.timeout = url.rstrip("/"), timeout
 
     def call(self, method: str, path: str, body: dict | bytes | None = None,
-             content_type: str = "application/json") -> int:
+             content_type: str = "application/json", timeout: float | None = None) -> int:
         data = json.dumps(body).encode() if isinstance(body, dict) else body
         request = urllib.request.Request(f"{self.url}/{path}", data, method=method,
                                          headers={"Content-Type": content_type})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
                 return response.status
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return 404
+            if e.code == 413:
+                raise TooLarge(f"{method} {self.url}/{path}: HTTP 413, {len(data or b'') / 1e6:.1f} MB") from e
             raise RuntimeError(f"{method} {self.url}/{path}: HTTP {e.code} {e.read()[:300]!r}") from e
         except OSError as e:
             raise RuntimeError(f"{method} {self.url}/{path}: {e}") from e
@@ -209,62 +238,106 @@ class AasServer:
                 return found
 
     def put(self, kind: str, item: dict) -> str:
-        """Replace the item, or create it if the server does not have it. A shell keeps the thumbnail
-        the server has for it (``thumbnail``): replaced without it, the server would drop the file."""
-        if kind == "shells" and not (item.get("assetInformation") or {}).get("defaultThumbnail"):
-            held = ((self.get(f"{kind}/{b64(item['id'])}") or {}).get("assetInformation") or {}).get("defaultThumbnail")
-            if held:
-                item = {**item, "assetInformation": {**item["assetInformation"], "defaultThumbnail": held}}
+        """Replace the item, or create it if the server does not have it. A shell keeps the thumbnail and the 3D
+        models (``modreg.cad``) the server has for it: replaced without them, by a computer that has no CAD at
+        hand, the server would drop them."""
+        if kind == "shells":
+            models = submodel_id(item["id"])
+            names = lambda shell: {ref["keys"][-1]["value"] for ref in shell.get("submodels") or []}  # noqa: E731
+            if not (item.get("assetInformation") or {}).get("defaultThumbnail") or models not in names(item):
+                held = self.get(f"{kind}/{b64(item['id'])}") or {}
+                thumbnail = (held.get("assetInformation") or {}).get("defaultThumbnail")
+                if thumbnail and not (item.get("assetInformation") or {}).get("defaultThumbnail"):
+                    item = {**item, "assetInformation": {**(item.get("assetInformation") or {}), "defaultThumbnail": thumbnail}}
+                if models in names(held) - names(item):
+                    item = {**item, "submodels": [*(item.get("submodels") or []),
+                                                  *(ref for ref in held["submodels"] if ref["keys"][-1]["value"] == models)]}
         if self.call("PUT", f"{kind}/{b64(item['id'])}", item) != 404:
             return f"PUT {kind} {item['id']}"
         self.call("POST", kind, item)
         return f"POST {kind} {item['id']}"
 
+    def upload(self, path: str, name: str, content_type: str, content: bytes) -> int:
+        """Put a file (a form with its name and its content), which the server keeps in its file store."""
+        mark = uuid.uuid4().hex
+        body = b"".join([
+            f'--{mark}\r\nContent-Disposition: form-data; name="fileName"\r\n\r\n{name}\r\n'.encode(),
+            f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            f"Content-Type: {content_type or 'application/octet-stream'}\r\n\r\n".encode(),
+            content, f"\r\n--{mark}--\r\n".encode()])
+        return self.call("PUT", f"{path}?{urllib.parse.urlencode({'fileName': name})}", body,
+                         f"multipart/form-data; boundary={mark}", max(self.timeout, UPLOAD_S))
+
     def attach(self, submodel: dict, path: str, name: str, content_type: str, content: bytes) -> str:
         """Upload ``content`` as the attachment of the File element at ``path`` (its idShortPath) in
-        ``submodel``; the server keeps it in its file store and sets the element's value to where."""
-        boundary = uuid.uuid4().hex
-        body = b"".join([
-            f'--{boundary}\r\nContent-Disposition: form-data; name="fileName"\r\n\r\n{name}\r\n'.encode(),
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
-            f"Content-Type: {content_type or 'application/octet-stream'}\r\n\r\n".encode(),
-            content, f"\r\n--{boundary}--\r\n".encode()])
-        url = (f"{self.url}/submodels/{b64(submodel['id'])}/submodel-elements/"
-               f"{urllib.parse.quote(path, safe='.')}/attachment?{urllib.parse.urlencode({'fileName': name})}")
-        request = urllib.request.Request(url, body, method="PUT",
-                                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        ``submodel``; the server sets the element's value to where it keeps it."""
+        at = f"submodels/{b64(submodel['id'])}/submodel-elements/{urllib.parse.quote(path, safe='.')}/attachment"
+        if self.upload(at, name, content_type, content) == 404:
+            raise RuntimeError(f"{self.url} has no element {path} in {submodel['id']}")
+        return f"ATTACH {submodel['id']} {path}"
+
+    def attachments(self, submodel: dict, given: dict[str, bytes] | None = None) -> list[str]:
+        """Upload the content of every File in ``submodel`` whose value names a file of ``given`` (by its path in a
+        package) or one aas-model ships (the AP2030 logo of a nameplate's CompanyLogo): published as JSON, a File
+        is only a name, and the server has nothing to serve for it."""
+        done = []
+        for path, element in files(submodel.get("submodelElements") or []):
+            value = element.get("value")
+            content = (given or {}).get(value)
+            if (content := packaged(value) if content is None else content) is not None:
+                name = value.rsplit("/", 1)[-1]
+                try:
+                    done.append(self.attach(submodel, path, name, element.get("contentType", ""), content))
+                except TooLarge as e:                   # the AAS is worth having without it; said, and sent the next time
+                    done.append(f"TOO LARGE {submodel['id']} {path}: {name}")
+                    print(f"the AAS server takes no file as large as {name}: {e}", file=sys.stderr, flush=True)
+        return done
+
+    def holds(self, submodel: dict, given: dict[str, bytes]) -> bool:
+        """Whether the server has this submodel already with its files from ``given``, so that they need not be sent again:
+        the same values (a model's FileVersionId is made from its content), and every file stored."""
+        named = {path: element["value"] for path, element in files(submodel.get("submodelElements") or []) if element.get("value") in given}
+        if not named:
+            return False
+        held = self.get(f"submodels/{b64(submodel['id'])}")
+        if held is None or values(held) != values(submodel):
+            return False
+        stored = {path: element.get("value") for path, element in files(held.get("submodelElements") or [])}
+        return all(stored.get(path) not in (None, "", value) for path, value in named.items())
+
+    def thumbnail(self, shell_id: str, name: str, content: bytes) -> str | None:
+        """Store a picture as the shell's default thumbnail, a file the server keeps with it; None if it has that one, or a
+        picture where this is only a drawing (sent by a computer that has not the CAD)."""
+        path = f"shells/{b64(shell_id)}/asset-information/thumbnail"
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout):
-                return f"ATTACH {submodel['id']} {path}"
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"PUT {url}: HTTP {e.code} {e.read()[:300]!r}") from e
-        except OSError as e:
-            raise RuntimeError(f"PUT {url}: {e}") from e
-
-    def attachments(self, submodel: dict) -> list[str]:
-        """Upload the content of every File in ``submodel`` whose value names a file aas-model ships (the
-        AP2030 logo of a nameplate's CompanyLogo): published as JSON, a File is only a name, and the server
-        has nothing to serve for it."""
-        return [self.attach(submodel, path, element["value"], element.get("contentType", ""), content)
-                for path, element in files(submodel.get("submodelElements") or [])
-                if (content := packaged(element.get("value"))) is not None]
-
-    def thumbnail(self, shell_id: str, picture: Path) -> None:
-        """Store a picture (SVG) as the shell's default thumbnail: a file the server keeps with it."""
-        mark = "modreg-thumbnail"
-        body = (f'--{mark}\r\nContent-Disposition: form-data; name="fileName"\r\n\r\n{picture.name}\r\n'
-                f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{picture.name}"\r\n'
-                f"Content-Type: image/svg+xml\r\n\r\n").encode() + picture.read_bytes() + f"\r\n--{mark}--\r\n".encode()
-        if self.call("PUT", f"shells/{b64(shell_id)}/asset-information/thumbnail", body,
-                     f"multipart/form-data; boundary={mark}") == 404:
+            with urllib.request.urlopen(f"{self.url}/{path}", timeout=self.timeout) as response:
+                stored = response.read()
+            if stored == content or (stored and name.endswith(".svg") and b"<svg" not in stored[:1000]):
+                return None
+        except (OSError, ValueError):                   # it has none, or one it cannot read
+            pass
+        if self.upload(path, name, content_type(name), content) == 404:
             raise RuntimeError(f"{self.url} has no shell {shell_id}")
+        return f"THUMBNAIL {shell_id}"
 
-    def publish(self, env: dict) -> list[str]:
+    def publish(self, env: dict, given: dict[str, bytes] | None = None) -> list[str]:
+        """Put the AASs of ``env`` on the server; ``given``: the files their File elements and thumbnails name, by their
+        path in a package (``modreg.cad.dress``, ``modreg.aasx.read``)."""
         # Submodels first, with the files their File elements name: a shell that is visible has its submodels.
         # The mapping configuration last: the DMP resolves its references when it reads it (see ``mapped_last``).
-        submodels = sorted(env.get("submodels", []), key=lambda sm: sm.get("idShort") == "AssetInterfacesMappingConfiguration")
-        return [*[done for sm in submodels for done in (self.put("submodels", sm), *self.attachments(sm))],
-                *[self.put("shells", shell) for shell in env.get("assetAdministrationShells", [])]]
+        given, done = given or {}, []
+        for submodel in sorted(env.get("submodels", []), key=lambda sm: sm.get("idShort") == "AssetInterfacesMappingConfiguration"):
+            if not self.holds(submodel, given):
+                done += [self.put("submodels", submodel), *self.attachments(submodel, given)]
+        for shell in env.get("assetAdministrationShells", []):
+            info = shell.get("assetInformation") or {}
+            path = (info.get("defaultThumbnail") or {}).get("path")
+            if path in given:                               # stored by the server, which then says where
+                shell = {**shell, "assetInformation": {k: v for k, v in info.items() if k != "defaultThumbnail"}}
+            done.append(self.put("shells", shell))
+            if path in given and (sent := self.thumbnail(shell["id"], path.rsplit("/", 1)[-1], given[path])):
+                done.append(sent)
+        return done
 
     def remove(self, env: dict) -> list[str]:
         done = []
@@ -306,9 +379,13 @@ class Registry:
             env = model.environment(asset, profile.get("global_asset_id"))
         except Exception as e:                              # noqa: BLE001 (whatever the conversion trips over)
             raise Refused(400, "build", [f"{type(e).__name__}: {e}"]) from e
-        registration = Registration(
-            asset.id_short, asset.id, profile.get("aas_type", "ResourceTypeAAS"), digest(profile),
-            datetime.now(timezone.utc).isoformat(timespec="seconds"), [sm["idShort"] for sm in env["submodels"]])
+        return env, self.checked(env, profile.get("aas_type", "ResourceTypeAAS"), digest(profile))
+
+    def checked(self, env: dict, aas_type: str, sent: str) -> Registration:
+        """Step 3: the registration of an AAS that holds, or Refused. ``sent``: the digest of what was sent."""
+        shell = env["assetAdministrationShells"][0]
+        registration = Registration(shell["idShort"], shell["id"], aas_type, sent,
+                                    datetime.now(timezone.utc).isoformat(timespec="seconds"), [sm["idShort"] for sm in env["submodels"]])
         if self.blueprint is not None:
             report = check(env, self.blueprint)
             registration.summary = report.summary()
@@ -320,21 +397,46 @@ class Registry:
             broken += [str(f) for f in execution if f.severity == "error"]
             if broken:
                 raise Refused(422, "check", broken)
-        return env, registration
+        return registration
+
+    def examine_package(self, data: bytes) -> tuple[aasx.Package, list[tuple[dict, Registration]]]:
+        """Steps 1 and 3 for every AAS in an AASX file, in the order to publish them, or Refused."""
+        try:
+            package = aasx.read(data)
+        except aasx.NotAPackage as e:
+            raise Refused(400, "read", [str(e)]) from e
+        examined = []
+        for env in mapped_last(package.shells()):
+            kind = (env["assetAdministrationShells"][0].get("assetInformation") or {}).get("assetType") or ""
+            examined.append((env, self.checked(env, next((t for t in kind.split("/") if t in model.TYPES), kind),
+                                               aasx.digest(env, package.files))))
+        return package, examined
+
+    def register_package(self, data: bytes) -> list[Registration]:
+        """Register every AAS of an AASX file, with its files; nothing of it if one is refused by the check."""
+        package, examined = self.examine_package(data)
+        return [self.keep(env, registration, files=package.files) for env, registration in examined]
 
     def register(self, profile: dict) -> Registration:
         env, registration = self.examine(profile)
+        return self.keep(env, registration, profile)
+
+    def keep(self, env: dict, registration: Registration, profile: dict | None = None, files: dict[str, bytes] | None = None) -> Registration:
+        """Step 4: publish the AAS and keep it, unless it was registered just so already."""
         with self.lock:
             kept = self.read(registration.id_short, "registration")
             if kept and kept["digest"] == registration.digest:
                 return Registration(**{**kept, "unchanged": True})
             if self.server is not None:
                 try:
-                    registration.published = self.server.publish(env)
+                    registration.published = self.server.publish(env, files)
                 except RuntimeError as e:
                     raise Refused(502, "publish", [str(e)]) from e
             for kind, content in (("profile", profile), ("aas", env), ("registration", registration.body())):
-                self.file(registration.id_short, kind).write_text(json.dumps(content, indent=1), encoding="utf-8")
+                if content is not None:
+                    self.file(registration.id_short, kind).write_text(json.dumps(content, indent=1), encoding="utf-8")
+                else:                                       # an AASX file has none: not the one of an earlier registration
+                    self.file(registration.id_short, kind).unlink(missing_ok=True)
         return registration
 
     def derive(self, shell: str) -> dict:
@@ -605,11 +707,18 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "PUT":
                     self.registry.keep_build(parts[1], self.body())
                     return self.answer(200, {"kept": parts[1]})
+            only_check = query.get("check", ["0"])[0] not in ("0", "false", "")
+            if method == "POST" and parts == ["packages"]:
+                data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if only_check:
+                    return self.answer(200, [{**r.body(), "checked_only": True} for _, r in self.registry.examine_package(data)[1]])
+                done = self.registry.register_package(data)
+                return self.answer(200 if all(r.unchanged for r in done) else 201, [r.body() for r in done])
             if parts[:1] != ["profiles"] or len(parts) > 3:
                 return self.answer(404, {"error": f"no {url.path}"})
             if method == "POST" and len(parts) == 1:
                 profile = self.body()
-                if query.get("check", ["0"])[0] not in ("0", "false", ""):
+                if only_check:
                     return self.answer(200, {**self.registry.examine(profile)[1].body(), "checked_only": True})
                 registration = self.registry.register(profile)
                 return self.answer(200 if registration.unchanged else 201, registration.body())
@@ -655,11 +764,12 @@ def serve(registry: Registry, host: str = "0.0.0.0", port: int = 8090, discovery
     return ThreadingHTTPServer((host, port), handler)
 
 
-def send(service: str, profile: dict, check_only: bool = False, timeout: float = 120) -> tuple[int, dict]:
-    """Register a profile with a service; the HTTP status and the answer."""
-    url = f"{service.rstrip('/')}/profiles" + ("?check=1" if check_only else "")
-    request = urllib.request.Request(url, json.dumps(profile).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+def send(service: str, given: dict | bytes, check_only: bool = False, timeout: float = 120) -> tuple[int, dict | list]:
+    """Register an AASX file (its bytes) or a profile with a service; the HTTP status and the answer, a list for a file."""
+    package = isinstance(given, bytes)
+    url = f"{service.rstrip('/')}/{'packages' if package else 'profiles'}" + ("?check=1" if check_only else "")
+    request = urllib.request.Request(url, given if package else json.dumps(given).encode(), method="POST",
+                                     headers={"Content-Type": aasx.CONTENT_TYPE if package else "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read())

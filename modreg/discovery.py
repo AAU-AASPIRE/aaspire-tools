@@ -1,5 +1,5 @@
 """Discovery: the registration service finds the modules on the network itself, and registers each
-with the manifest it was delivered with.
+with the AASX file it was delivered with.
 
 A FORTE built with ``FORTE_COM_OPC_UA_MULTICAST`` (runtime/fbe/configurations) announces its OPC UA
 server by mDNS, as OPC UA's multicast discovery (LDS-ME, Part 12) has it: the service
@@ -7,14 +7,13 @@ server by mDNS, as OPC UA's multicast discovery (LDS-ME, Part 12) has it: the se
 ``path``. The service browses for it, connects, and finds the modules the server offers: the objects
 below Objects laid out as the module rules lay a module out (Occupation and Module side by side).
 
-A module's **manifest** is what it was delivered with: the profiles of its AAS and of its
-components' AASs, the pydantic dumps the registration service takes (``modreg manifest``). The
-module serves it next to FORTE, at ``http://<host>:8088/manifest.json`` (deploy/pi/compose.yaml, the
-service ``manifest``): ``{"module": ..., "profiles": [...]}``. The planar controller has none: its
+A module is delivered with its **AASX file**: its AAS and its components', with their pictures and their CAD (``modreg
+package``, ``modreg.aasx``). The module serves it next to FORTE, at ``http://<host>:8088/<Module>.aasx``, named after its object
+on the OPC UA server (forte-runtime's pi/compose.yaml, the service ``manifest``). The planar controller has none: its
 AAS follows from what it shows (``modreg.planar.read``), so a server in its namespace is described
 from that.
 
-What was found is registered as a profile sent to the service is, once per announcement; a server
+What was found is registered as a file sent to the service is, once per announcement; a server
 that leaves the network is marked gone, and its AASs stay.
 
     discovery = Discovery(registry)            # modreg serve --discover
@@ -27,16 +26,16 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-import json
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 
 from . import planar
+from .aasx import SUFFIX
 
 SERVICE = "_opcua-tcp._tcp.local."
-MANIFEST_PORT = 8088
-MANIFEST = "manifest.json"
+PACKAGE_PORT = 8088
 
 
 @dataclass
@@ -77,34 +76,21 @@ def offered(url: str, timeout: float = 10.0) -> tuple[list[str], bool]:
     return asyncio.run(_offered(url, timeout))
 
 
-def manifest(host: str, port: int = MANIFEST_PORT, timeout: float = 10.0) -> dict:
-    """The manifest a module serves next to its FORTE."""
-    with urllib.request.urlopen(f"http://{host}:{port}/{MANIFEST}", timeout=timeout) as answer:
-        found = json.load(answer)
-    if not isinstance(found, dict) or not isinstance(found.get("profiles"), list):
-        raise ValueError(f"http://{host}:{port}/{MANIFEST} is not a manifest (no list of profiles)")
-    return found
-
-
-def profiles_of(url: str, modules: list[str], is_planar: bool, manifest_port: int = MANIFEST_PORT,
-                timeout: float = 10.0) -> list[dict]:
-    """The profiles to register for what the server at ``url`` offers (``offered``): the manifest its
-    host serves, or, for the planar controller, the table and its shuttles as it shows them."""
-    if is_planar:
-        return planar.describe_all(planar.read(url, timeout))
-    if not modules:
-        return []
-    found = manifest(urllib.parse.urlsplit(url).hostname, manifest_port, timeout)
-    if found.get("module") not in (None, *modules):
-        raise ValueError(f"the manifest is of {found['module']}, the server offers {', '.join(modules)}")
-    return found["profiles"]
+def package(host: str, module: str, port: int = PACKAGE_PORT, timeout: float = 10.0) -> bytes:
+    """The AASX file of a module, which it serves next to its FORTE."""
+    url = f"http://{host}:{port}/{urllib.parse.quote(module)}{SUFFIX}"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as answer:
+            return answer.read()
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"{url}: HTTP {e.code}") from e
 
 
 class Discovery:
     """Browses the network for OPC UA servers and registers what they offer with ``registry``."""
 
-    def __init__(self, registry, manifest_port: int = MANIFEST_PORT, timeout: float = 10.0, interfaces=None):
-        self.registry, self.manifest_port, self.timeout = registry, manifest_port, timeout
+    def __init__(self, registry, package_port: int = PACKAGE_PORT, timeout: float = 10.0, interfaces=None):
+        self.registry, self.package_port, self.timeout = registry, package_port, timeout
         self.interfaces = interfaces                # zeroconf's: all by default
         self.found: dict[str, Found] = {}           # by instance name
         self.busy: set[str] = set()                 # being registered now (an announcement comes several times)
@@ -169,10 +155,15 @@ class Discovery:
                 except (OSError, TimeoutError, asyncio.TimeoutError):
                     if url == urls[-1]:
                         raise
-            profiles = profiles_of(found.url, found.modules, is_planar, self.manifest_port, self.timeout)
             if is_planar:
+                profiles = planar.describe_all(planar.read(found.url, self.timeout))
                 found.modules = [p["id_short"] for p in profiles]
-            found.registered = [self.registry.register(profile).id_short for profile in mapped_last(profiles)]
+                found.registered = [self.registry.register(profile).id_short for profile in mapped_last(profiles)]
+            else:
+                host = urllib.parse.urlsplit(found.url).hostname
+                for module in found.modules:
+                    done = self.registry.register_package(package(host, module, self.package_port, self.timeout))
+                    found.registered += [registration.id_short for registration in done]
         except Exception as e:                      # noqa: BLE001 (any failure is the finding's)
             found.error = f"{type(e).__name__}: {e}"
         finally:

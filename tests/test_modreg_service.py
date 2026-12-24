@@ -24,7 +24,7 @@ from modgen import SPECS, load                                              # no
 from modreg import model, profile as profiles                               # noqa: E402
 from modreg.__main__ import main                                            # noqa: E402
 from modreg.ontology import Blueprint                                       # noqa: E402
-from modreg.service import AasServer, Refused, Registry, b64, send, serve   # noqa: E402
+from modreg.service import AasServer, Refused, Registry, b64, files, send, serve   # noqa: E402
 from test_modreg_ontology import SHELL, TINY                                # noqa: E402
 
 
@@ -57,12 +57,14 @@ class FakeAasServer:
         fake = self
         self.items: dict[tuple[str, str], dict] = {}
         self.attachments: dict[tuple[str, str], bytes] = {}     # (submodel id, idShortPath): what was uploaded
+        self.thumbnails: dict[str, bytes] = {}                  # shell id: its picture
+        self.largest = None                                     # the largest upload taken, in bytes
         self.calls: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
             def handle_one(self):
                 url = urllib.parse.urlsplit(self.path)
-                if url.path.endswith("/attachment"):
+                if url.path.endswith(("/attachment", "/thumbnail")):
                     return self.attach(url.path)
                 kind, _, encoded = self.path.strip("/").partition("/")
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
@@ -79,13 +81,21 @@ class FakeAasServer:
                 self.end_headers()
 
             def attach(self, path: str):
-                _, encoded, _, element, _ = path.strip("/").split("/")
+                kind, encoded, *element, what = path.strip("/").split("/")
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                fake.calls.append(f"{self.command} attachment")
-                known = ("submodels", encoded) in fake.items and self.command == "PUT"
-                if known:
-                    fake.attachments[(fake.items[("submodels", encoded)]["id"], urllib.parse.unquote(element))] = body
-                self.send_response(204 if known else 404)
+                fake.calls.append(f"{self.command} {what}")
+                held = fake.items.get((kind, encoded)) if self.command == "PUT" else None
+                fits = fake.largest is None or len(body) <= fake.largest
+                if held is not None and fits:               # stored under a name of the server's own, which the AAS then holds
+                    content = body.split(b"\r\n\r\n", 2)[2].rsplit(b"\r\n--", 1)[0]
+                    if what == "thumbnail":
+                        fake.thumbnails[held["id"]] = content
+                        held["assetInformation"]["defaultThumbnail"] = {"path": "stored-1.png", "contentType": "image/png"}
+                    else:
+                        name = urllib.parse.unquote(element[-1])
+                        fake.attachments[(held["id"], name)] = body
+                        dict(files(held["submodelElements"]))[name]["value"] = "stored-2"
+                self.send_response(404 if held is None else 204 if fits else 413)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -94,6 +104,13 @@ class FakeAasServer:
             def do_GET(self):                               # noqa: N802
                 url = urllib.parse.urlsplit(self.path)
                 kind, _, encoded = url.path.strip("/").partition("/")
+                if encoded.endswith("/thumbnail"):
+                    held = fake.items.get((kind, encoded.split("/")[0])) or {}
+                    data = fake.thumbnails.get(held.get("id"))
+                    self.send_response(200 if data else 404)
+                    self.send_header("Content-Length", str(len(data or b"")))
+                    self.end_headers()
+                    return self.wfile.write(data or b"")
                 if encoded:
                     found = fake.items.get((kind, encoded))
                 else:
@@ -297,7 +314,8 @@ def test_modsync_registers_the_module_it_describes(service, aas_server, tmp_path
     # The module and, with it, the components whose skills it carries out.
     assert sorted(r["id_short"] for r in registry.registrations()) == [
         "StopperingLinearAxis", "StopperingModule", "StopperingPiston"]
-    assert aas_server.calls[-1] == "POST shells"
+    assert aas_server.calls[-2:] == ["POST shells", "PUT thumbnail"]
+    assert aas_server.thumbnails[next(r["id"] for r in registry.registrations() if r["id_short"] == "StopperingModule")].startswith(b"<svg")
 
 
 def post(url: str, body: dict | None = None):

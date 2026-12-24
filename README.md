@@ -47,7 +47,7 @@ python -m modsync reconfigure http://localhost:8081 --shell FillingModule --dry-
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840   # simulated
 python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated
 python -m modpy camera cell/modules/inspection.yaml --simulate                                         # the inspection module's camera, drawn vials
-python -m modreg manifest loading --with unloading scrapping --host 172.20.100.172                     # one manifest for a host serving several modules
+python -m modreg package loading --with unloading scrapping --host 172.20.100.172 --out packages        # their AASX files: the AASs with pictures and CAD
 python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000 --store http://localhost:7878   # the order manager, :8096 (8095 is the agents' orders)
 ```
 

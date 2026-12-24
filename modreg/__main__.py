@@ -5,13 +5,16 @@
     modreg build profiles/FillingModule.json           # the AAS a profile describes -> aas/
     modreg check profiles/FillingModule.json --ontology ontology/ARSO   # does the AAS follow the ontology?
     modreg serve --ontology ontology/ARSO --basyx http://<host>:8081       # the registration service
-    modreg register filling --target pi --service http://<host>:8090       # send the module's profile to it
-    modreg manifest filling --target pi --out manifest.json                # what the module is delivered with
-    modreg manifest loading --with unloading scrapping --out manifest.json # ... modules served by one server
+    modreg register filling --target pi --service http://<host>:8090       # send the module's AASX file to it
+    modreg package filling --target pi --out .            # Filling.aasx: what the module is delivered with, its AAS and
+                                                          # its components' with their pictures and CAD (modreg.aasx)
+    modreg package loading --with unloading scrapping --out <folder>       # ... one file each, served by one server
+    modreg register Filling.aasx --service http://<host>:8090              # a file written before
     modreg serve ... --discover                           # find the modules on the network and register each
     modreg generate --ontology ontology/ARSO              # templates of the ontology's own submodels, and all classes
     modreg graph filling --target pi --out filling.ttl    # the module's AASs as RDF, with what they describe (PPRL)
-    modreg pictures --basyx http://<host>:8081 --say      # which AASs would get which thumbnail (without --say: sent)
+    modreg pictures --basyx http://<host>:8081 --say      # which AASs would get which picture and 3D models (without
+                                                          # --say: sent); the CAD: aaspire-internal beside this repository
 
 A profile is an AAS on the lab's shared model (aas-model) without what its type says anyway; the
 service validates it, builds the AAS, checks it against the ontology and publishes it. A module
@@ -40,12 +43,12 @@ from modsync.compare import Candidate
 from modsync.sync import inspect, relative
 
 try:
-    from . import model, planar, profile as profiles, pymodules, templates
+    from . import aasx, model, planar, profile as profiles, pymodules, templates
     from .conformance import check as check_conformance
     from .execution import check as check_execution
     from .ontology import Blueprint, check
     from .projection import project
-    from .service import AasServer, Registry, mapped_last, send, serve
+    from .service import AasServer, Registry, send, serve
 except ImportError as e:
     sys.exit(f"modreg needs the registration extra ({e}): python -m pip install -e \".[registration]\"")
 
@@ -92,14 +95,21 @@ def given(args) -> list[dict]:
     return module_profiles(args)
 
 
-def manifest_of(args) -> dict:
-    """A module's manifest: its name as its OPC UA server shows it, and its profiles; with --with,
-    of every module that one server serves (modpy's robot modules), its name none."""
-    spec = load(spec_path(args.source))
-    if not getattr(args, "also", None):
-        return {"module": spec.opcua_root.rstrip("/").rsplit("/", 1)[-1], "profiles": module_profiles(args)}
-    return {"module": None, "profiles": [profile for source in [args.source, *args.also]
-                                         for profile in module_profiles(argparse.Namespace(**{**vars(args), "source": source}))]}
+def module_name(spec) -> str:
+    """A module's name: its object's on its OPC UA server."""
+    return spec.opcua_root.rstrip("/").rsplit("/", 1)[-1]
+
+
+def packages(args) -> list[Path]:
+    """The AASX files of a module and of those --with names, each called as its OPC UA server shows it (Filling.aasx)."""
+    written, folder = [], Path(args.out)
+    folder.mkdir(parents=True, exist_ok=True)
+    for source in [args.source, *args.also]:
+        name = module_name(load(spec_path(source)))
+        out = folder / f"{name}{aasx.SUFFIX}"
+        out.write_bytes(aasx.of(module_profiles(argparse.Namespace(**{**vars(args), "source": source})), name))
+        written.append(out)
+    return written
 
 
 def write(folder: str, name: str, content: dict) -> Path:
@@ -171,18 +181,18 @@ def main(argv=None) -> int:
     p.add_argument("--basyx", help="AAS server to publish to, e.g. http://<host>:8081")
     p.add_argument("--discover", action="store_true",
                    help="find the OPC UA servers that announce themselves (mDNS, LDS-ME) and register the modules "
-                        "they offer with the manifest each serves")
-    p.add_argument("--manifest-port", type=int, default=8088, help="where a module serves its manifest (with --discover)")
-    p = sub.add_parser("manifest", help="write a module's manifest: the profiles it is delivered with, as discovery fetches them")
+                        "they offer with the AASX file each serves")
+    p.add_argument("--package-port", type=int, default=8088, help="where a module serves its AASX file (with --discover)")
+    p = sub.add_parser("package", help="write a module's AASX file: the AASs it is delivered with, their pictures and CAD")
     source(p, "module spec (file or name)")
     p.add_argument("--with", dest="also", nargs="+", default=[], metavar="SPEC",
-                   help="more module specs the same OPC UA server serves (modpy): one manifest for them all")
-    p.add_argument("--out", default="manifest.json")
+                   help="more module specs the same OPC UA server serves (modpy): one file each")
+    p.add_argument("--out", default=".", help="the folder to write <Module>.aasx to")
     p = sub.add_parser("generate", help="write the templates of the ontology's own submodels into aas-model, and have it make their classes")
     p.add_argument("--ontology", required=True, help="folder with the ontology's Turtle files")
     p.add_argument("--aas-model", default=str(templates.AAS_MODEL), help="aas-model checkout (its generator makes the classes)")
-    p = sub.add_parser("register", help="send a profile to the registration service")
-    source(p, "profile (.json) or module spec")
+    p = sub.add_parser("register", help="send an AASX file to the registration service")
+    source(p, "AASX file (.aasx), profile (.json) or module spec")
     p.add_argument("--service", required=True, help="the registration service, e.g. http://<host>:8090")
     p.add_argument("--check", action="store_true", help="only validate and check, do not register")
     p.add_argument("--every", type=float, metavar="SECONDS",
@@ -190,16 +200,16 @@ def main(argv=None) -> int:
     p = sub.add_parser("graph", help="write the AASs of a module as RDF with the individuals and relations they describe")
     source(p, "profile (.json) or module spec")
     p.add_argument("--out", default="graph.ttl", help="Turtle file to write")
-    p = sub.add_parser("pictures", help="give the AASs on a server their pictures as default thumbnails")
+    p = sub.add_parser("pictures", help="give the AASs on a server their pictures (default thumbnails) and 3D models")
     p.add_argument("--basyx", required=True, help="the AAS server, e.g. http://<host>:8081")
-    p.add_argument("--again", action="store_true", help="also those that have a thumbnail")
+    p.add_argument("--again", action="store_true", help="also those that have a thumbnail or models")
     p.add_argument("--say", action="store_true", help="only say what would be sent")
     args = parser.parse_args(argv)
 
     if args.command == "pictures":
         from .pictures import send_pictures
         done = send_pictures(AasServer(args.basyx), args.again, args.say)
-        print("\n".join([*done, f"{len(done)} thumbnails {'to send' if args.say else 'sent'}"]))
+        print("\n".join([*done, f"{len(done)} AASs {'to send' if args.say else 'sent'}"]))
         return 0
     if args.command == "generate":
         aas_model = Path(args.aas_model)
@@ -213,7 +223,7 @@ def main(argv=None) -> int:
         discovery = None
         if args.discover:
             from .discovery import Discovery
-            discovery = Discovery(registry, args.manifest_port)
+            discovery = Discovery(registry, args.package_port)
             discovery.start()
         server = serve(registry, args.bind, args.listen, discovery)
         print(f"registration service on {args.bind}:{args.listen}; store {args.store}; "
@@ -227,12 +237,12 @@ def main(argv=None) -> int:
             if discovery is not None:
                 discovery.stop()
         return 0
-    if args.command == "manifest":
-        out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(manifest_of(args), indent=1), encoding="utf-8")
-        print(f"manifest: {out}")
+    if args.command == "package":
+        for out in packages(args):
+            print(f"AASX: {out} ({out.stat().st_size / 1e6:.1f} MB)")
         return 0
+    if args.command == "register" and args.source.endswith(aasx.SUFFIX):
+        return register(args, Path(args.source).read_bytes())
     if args.command == "graph":
         graph = project([model.build(profile) for profile in given(args)])
         graph.serialize(args.out, format="turtle")
@@ -259,32 +269,38 @@ def main(argv=None) -> int:
     return act(args, found)
 
 
+def register(args, data: bytes) -> int:
+    """Send an AASX file to the registration service; 1 if it is refused."""
+    status, answer = send(args.service, data, args.check)
+    if status >= 400:
+        print(f"refused at {answer.get('step')} (HTTP {status})")
+        for line in answer.get("reasons", [])[:60]:
+            print(f"  {line}")
+        return 1
+    for done in answer:
+        what = "checked" if args.check else "unchanged" if done["unchanged"] else "registered"
+        print(f"{what}: {done['id_short']} ({done['id']}), {len(done['submodels'])} submodels")
+        for line in [done["summary"], *([] if done["unchanged"] else done["published"])]:
+            if line:
+                print(f"  {line}")
+    return 0
+
+
 def act(args, found: list[dict]) -> int:
-    """Write, build, check or register each profile; 1 if one failed."""
+    """Write, build or check each profile, or register them all in one AASX file; 1 if one failed."""
     try:
+        if args.command == "register":
+            return register(args, aasx.of(found))
         failed, built = False, []
-        for profile in mapped_last(found) if args.command == "register" else found:
+        for profile in found:
             if args.command == "profile":
                 print(f"profile: {write(args.out, profile['id_short'], profile)}")
             elif args.command == "build":
                 print(f"AAS: {write(args.out, profile['id_short'], model.build(profile))}")
-            elif args.command == "check":
+            else:
                 print(profile["id_short"])
                 built.append(model.build(profile))
                 failed |= not report(built[-1], args.ontology)
-            else:
-                status, answer = send(args.service, profile, args.check)
-                if status >= 400:
-                    print(f"{profile['id_short']}: refused at {answer.get('step')} (HTTP {status})")
-                    for line in answer.get("reasons", [])[:60]:
-                        print(f"  {line}")
-                    failed = True
-                    continue
-                what = "checked" if args.check else "unchanged" if answer["unchanged"] else "registered"
-                print(f"{what}: {answer['id_short']} ({answer['id']}), {len(answer['submodels'])} submodels")
-                for line in [answer["summary"], *([] if answer["unchanged"] else answer["published"])]:
-                    if line:
-                        print(f"  {line}")
         if args.command == "check":
             failed |= not report_conformance(built)
             failed |= not report_execution(built, partial=args.source.endswith(".json"))
