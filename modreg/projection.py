@@ -20,10 +20,14 @@ The graph holds the vocabulary too, so the rules and whoever queries the result 
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import os
 from pathlib import Path
+from threading import Lock
 
 from rdflib import BNode, Graph, Literal, Namespace, RDF, URIRef
+from rdflib.plugins.sparql import prepareQuery
+from rdflib.plugins.sparql.sparql import Query
 
 from .ontology import CHILDREN, Blueprint
 
@@ -143,10 +147,25 @@ def vocabulary(ontology: Path = ONTOLOGY) -> Graph:
     return graph
 
 
+_PARSING = Lock()
+
+
+@lru_cache(maxsize=None)
+def _parsed(rule: str) -> Query:
+    return prepareQuery(rule)
+
+
+def parsed(rule: str) -> Query:
+    """A rule, parsed once, by one thread at a time: rdflib's parser finds out on its first use how its own actions
+    are called, and when two threads do so at once it gets that wrong for the rest of the process."""
+    with _PARSING:
+        return _parsed(rule)
+
+
 def apply(graph: Graph, rules: Path = RULES) -> Graph:
     """Add what the rules construct, in the order of their names (a later rule sees the earlier)."""
     for path in sorted(rules.glob("*.rq")):
-        for triple in graph.query(path.read_text(encoding="utf-8")).graph:
+        for triple in graph.query(parsed(path.read_text(encoding="utf-8"))).graph:
             graph.add(triple)
     return graph
 
