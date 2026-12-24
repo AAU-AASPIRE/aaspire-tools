@@ -119,11 +119,11 @@ procedures:
 # finish it (AwaitJob): as long as that may take.
 stop_timeout: 120s
 
-# Where the robot picks the container from a shuttle, from the module's base, which is the robot's base
-# (its $ROBROOT, deploy/places.yaml: KUKA4 at 845, -125, turned 90°, X towards the table): over the middle of the
-# bottom right flyway. A placeholder until the pick is taught.
+# Where the robot picks the container from a shuttle, from the module's base: the back right corner of its square in
+# the table's bottom right corner, X along the table (deploy/places.yaml; KUKA4 stands inside the square): over the middle
+# of the bottom right flyway. A placeholder until the pick is taught.
 points:
-  Pick: {meaning: PickPoint, location: {x: 245.0, y: 245.0}, description: Where the robot picks the container from a shuttle}
+  Pick: {meaning: PickPoint, location: {x: 360.0, y: 360.0}, description: Where the robot picks the container from a shuttle}
 
 capabilities:
   Unloading:
