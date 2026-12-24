@@ -8,6 +8,7 @@ closes the deviation. ``in_words`` tells a person what is unresolved before they
 manager keeps the plan, its approval and its end with the deviation (``modorder.manager``)."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from aas_model.constants import OPERATOR_TYPE
@@ -18,7 +19,7 @@ from .planning import (EXECUTE, LAB, MAINTENANCE, RESETTING, RESOURCE_TYPE, STAT
 
 PRODUCTION = f"{LAB}ProductionMode"
 OCCUPANCY, HELD_BY = f"{LAB}Occupancy", f"{LAB}HeldBy"
-POINT = f"{LAB}ProcessingPoint"
+POINT, MOUNT = f"{LAB}ProcessingPoint", f"{LAB}Mount"
 CARRIER = 120.0                     # mm, a planar shuttle's side: two closer than this on both axes overlap
 # The two ways the operator takes a unit off a carrier: at the service point, or where it stands, when it cannot get there.
 AT_SERVICE_POINT, IN_PLACE = "RemoveUnit", "RemoveUnitInPlace"
@@ -131,20 +132,32 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit:
                    steps=[f"{_name(s.capability.aas)}: {s.capability.path.rsplit('/', 1)[-1]}" for s in exported.plan])
 
 
+def _centre(x: float, y: float, yaw: float, mount: dict[str, float]) -> tuple[float, float]:
+    """Where a carrier's centre is while its ``mount`` (its place on the carrier) is at x, y, turned to yaw (D81)."""
+    r = math.radians(yaw - mount.get("Yaw", 0.0))
+    mx, my = mount.get("X", 0.0), mount.get("Y", 0.0)
+    return x - mx * math.cos(r) + my * math.sin(r), y - mx * math.sin(r) - my * math.cos(r)
+
+
 def blocking(store, envs: list[dict], states: dict[str, dict]) -> list[str]:
     """The resources in Maintenance that stand on a station's point: no unit gets there until they are out of the way
-    (D67 (7)). Why, for each."""
+    (D67 (7)). Why, for each. A place and a carrier's position are where the unit is; what overlaps are the carriers
+    around it (``_centre``), the one to come like the one that stands there."""
     out = {r: s["values"] for r, s in states.items() if s.get("mode") == MAINTENANCE
            and {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY"} <= set(s.get("values") or {})}
     if not out:
         return []
-    points = {}
+    points, mounts = {}, {}
 
     def walk(sm, elements, path):
         for e in elements or []:
             at = [*path, e.get("idShort") or ""]
             if any(k.get("value") == POINT for ref in e.get("supplementalSemanticIds") or [] for k in ref.get("keys", [])):
                 points[f"{sm['id']}#{'.'.join(at)}"] = sm["id"].split("/submodels/")[0]
+            if path[-1:] == ["Coordinates"] and any(k.get("value") == MOUNT for ref in e.get("supplementalSemanticIds") or []
+                                                    for k in ref.get("keys", [])):
+                mounts[sm["id"].split("/submodels/")[0]] = {c["idShort"]: float(c["value"]) for c in e.get("value") or []
+                                                            if c.get("idShort") in ("X", "Y", "Yaw") and c.get("value")}
             if isinstance(e.get("value"), list):
                 walk(sm, e["value"], at)
     for env in envs:
@@ -152,12 +165,15 @@ def blocking(store, envs: list[dict], states: dict[str, dict]) -> list[str]:
             for sm in env.get("submodels", []):
                 walk(sm, sm.get("submodelElements"), [])
     found = []
-    rows = store.select(f"SELECT ?p ?x ?y WHERE {{ VALUES ?p {{ {' '.join(f'<{p}>' for p in points)} }} GRAPH <{STATE_GRAPH}> "
-                        f"{{ ?p <{LAB}AbsoluteX> ?x ; <{LAB}AbsoluteY> ?y }} }}") if points else []
+    rows = store.select(f"SELECT ?p ?x ?y ?yaw WHERE {{ VALUES ?p {{ {' '.join(f'<{p}>' for p in points)} }} GRAPH <{STATE_GRAPH}> "
+                        f"{{ ?p <{LAB}AbsoluteX> ?x ; <{LAB}AbsoluteY> ?y . "
+                        f"OPTIONAL {{ ?p <{LAB}AbsoluteYaw> ?yaw }} }} }}") if points else []
     for r, values in sorted(out.items()):
-        x, y = (float(values[f"{LAB}Absolute{a}"]) for a in "XY")
-        at = sorted({_name(points[row["p"]]) for row in rows
-                     if abs(float(row["x"]) - x) < CARRIER and abs(float(row["y"]) - y) < CARRIER})
+        mount = mounts.get(r, {})
+        x, y = _centre(*(float(values.get(f"{LAB}Absolute{a}") or 0) for a in ("X", "Y", "Yaw")), mount)
+        there = {row["p"]: _centre(float(row["x"]), float(row["y"]), float(row.get("yaw") or 0), mount) for row in rows}
+        at = sorted({_name(points[p]) for p, (px, py) in there.items()
+                     if abs(px - x) < CARRIER - 0.5 and abs(py - y) < CARRIER - 0.5})      # (side by side is not in the way)
         if at:
             found.append(f"{_name(r)} is in Maintenance and stands in the way at {', '.join(at)}: recover its deviation first")
     return found

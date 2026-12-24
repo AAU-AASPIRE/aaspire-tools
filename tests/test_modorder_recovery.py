@@ -265,6 +265,27 @@ def test_a_shuttle_in_maintenance_is_in_the_way_within_its_own_size_of_a_station
     assert at(60, 480) == [] and at(180, 600) == [] and at(60, 600, "ProductionMode") == []
 
 
+def test_a_carrier_that_holds_the_unit_off_its_centre_is_in_the_way_by_where_its_centre_is():
+    """The vial 30 mm off the shuttle's centre (D81): where two vials are does not say whether the shuttles overlap."""
+    sm, shuttle = f"{B}/FillingModule/submodels/Variables", f"{SHUTTLE}/submodels/Variables"
+
+    def env(aas, submodel, name, meaning, value=()):
+        return {"assetAdministrationShells": [{"id": aas, "assetInformation": {
+            "assetType": "https://smartproductionlab.aau.dk/Resource/X"}}], "submodels": [{"id": submodel, "submodelElements": [
+                {"idShort": "Coordinates", "value": [{"idShort": name, "value": list(value), "supplementalSemanticIds": [
+                    {"keys": [{"value": meaning}]}]}]}]}]}
+    envs = [env(f"{B}/FillingModule", sm, "Fill", recovery.POINT),
+            env(SHUTTLE, shuttle, "Mount", recovery.MOUNT, [{"idShort": "X", "value": "30.0"}, {"idShort": "Z", "value": "30.0"}])]
+    store = Rows([{"p": f"{sm}#Coordinates.Fill", "x": "30", "y": "600", "yaw": "180"}])      # its shuttle's centre at 60, 600
+
+    def in_the_way(centre, vial, yaw):
+        assert recovery._centre(*vial, yaw, {"X": 30.0}) == pytest.approx(centre)
+        return bool(recovery.blocking(store, envs, {SHUTTLE: {"mode": LAB + "MaintenanceMode", "values": {
+            f"{LAB}AbsoluteX": str(vial[0]), f"{LAB}AbsoluteY": str(vial[1]), f"{LAB}AbsoluteYaw": str(yaw)}}}))
+    assert not in_the_way((60, 480), (60, 510), 90) and not in_the_way((60, 720), (60, 690), -90)
+    assert in_the_way((120, 600), (150, 600), 0) and in_the_way((60, 690), (60, 720), 90)
+
+
 def test_the_stores_text_is_read_by_its_type():
     assert _typed("false", "boolean") is False and _typed("true", "xs:boolean") is True
     assert _typed("1", "xs:double") == 1.0 and _typed(f"{LAB}X", None) == f"{LAB}X"
