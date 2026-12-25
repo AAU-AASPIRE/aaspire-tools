@@ -10,9 +10,9 @@ import re
 AAS = "https://smartproductionlab.aau.dk/aas/"
 KIND = {"filling": ("FillingModule", "Filling"), "stoppering": ("StopperingModule", "Stoppering"),
         "capping": ("CappingModule", "Capping"), "inspection": ("InspectionModule", "Inspection")}
-MOUNT = 30.0                       # mm: the vial stands this far from the shuttle's centre, towards the station (D81)
-#: The stations at the line's ends: AAS idShort, its skill, the end, the line's time for it. (No RejectingModule: before 25 Dec 2026
-#: the unloading station rejected too.)
+MOUNT = 30.0                       # mm: the vial stands this far from the shuttle's centre, towards the module (D81)
+#: The modules at the line's ends: AAS idShort, its skill, the end, the line's time for it. (No RejectingModule: before 25 Dec 2026
+#: the unloading module rejected too.)
 ENDS = (("LoadingModule", "Loading", "Infeed", "load"), ("UnloadingModule", "Unloading", "Outfeed", "unload"),
         ("RejectingModule", "Rejecting", "Outfeed", "unload"))
 LINE, TABLE = "AAUFillingLine", "PlanarTable"
@@ -127,8 +127,8 @@ def describe(lab: dict, line: dict) -> dict:
     last = next(m for k in line["recipe"][-1:] for m in line["modules"] if m["kind"] == k)
     ends = line.get("ends") or {"Infeed": [120, 120, first["dock"][2]], "Outfeed": [600, 120, last["dock"][2]]}
     # A rejected vial leaves where the others do, as in the agents' runs: the line has one Outfeed.
-    stations = [(n, skill, at, line.get(time, 2)) for n, skill, at, time in ENDS if AAS + n in shells]
-    for name, skill, at, seconds in stations:
+    at_ends = [(n, skill, at, line.get(time, 2)) for n, skill, at, time in ENDS if AAS + n in shells]
+    for name, skill, at, seconds in at_ends:
         stands(name, ends[at])
         takes(name, skill, seconds)
 
@@ -155,7 +155,7 @@ def describe(lab: dict, line: dict) -> dict:
                 number(child(does, name, "CapabilityRelations", "Duration"), Value=0.1)
         if line.get("motion"):
             drives(child(does, "MoveToPosition", "PropertySet"), line["motion"])
-    return {"shells": shells, "submodels": submodels, "modules": modules, "ends": [name for name, *_ in stations],
+    return {"shells": shells, "submodels": submodels, "modules": modules, "ends": [name for name, *_ in at_ends],
             "process": f"{AAS}{lab['order']}Process"}
 
 

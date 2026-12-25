@@ -242,14 +242,14 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool) -> di
         "steady": 3600 * (len(ends) - 1 - first) / (ends[-1] - ends[first]) if ok and len(ends) > first + 1 else 0,
         "flow": mean("flow"), "exposed": mean("exposed"),
         "parts": {k: mean(k) for k in ("work", "handling", "move", "wait", "talk")},
-        "stations": [{"id": page[name], "kind": kind[name], "used": sum(c["t1"] - c["t0"] for c in done[name]) / span,
+        "modules": [{"id": page[name], "kind": kind[name], "used": sum(c["t1"] - c["t0"] for c in done[name]) / span,
                       "done": len(done[name]), "down": 0} for name in sim.steps],
         "messages": sum(1 + ("answered" in c) for c in sim.log), "problems": problems}
     if log:
         found["log"] = {
-            "docks": {name: [d["dock"][0], d["dock"][1], d["dock"][2] or 0] for name, d in sim.docks.items()},
+            "docks": {name: [d["point"][0], d["point"][1], d["point"][2] or 0] for name, d in sim.docks.items()},
             "units": units, "messages": messages(sim.log, page, at),
-            "stations": [{"id": page[name], "kind": kind[name], "steps": [
+            "moduleSteps": [{"id": page[name], "kind": kind[name], "steps": [
                 {"unit": n_of[c["unit"]], "t0": at(c["t0"]), "t1": at(c["t1"])} for c in done[name]]} for name in sim.steps],
             "shuttles": [{"id": x, "start": [round(v, 1) for v in sim.stand[x]], "moves": [
                 {"t0": at(t0), "t1": at(t1), "a": simulate._mm(a), "b": simulate._mm(b), "h": simulate._quarter(h),

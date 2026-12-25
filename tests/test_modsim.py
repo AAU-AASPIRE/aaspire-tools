@@ -32,7 +32,7 @@ def collection(name, *value):
 
 
 def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule") -> tuple[Line, dict]:
-    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the station
+    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the module
     that takes a rejected one."""
     names = {m["id"]: describe.KIND[m["kind"]][0] for m in line_["modules"]}
     env = {"modules": names, "ends": list(dict.fromkeys(("LoadingModule", "UnloadingModule", rejects)))}
@@ -75,7 +75,7 @@ def test_a_run_is_told_as_the_agents_runs_are():
     assert told["parts"]["work"] == pytest.approx(20.0) and told["parts"]["handling"] == pytest.approx(4.0)
     assert sum(told["parts"].values()) == pytest.approx(told["flow"]) and min(told["parts"].values()) >= -1e-9
     assert told["parts"]["move"] > 3 and 0 < told["parts"]["talk"] < 3
-    assert [s["done"] for s in told["stations"]] == [1, 1, 1, 1] and {s["id"] for s in told["stations"]} == {m["id"] for m in given["modules"]}
+    assert [s["done"] for s in told["modules"]] == [1, 1, 1, 1] and {s["id"] for s in told["modules"]} == {m["id"] for m in given["modules"]}
     log = told["log"]
     assert [s["at"] for s in log["units"][0]["steps"]] == ["Filling", "Stoppering", "Capping", "Inspection"]
     moves = log["shuttles"][0]["moves"]
@@ -87,10 +87,10 @@ def test_a_run_is_told_as_the_agents_runs_are():
     assert told["messages"] == len(log["messages"]) and "log" not in run.told(given, 1, "", env, sim, False)
 
 
-@pytest.mark.parametrize("station", ["RejectingModule", "UnloadingModule"])
-def test_a_rejected_vial_is_not_a_good_one(station):
+@pytest.mark.parametrize("module", ["RejectingModule", "UnloadingModule"])
+def test_a_rejected_vial_is_not_a_good_one(module):
     given = line(reject=1)
-    sim, env = controlled(given, rejects=station)
+    sim, env = controlled(given, rejects=module)
     told = run.told(given, 1, "", env, sim, True)
     assert told["ok"] and told["rate"] == 0 and told["log"]["units"][0]["rejected"]
     assert {m["to"] for m in told["log"]["messages"]} == {"Controller", "Table", "Loading", "Unloading", *(m["id"] for m in given["modules"])}
@@ -99,8 +99,8 @@ def test_a_rejected_vial_is_not_a_good_one(station):
 def test_what_came_of_a_batch_that_did_not_end():
     given = line(vials=2)
     sim, env = controlled(given)
-    assert run.told(given, 1, "", env, sim, False) | {"stations": []} | {"ok": True, "givenUp": 1, "why": "1 of 2 vials given up"} == \
-        run.told(given, 1, "", env, sim, False) | {"stations": []}
+    assert run.told(given, 1, "", env, sim, False) | {"modules": []} | {"ok": True, "givenUp": 1, "why": "1 of 2 vials given up"} == \
+        run.told(given, 1, "", env, sim, False) | {"modules": []}
     stopped = run.told(given, 1, "the controller stopped", env, sim, False)
     assert not stopped["ok"] and stopped["why"] == "the controller stopped: 1 of 2 vials done" and stopped["rate"] == 0
 

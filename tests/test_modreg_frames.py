@@ -106,7 +106,7 @@ def test_the_docks_are_the_simulated_tables(line_envs):
     scenario = WORKSPACE / "planar-controller" / "tests" / "line_scenario.py"
     if not scenario.is_file():
         pytest.skip("the planar-controller submodule is needed")
-    stated = dict(re.findall(r'"(\w+)": \(([-0-9., ]+)\)', scenario.read_text(encoding="utf-8").split("STATIONS = {")[1].split("}")[0]))
+    stated = dict(re.findall(r'"(\w+)": \(([-0-9., ]+)\)', scenario.read_text(encoding="utf-8").split("DOCKS = {")[1].split("}")[0]))
     sys.path.insert(0, str(EXAMPLES))
     try:
         import example_line
