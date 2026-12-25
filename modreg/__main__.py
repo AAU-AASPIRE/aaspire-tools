@@ -8,7 +8,7 @@
     modreg register filling --target pi --service http://<host>:8090       # send the module's AASX file to it
     modreg package filling --target pi --out .            # Filling.aasx: what the module is delivered with, its AAS and
                                                           # its components' with their pictures and CAD (modreg.aasx)
-    modreg package loading --with unloading scrapping --out <folder>       # ... one file each, served by one server
+    modreg package loading --with unloading rejecting --out <folder>       # ... one file each, served by one server
     modreg register Filling.aasx --service http://<host>:8090              # a file written before
     modreg serve ... --discover                           # find the modules on the network and register each
     modreg generate --ontology ontology/ARSO              # templates of the ontology's own submodels, and all classes

@@ -62,7 +62,7 @@ def test_structured_text_as_the_specs_write_it():
         evaluate("Done AND", values)
 
 
-@pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])
+@pytest.mark.parametrize("name", ["loading", "unloading", "rejecting"])
 def test_the_robot_modules_are_run_in_python(name):
     assert unsupported(load(ROBOTS / f"{name}.yaml")) == []
 
@@ -260,12 +260,12 @@ def test_a_client_runs_a_skill_longer_than_a_call_may_take_and_stops_one_meanwhi
     from modlink.codes import ErrorId
 
     async def scenario(endpoint):
-        interface = await discover(endpoint, "Scrapping")
+        interface = await discover(endpoint, "Rejecting")
         link = Link(endpoint, [interface], sampling_ms=50)
         await link.start()
         assert await link.wait_connected(20)
         module = Module(link, interface.root, session=str(uuid.uuid4()))
-        skill = next(s for s in ("Rejecting", "Scrap") if f"Skills/{s}/Start" in interface.methods)
+        skill = "Rejecting"
         try:
             await module.occupy()
             await module.bring_to_execute(timeout=20)
@@ -289,7 +289,7 @@ def test_a_client_runs_a_skill_longer_than_a_call_may_take_and_stops_one_meanwhi
         finally:
             await link.stop()
 
-    with serving("scrapping", speed=1.0) as port:
+    with serving("rejecting", speed=1.0) as port:
         asyncio.run(scenario(f"opc.tcp://127.0.0.1:{port}"))
 
 
@@ -340,7 +340,7 @@ def test_a_client_puts_the_module_in_a_unit_mode_over_opc_ua():
         asyncio.run(scenario(f"opc.tcp://127.0.0.1:{port}"))
 
 
-@pytest.mark.parametrize("name", ["loading", "unloading", "scrapping"])
+@pytest.mark.parametrize("name", ["loading", "unloading", "rejecting"])
 def test_its_aas_and_its_robots_follow_the_resource_ontology(name):
     """Built by the registration service's rules from the profiles modreg makes of the spec, without
     what is FORTE's (the rule set), as any module's AAS: the module, its robot and its gripper,

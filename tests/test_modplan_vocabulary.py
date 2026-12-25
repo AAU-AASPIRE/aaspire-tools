@@ -21,7 +21,7 @@ def vocabulary() -> Vocabulary:
 
 
 @pytest.mark.parametrize("spec", ["filling.yaml", "stoppering.yaml", "capping.yaml", "planned/inspection.yaml",
-                                  "python/loading.yaml", "python/unloading.yaml", "python/scrapping.yaml"])
+                                  "python/loading.yaml", "python/unloading.yaml", "python/rejecting.yaml"])
 def test_every_primitive_realizes_a_capability_of_its_component(vocabulary, spec):
     for name in load(SPECS / spec).skills:
         realized = vocabulary.realized(name)

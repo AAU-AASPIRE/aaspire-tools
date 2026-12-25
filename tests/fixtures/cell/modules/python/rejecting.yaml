@@ -1,24 +1,24 @@
-# Scrapping module: KUKA5 (KR4 R600, KR C4 compact, 172.20.100.16) takes a rejected container off its
-# shuttle and drops it into the scrap bin. Served in Python by modpy (aaspire-tools) as the loading
-# module is (loading.yaml says how); its program is AaspireScrap (cell/robots/kuka), not on the robot
+# Rejecting module: KUKA5 (KR4 R600, KR C4 compact, 172.20.100.16) takes a rejected container off its
+# shuttle and drops it into the reject bin. Served in Python by modpy (aaspire-tools) as the loading
+# module is (loading.yaml says how); its program is AaspireReject (cell/robots/kuka), not on the robot
 # yet; its C3 Bridge listens on 7000. Where the robot stands at the table is to be measured.
-#     python -m modpy serve cell/modules/python/scrapping.yaml --port 4842 [--live Robot]
-module: Scrapping
-project: ScrappingModule
-package: scrapping
-opcua_root: /Objects/Scrapping
+#     python -m modpy serve cell/modules/python/rejecting.yaml --port 4842 [--live Robot]
+module: Rejecting
+project: RejectingModule
+package: rejecting
+opcua_root: /Objects/Rejecting
 modbus: {host: 127.0.0.1, port: 1507, unit: 1, poll_ms: 10}
 
 # The lab's research server runs the robot modules (deploy/modpy/robots.compose.yaml), all three in
 # one process on one OPC UA server; a Pi of the module's own could instead.
 targets:
   lab: {host: 172.20.100.172, user: matrix-research-svr-usr}
-  pi: {host: scrapping-module.local, user: admin}
+  pi: {host: rejecting-module.local, user: admin}
 
 equipment:
   Robot:
     kind: Robot
-    description: KUKA5 (KR4 R600) running AaspireScrap, reached over the C3 Bridge; each skill is a job of the program
+    description: KUKA5 (KR4 R600) running AaspireReject, reached over the C3 Bridge; each skill is a job of the program
     # The contract with the robot program (docs/demo-modules.md, 3.1), each point a global of
     # AaspireVars.dat. The module sets Job with Start off, then Start; the robot answers Busy, then
     # Done with JobDone (the job's number); the module drops Start and the robot clears Done and JobDone.
@@ -80,7 +80,7 @@ skills:
     invariant: NOT Error
     timeout: 60s
   CarryToBin:
-    description: The container up from the shuttle and over the scrap bin, for GripperOpen to drop it (job 3)
+    description: The container up from the shuttle and over the reject bin, for GripperOpen to drop it (job 3)
     equipment: Robot
     command: CarryToBin
     precondition: Ready AND NOT Busy
@@ -107,8 +107,8 @@ skills:
     timeout: 120s
 
 composites:
-  Scrap:
-    description: A rejected container off its shuttle into the scrap bin, then the robot home
+  Rejecting:
+    description: A rejected container off its shuttle into the reject bin, then the robot home
     execute: [GripperOpen, PickReject, GripperClose, CarryToBin, {GripperOpen: {}, as: DropInBin}, Home]
     stop: [AwaitJob]
 
@@ -125,4 +125,4 @@ points:
   Pick: {meaning: PickPoint, location: {x: 360.0, y: 120.0}, description: Where the robot picks a rejected container from a shuttle}
 
 # No capability a product can require: a container comes here only when it was rejected (the
-# vocabulary's Scrap; the planner sends rejects here).
+# vocabulary's Rejecting; the planner sends rejects here).

@@ -10,7 +10,7 @@ import re
 FOLDER = Path(__file__).parent / "pictures"
 
 # By what the shell is called, the first that fits: a filling line is a line, unloading is not loading.
-NAMES = [("line$", "line"), ("unloading", "unloading"), ("loading", "loading"), ("scrapping", "scrapping"),
+NAMES = [("line$", "line"), ("unloading", "unloading"), ("loading", "loading"), ("rejecting", "rejecting"),
          ("stoppering", "stoppering"), ("filling", "filling"), ("capping", "capping"), ("inspection", "inspection"),
          ("shuttle", "shuttle"), ("table", "table")]
 PRODUCTS = [("syringe", "syringe"), ("cartridge", "cartridge"), ("vial", "vial")]
@@ -46,7 +46,7 @@ def drawing_of(shell: dict) -> Path | None:
     """The drawing (SVG) for a shell; None if there is none for what it describes."""
     thing = thing_of(shell)
     if thing == "robot":                            # drawn with what it does
-        thing = next((name for name in ("unloading", "loading", "scrapping") if name in (shell.get("idShort") or "").lower()), None)
+        thing = next((name for name in ("unloading", "loading", "rejecting") if name in (shell.get("idShort") or "").lower()), None)
     path = FOLDER / f"{(thing or '').split('-')[0]}.svg"
     return path if path.is_file() else None
 
