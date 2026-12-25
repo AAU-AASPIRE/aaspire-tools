@@ -191,6 +191,7 @@ class Manager:
                 raise OrderError(503, [str(e)]) from e
             if reasons:
                 raise OrderError(409, reasons)
+            order.reasons = []                    # why an earlier release came to nothing
             order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
             readiness = self._prepare(order)
             if readiness:
@@ -494,6 +495,7 @@ class Manager:
                 moved = before != (order.progress, order.tasks)
                 ended_now = bool(found.get("done") or found.get("aborted"))
                 if found.get("done"):
+                    order.unstarted(order.progress["admitted"])
                     if not order.progress["failed"]:      # where the store did not say how each ended: all did well
                         order.mark("Finished", only=("Released", "Running"))
                     order.move(FINISHED, self._ended(order))
@@ -567,7 +569,8 @@ class Manager:
             order = self.get(number)
             if order.state in ENDED:
                 raise OrderError(409, [f"{order.id_short} has ended ({order.state})"])
-            if order.state in ACTIVE:
+            preparing = self.preparing.pop(number, None)      # its resources being brought up: it is not begun after that
+            if order.state in ACTIVE or preparing:
                 self.backend.abort(order)
             order.reasons.append("aborted on request")
             order.mark("Aborted", only=("Scheduled", "Released", "Running"))

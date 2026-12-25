@@ -499,6 +499,32 @@ def test_an_order_whose_line_is_not_up_runs_the_readiness_task_first(aas, monkey
     assert any("are up" in h.get("note", "") for h in o.history)
 
 
+def test_an_order_aborted_while_its_resources_come_up_is_not_begun_after_that(aas, monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    backend = FakeBackend()
+    m = Manager(aas, backend, ReadyPlanner(aas, _readiness_planned("https://smartproductionlab.aau.dk/aas/Order0001")))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    m.release(1)
+    o = m.abort(1)
+    assert o.state == ABORTED and backend.calls[-1] == "abort"               # the readiness task ends too
+    backend.task = "done"
+    assert m.poll() == [] and o.state == ABORTED and backend.submitted == []
+
+
+def test_an_order_stopped_early_is_not_fulfilled_and_says_which_units_never_began(aas):
+    backend = FakeBackend()
+    m = Manager(aas, backend, FakePlanner(aas))
+    m.submit({"product": PRODUCT, "quantity": 4})
+    m.check(1)
+    m.release(1)
+    backend.now = {"state": "COMPLETE", "admitted": 3, "running": 0, "finished": 3, "failed": 0, "done": True, "aborted": False}
+    o = m.poll()[0]
+    assert o.state == FINISHED and o.outcome == "NotFulfilled" and o.reasons == ["stopped after 3 of 4 units"]
+    assert [t["status"] for t in o.tasks] == ["Finished"] * 3 + ["Aborted"]
+
+
 def test_a_readiness_task_that_fails_leaves_the_order_checked(aas, monkeypatch):
     import modorder.manager as manager
     monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
@@ -510,6 +536,8 @@ def test_a_readiness_task_that_fails_leaves_the_order_checked(aas, monkeypatch):
     backend.task = "failed"
     o = m.poll()[0]
     assert o.state == CHECKED and backend.submitted == [] and o.tasks == [] and "readiness task" in o.reasons[-1]
+    m.release(1)
+    assert o.reasons == []                                                     # not said of the next try
 
 
 def test_a_resource_the_line_cannot_start_refuses_the_release(aas, monkeypatch):

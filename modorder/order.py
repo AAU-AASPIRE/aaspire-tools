@@ -211,6 +211,13 @@ class Order:
             if task["status"] in only:
                 task["status"] = status
 
+    def unstarted(self, admitted: int) -> None:
+        """Of an order that ended before its quantity was made (its batch completed early): the units after the first
+        ``admitted`` were never begun."""
+        for task in self.tasks[admitted:]:
+            if task["status"] in ("Scheduled", "Released"):
+                task["status"] = "Aborted"
+
     def follow(self, units: list[dict]) -> None:
         """What each unit became, from the store (4.16 gap 8): the backend's units in the order it admitted them, each
         with its unit and task IRIs and its status (Running, or how it ended), onto the control recipe's tasks in turn;
@@ -227,6 +234,8 @@ class Order:
         why = []                          # an aborted order says why where it was aborted
         if p.get("failed"):
             why.append(f"{p['failed']} unit(s) failed: their trees did not end")
+        if self.state != ABORTED and (ended := p.get("finished", 0) + p.get("failed", 0)) < self.quantity:
+            why.append(f"stopped after {ended} of {self.quantity} units")
         known = "delivered" in p
         if self.goal.target == "GoodUnits":
             if not known:
