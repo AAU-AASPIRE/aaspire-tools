@@ -41,6 +41,7 @@ import json
 import re
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -207,6 +208,9 @@ def read_file(path: str | Path) -> dict:
     return json.loads(raw)
 
 
+AT_ONCE = 8                              # submodels asked for at a time
+
+
 class Repository:
     """An AAS repository (part 2 HTTP API): shells and submodels by base64url id."""
 
@@ -233,12 +237,15 @@ class Repository:
         shells = self.shells()
         ids = dict.fromkeys(ref["keys"][0]["value"] for shell in shells for ref in shell.get("submodels", [])
                             if ref.get("keys"))
-        submodels = []
-        for identifier in ids:
+
+        def submodel(identifier: str) -> dict | None:
             try:
-                submodels.append(self.get(f"submodels/{b64(identifier)}"))
+                return self.get(f"submodels/{b64(identifier)}")
             except OSError:
-                continue
+                return None
+
+        with ThreadPoolExecutor(AT_ONCE) as pool:                 # hundreds of them, each a way to the server and back
+            submodels = [found for found in pool.map(submodel, ids) if found is not None]
         return {"assetAdministrationShells": shells, "submodels": submodels}
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import time
 from pathlib import Path
 
 import pytest
@@ -231,3 +232,17 @@ def test_both_modules_of_the_new_structure_are_read(source):
     # Every method and variable of the interface is in the Interface a Link is made for.
     assert "Skills/PressStopper/Start" in stoppering.interface.methods
     assert {"Equipment/LinearAxis/ActualPosition", "Equipment/LinearAxis/Homed"} <= set(stoppering.interface.variables)
+
+
+def test_a_repositorys_submodels_come_in_order_and_without_those_it_lacks(monkeypatch):
+    def get(self, path, query=None):
+        if path == "shells":
+            return {"result": [{"id": "a", "submodels": [{"keys": [{"value": f"s{i}"}]} for i in range(30)]}]}
+        i = next(i for i in range(30) if path.endswith("/" + aas.b64(f"s{i}")))
+        if i == 7:
+            raise OSError("404")
+        time.sleep(0.01 * (i % 3))
+        return {"id": f"s{i}"}
+    monkeypatch.setattr(aas.Repository, "get", get)
+    found = aas.Repository("http://there").environment()
+    assert [s["id"] for s in found["submodels"]] == [f"s{i}" for i in range(30) if i != 7]
