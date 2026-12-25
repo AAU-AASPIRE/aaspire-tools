@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import logging
 import time
 from collections import deque
@@ -44,6 +45,7 @@ class Value:
     value: Any = None
     status: str = "Good"
     ts: float = 0.0
+    at: float = 0.0                # when the server took it, by the server's clock (``ts``, where it does not say)
 
     def to_dict(self) -> dict[str, Any]:
         return {"value": self.value, "status": self.status, "ts": self.ts}
@@ -126,7 +128,11 @@ class _Notifications:
         status = "Good"
         with contextlib.suppress(Exception):
             status = data.monitored_item.Value.StatusCode.name
-        self._link._store(key[0], key[1], val, status)
+        at = None
+        with contextlib.suppress(Exception):
+            taken = data.monitored_item.Value.SourceTimestamp
+            at = (taken if taken.tzinfo else taken.replace(tzinfo=datetime.timezone.utc)).timestamp()
+        self._link._store(key[0], key[1], val, status, at)
 
     def status_change_notification(self, status: Any) -> None:
         LOGGER.warning("subscription status change: %s", status)
@@ -405,13 +411,14 @@ class Link:
 
     # --- state -----------------------------------------------------------
 
-    def _store(self, root: str, path: str, value: Any, status: str = "Good") -> None:
+    def _store(self, root: str, path: str, value: Any, status: str = "Good", at: float | None = None) -> None:
         module = self.modules.get(root)
         if module is None:
             return
         old = module.values.get(path)
         plain = _plain(value)
-        module.values[path] = Value(plain, status, time.time())
+        now = time.time()
+        module.values[path] = Value(plain, status, now, at or now)
         self._last_notification = time.monotonic()
         self._emit(Change(root, path, plain, None if old is None else old.value, status))
 
