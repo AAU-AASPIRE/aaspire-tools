@@ -724,10 +724,11 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     from pathlib import Path
     from aas_model.constants import BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
     from aas_model.id_injector import inject_ids
-    from aas_model.resource_instances.nests import NESTS, input_nest
+    from aas_model.resource_instances.nests import NESTS, input_nest, reject_bin
     from aas_model.resource_instances.modules.capping_module import capping_module
     from aas_model.resource_instances.modules.inspection_module import inspection_module
     from aas_model.resource_instances.modules.loading_module import loading_module
+    from aas_model.resource_instances.modules.rejecting_module import rejecting_module
     from aas_model.resource_instances.modules.stoppering_module import stoppering_module
     from aas_model.resource_instances.modules.unloading_module import unloading_module
     from aas_model.resource_instances.systems.planar_table import planar_table
@@ -740,7 +741,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     for env in [json.loads(p.read_text(encoding="utf-8")) for p in sorted(examples.glob("*.json"))]:
         server.publish(env)               # with the examples' batch and Process AAS, which planning leaves out
     for make in (planar_table, planar_shuttle_1, unloading_module, *NESTS, stoppering_module, capping_module,
-                 inspection_module, loading_module):
+                 inspection_module, loading_module, rejecting_module, reject_bin):       # one the inspection fails needs both
         asset = make()
         inject_ids(asset)
         server.publish(model.environment(asset))
