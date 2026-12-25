@@ -369,11 +369,13 @@ def _not_as_assumed(reading, states: dict[str, dict]) -> dict[str, list[tuple[st
 
 
 def _plan_readiness(self, order, product, envs, goal, states, task_id, process_id, assumed=None):
-    """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none."""
+    """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none. Planned
+    resource by resource: a search over all of them at once tries their steps in every order (the table and six shuttles
+    Aborted: none found in ten minutes), and the graph runs them side by side all the same."""
     from aas_model.task_template import readiness_task
     return plan_task(self, product, envs, states, readiness_task(
         task_id, task_id.rsplit("/", 1)[-1], goal, [(r, *a) for r in goal for a in (assumed or {}).get(r, ())]),
-                     task_skeleton(process_id, task_id, order.line or self.line))
+                     task_skeleton(process_id, task_id, order.line or self.line), goal_by_goal=True)
 
 
 def _typed(value: str, kind: str | None):
@@ -384,10 +386,12 @@ def _typed(value: str, kind: str | None):
     return value == "true" if kind == "boolean" else value
 
 
-def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None):
+def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None,
+              goal_by_goal: bool = False):
     """The plan of ``task`` (a Task AAS) from the store's ``states``, exported into ``skeleton``, with the task AAS's
     environment; None where the planner finds none. ``unit``: what the store has of the unit the task is about, where
-    it is about one; ``without``: names of capabilities it is not to use."""
+    it is about one; ``without``: names of capabilities it is not to use; ``goal_by_goal``: its goals reached one after
+    another, not all in one search."""
     from aas_model.id_injector import inject_ids
     from modplan.execution import read
     from modreg.model import environment
@@ -419,7 +423,7 @@ def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | No
     offered = [c for c in reading.capabilities if problem.planned_with(c) and c.path.rsplit("/", 1)[-1] not in (without or ())]
     compiled = problem.compile_problem(reading, line, product, initial, capabilities=offered, batch=task_id)
     try:
-        plan = export.solve_plan(problem.cheapest(compiled), self.engine)
+        plan = (export.solve_goal_by_goal if goal_by_goal else export.solve_plan)(problem.cheapest(compiled), self.engine)
     except ValueError:
         return None
     exported = export.export(compiled, plan, line, reading, skeleton)
