@@ -104,7 +104,7 @@ def observe(store: Store, env: dict) -> None:
         if purpose:
             store.observe(aas + nest, "NestPurpose", SEM + purpose)
         store.observe(aas + nest, "MountedAt", aas + module)
-    store.observe(aas + "InputNest", "Material", "https://smartproductionlab.aau.dk/assets/Vial2R")
+    store.observe(aas + "InputNest", "Material", "https://smartproductionlab.aau.dk/aas/Vial2R")
     store.observe(aas + "Operator1", "Available", True)
 
 

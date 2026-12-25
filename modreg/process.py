@@ -212,7 +212,7 @@ def process_of(product: dict, line: dict, resources: dict[str, dict], status: st
             bindings=b.ProcessBindings(id_short="Bindings", StepBinding=steps),
             validation=validation)
         model.inject_ids(asset)
-        return model.environment(asset, f"{BASE_URL}/assets/{id_short.removesuffix('AAS')}")
+        return model.environment(asset)
 
     # The plan check follows the bindings as written; its result is the Validation.
     findings = check_process(product, built(v.Validation(id_short="Validation", Result=v.Result(value="DoesNotFit"),
