@@ -447,7 +447,9 @@ def describe(env: Environment) -> Resource:
                 name=skill_name, kind=kind_of(skill),
                 commands=commands, state=watched(f"{meaning}/State", f"{skill_name}'s state"),
                 error=watched(f"{meaning}/ErrorID", f"{skill_name}'s ErrorID", needed=False),
-                results={v["idShort"]: watched(semantic(v), f"{skill_name}'s result {v['idShort']}") for v in outputs[2:]},
+                # What the mapping makes of a result (an inspection's InspectionResult) has a meaning and no data point.
+                results={v["idShort"]: watched(semantic(v), f"{skill_name}'s result {v['idShort']}") for v in outputs[2:]
+                         if not v.get("supplementalSemanticIds") or semantic(v) in shown},
                 parameters=parameters, description=next((d.get("text", "") for d in skill.get("description") or []), ""),
                 meaning=meaning, held_by=holder["id"].split("/submodels/")[0].rsplit("/", 1)[-1] if holder else "")
         for command in children(machine):

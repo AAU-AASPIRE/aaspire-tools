@@ -26,7 +26,7 @@ from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
 from modplan.bind import bind
 
 from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
-from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, meaning, path
+from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, judgements, meaning, path
 
 SESSION = "Session"
 # Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z), the
@@ -59,7 +59,10 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
       Weighing: Weighed true), unless the End says it already;
     - a property that classifies a measured one (vocabulary 0.18: FillResult of FillWeight): InTolerance where the output lies
       within what the product requires of it, as it normally does, else OutOfTolerance (D40: a OneOf whose outcomes have
-      Conditions; D77 (3): the expected one)."""
+      Conditions; D77 (3): the expected one);
+    - what the composite judges the product to be (vocabulary 0.39, ``profile.judgements``: InspectionResult) assigns the
+      Operation's output to it, and a OneOf has an outcome per value, told apart by it, the good one the expected one. Each
+      outcome restates its value: the planner, which cannot know the answer, has an effect per branch (D79 (1))."""
     from .capabilities import vocabulary
     voc, composite = vocabulary(), spec.composites[composite_name]
     effects = relations.EffectSet or EffectSet()
@@ -102,6 +105,17 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
                                                          description=text)})
                 for outcome, op, text in (("InTolerance", "in", f"{result} in tolerance"),
                                           ("OutOfTolerance", "notin", f"{result} out of tolerance"))}))
+    for prop, (result, good, bad) in judgements(spec, composite_name).items():
+        if said(f"{LAB}{prop}"):
+            continue
+        iri = f"{LAB}{prop}"
+        put(effect(iri, unit(), "assign", variable(prop), description=f"Unit's {prop} from {result}"))
+        put(OneOfEffects(description=f"{prop} of the unit", outcome={
+            value: Outcome(supplemental_semantic_ids=[f"{LAB}{value}"], qualifiers=[expected_outcome()] if value == good else [],
+                           Condition=OutcomeCondition(term={"Term_00": condition(iri, unit(), "eq", individual(f"{LAB}{value}"),
+                                                                                 description=f"{prop} {value}")}),
+                           term={"Term_00": effect(iri, unit(), "assign", individual(f"{LAB}{value}"), description=f"{prop} {value}")})
+            for value in (good, bad)}))
     if end.term:
         effects.End, relations.EffectSet = end, effects
 

@@ -53,7 +53,7 @@ from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct, Serial
 
 from modgen.library import q
 from modgen.module import parameter_port
-from modgen.spec import (AllOf, AnyOf, Capability as CapabilitySpec, CapabilityProperty, Decision, ModuleSpec, Parallel,
+from modgen.spec import (AllOf, always, AnyOf, Capability as CapabilitySpec, CapabilityProperty, Decision, ModuleSpec, Parallel,
                          Parameter, Step, ms, walk)
 from modgen.timing import expected as expected_duration
 from modpy.images import IMAGE_NO, image_path
@@ -366,6 +366,21 @@ def result_input(spec: ModuleSpec, skill: str, result: str):
     return spec.equipment[decl.equipment].inputs[decl.results[result]]
 
 
+def judgements(spec: ModuleSpec, composite: str) -> dict[str, tuple[str, str, str]]:
+    """What a composite judges the product to be (D79 (1)): a property its steps' capabilities judge (``Vocabulary.judged``), where
+    the composite has a Boolean result named after the value a good product gets: property -> (that result, the value where it is
+    true, the value where it is false), e.g. InspectionResult -> (Passed, Passed, Failed). The device answers the Boolean; its
+    mapping gives the property's value beside it, which the capability's outcomes are told apart by."""
+    from .capabilities import vocabulary
+    voc, found = vocabulary(), {}
+    for step in always(spec.composites[composite].execute):
+        realized = voc.realized(step.skill)
+        for prop, (good, bad) in (voc.judged(realized) if realized else {}).items():
+            if good in spec.composites[composite].results and result_input(spec, composite, good).type == "BOOL":
+                found.setdefault(prop, (good, good, bad))
+    return found
+
+
 def program_digest(spec: ModuleSpec, target: str) -> str:
     """SHA-256 of the program the spec generates for the target: instances with their types,
     connections and input values."""
@@ -403,6 +418,7 @@ class Describer:
         self.named: dict[str, dict[int, str]] = {}                # data point -> the names its numbers are written as
         # Action of the interface -> (the Operation that invokes it, its arguments in call order)
         self.operations: dict[str, tuple[ModelReference, list[str], list[str]]] = {}
+        self.judged: dict[str, dict[str, tuple[str, str, str]]] = {}     # action -> what its answer judges (``judgements``)
         self.runs: set[str] = set()                 # the actions answered when a run has ended (a skill's Start)
         # Block of the program -> (its type as the module's rules name it, the skill or step it is)
         self.instances: dict[str, tuple[str, ModelReference]] = {}
@@ -772,6 +788,12 @@ class Describer:
             if offered:
                 key = self.property(f"{name}_Result_{r}", f"{node}/Results/{r}", source.type, f"{name} result {r}", source.unit)
                 self.observe(f"{name}_Result_{r}", key, f"{skill_id(name)}/Results/{r}", f"Result {r} of {name}")
+        judged = judgements(spec, name) if composite and self.start_answers_run else {}
+        for prop_, (result, good, bad) in judged.items():       # no result of the program: its mapping says it
+            outputs.append(self.variable(prop_, "xs:string", f"What the run judged the product to be, from {result}: the IRI of "
+                                         f"{good} or {bad}", f"{skill_id(name)}/Results/{prop_}", means=meaning(prop_)))
+        if judged and offered:
+            self.judged[f"{name}_Start"] = judged
         start = told("Start", f"Start {name}; answered when refused, or when the run has ended: whether it was accepted, "
                      "how the run ended (ErrorID) and its results." if self.start_answers_run else
                      f"Start {name}; the answer says whether it was accepted, its state how it went.",
@@ -984,7 +1006,9 @@ class Describer:
                     transformation=(f"-- A row of {group}/{series}: each property of the interface is the field of its name\n"
                                     f"{number if flags or named else ''}"
                                     f"function aimc_main(sources)\n    return {{\n        Live = {{\n{lines}\n        }},\n    }}\nend\n")))
-        for action, (at, arguments, results) in self.operations.items():
+        for action, (at, arguments, outputs) in self.operations.items():
+            judged = self.judged.get(action, {})
+            results = [r for r in outputs if r not in judged]
             fields = "\n".join(f"            {self.argument(i, a)} = op.{a}," for i, a in enumerate(arguments, 1))
             mappings.append(mapping_configuration(
                 id_short=action, sources=[source(action, at)], sinks=[sink(action, affordance("actions", action, "input"))],
@@ -1003,6 +1027,8 @@ class Describer:
                     f"ErrorID = reply.{self.argument(2, 'ErrorID', True)} }}\n"
                     + (f"    if answer.Accepted and answer.ErrorID == 0 then\n"
                        + "".join(f"        answer.{r} = reply.{self.argument(i, r, True)}\n" for i, r in enumerate(results, 3))
+                       + "".join(f"        if answer.{result} ~= nil then answer.{p} = answer.{result} and \"{meaning(good)}\" "
+                                 f"or \"{meaning(bad)}\" end\n" for p, (result, good, bad) in judged.items())
                        + "    end\n" if results else "")
                     + f"    local log = {{ Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {{\n"
                     + "".join(f"        {a} = call.{a},\n" for a in arguments)

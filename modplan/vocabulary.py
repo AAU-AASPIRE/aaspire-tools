@@ -122,6 +122,17 @@ class Vocabulary:
         FillResult of FillWeight)."""
         return sorted(local(p) for p in self.graph.subjects(LAB.classifies, LAB[prop]))
 
+    def judged(self, capability: str) -> dict[str, tuple[str, str]]:
+        """What a resource judges the product to be with a capability of the class (0.39): the properties that describe it and name
+        both values, the one given where the product meets what is asked and the other (InspectionResult: Passed, Failed)."""
+        found = {}
+        for cls in self.lineage(capability):
+            for prop in self.describing(cls):
+                values = [self.graph.value(LAB[prop], p) for p in (LAB.conformingValue, LAB.nonconformingValue)]
+                if None not in values:
+                    found.setdefault(prop, (local(values[0]), local(values[1])))
+        return found
+
     def unit(self, prop: str) -> str | None:
         found = self.graph.value(LAB[prop], LAB.unit)
         return str(found) if found is not None else None
