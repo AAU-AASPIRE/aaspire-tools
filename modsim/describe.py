@@ -11,6 +11,10 @@ AAS = "https://smartproductionlab.aau.dk/aas/"
 KIND = {"filling": ("FillingModule", "Filling"), "stoppering": ("StopperingModule", "Stoppering"),
         "capping": ("CappingModule", "Capping"), "inspection": ("InspectionModule", "Inspection")}
 MOUNT = 30.0                       # mm: the vial stands this far from the shuttle's centre, towards the station (D81)
+#: The stations at the line's ends: AAS idShort, its skill, the end, the line's time for it. (No RejectingModule: before 25 Dec 2026
+#: the unloading station rejected too.)
+ENDS = (("LoadingModule", "Loading", "Infeed", "load"), ("UnloadingModule", "Unloading", "Outfeed", "unload"),
+        ("RejectingModule", "Rejecting", "Outfeed", "unload"))
 LINE, TABLE = "AAUFillingLine", "PlanarTable"
 
 
@@ -60,8 +64,8 @@ def problem(line: dict) -> str:
 
 
 def describe(lab: dict, line: dict) -> dict:
-    """{"shells": {id: shell}, "submodels": {id: submodel}, "modules": {the line's module id: AAS idShort}, "process": id} of
-    ``line`` (what a line is: ``aaspire_mas.baby.simulate``), from the lab's AASs (``lab.read``)."""
+    """{"shells": {id: shell}, "submodels": {id: submodel}, "modules": {the line's module id: AAS idShort}, "ends": [AAS idShort],
+    "process": id} of ``line`` (what a line is: ``aaspire_mas.baby.simulate``), from the lab's AASs (``lab.read``)."""
     shells = {s["id"]: copy.deepcopy(s) for s in lab["shells"]}
     submodels = copy.deepcopy(lab["submodels"])
     of = lambda name, submodel: submodels[f"{AAS}{name}/submodels/{submodel}"]
@@ -82,8 +86,7 @@ def describe(lab: dict, line: dict) -> dict:
             if not learned["value"]:
                 submodel["submodelElements"].remove(learned)
 
-    duration = copy.deepcopy(child(of("StopperingModule", "CapabilityDescription"), "OfferedCapabilities", "Stoppering",
-                                   "CapabilityRelations", "Duration"))
+    duration = child(of("LoadingModule", "CapabilityDescription"), "ModuleControl", "Occupying", "CapabilityRelations", "Duration")
 
     def takes(name, capability, seconds):
         relations = child(of(name, "CapabilityDescription"), "OfferedCapabilities", capability, "CapabilityRelations")
@@ -91,8 +94,10 @@ def describe(lab: dict, line: dict) -> dict:
         number(mine, Value=seconds)
         relations["value"] = [e for e in relations["value"] if e.get("idShort") != "Duration"] + [mine]
 
-    def stands(name, at, point="Process"):
+    def stands(name, at):
         coordinates = child(of(name, "Variables"), "Measurements", "Coordinates")
+        known = {e["idShort"] for e in child(of(name, "Variables"), "Knowledge")["value"]}
+        point = next(f["idShort"] for f in coordinates["value"] if f"{f['idShort']}X" in known)     # where the vial is served
         x, y, yaw = place(at)
         number(child(coordinates, "ModuleBase"), X=x, Y=y, Z=0, Roll=0, Pitch=0, Yaw=yaw)
         number(child(coordinates, point), X=0, Y=0, Roll=0, Pitch=0, Yaw=0)
@@ -115,16 +120,17 @@ def describe(lab: dict, line: dict) -> dict:
                 submodels[submodel["id"]] = submodel
         hierarchy["statements"] += [copied(s, base, name) for s in list(hierarchy["statements"]) if s["idShort"] in (base, f"HasPart_{base}")]
     for m in line["modules"]:
-        stands(modules[m["id"]], m["dock"], "Fill" if m["kind"] == "filling" else "Process")
+        stands(modules[m["id"]], m["dock"])
         takes(modules[m["id"]], KIND[m["kind"]][1], m["seconds"])
     # The ends, where the agents' shuttles may stand turned as they like: as the way on needs them.
     first = next(m for k in line["recipe"][:1] for m in line["modules"] if m["kind"] == k)
     last = next(m for k in line["recipe"][-1:] for m in line["modules"] if m["kind"] == k)
     ends = line.get("ends") or {"Infeed": [120, 120, first["dock"][2]], "Outfeed": [600, 120, last["dock"][2]]}
-    stands("LoadingModule", ends["Infeed"])
-    stands("UnloadingModule", ends["Outfeed"])
-    takes("LoadingModule", "Loading", line.get("load", 2))
-    takes("UnloadingModule", "Unloading", line.get("unload", 2))
+    # A rejected vial leaves where the others do, as in the agents' runs: the line has one Outfeed.
+    stations = [(n, skill, at, line.get(time, 2)) for n, skill, at, time in ENDS if AAS + n in shells]
+    for name, skill, at, seconds in stations:
+        stands(name, ends[at])
+        takes(name, skill, seconds)
 
     # The shuttles: as many as the line has, each a copy of the first where the lab has fewer.
     table = child(of(TABLE, "HierarchicalStructures"), "EntryNode")
@@ -149,7 +155,8 @@ def describe(lab: dict, line: dict) -> dict:
                 number(child(does, name, "CapabilityRelations", "Duration"), Value=0.1)
         if line.get("motion"):
             drives(child(does, "MoveToPosition", "PropertySet"), line["motion"])
-    return {"shells": shells, "submodels": submodels, "modules": modules, "process": f"{AAS}{lab['order']}Process"}
+    return {"shells": shells, "submodels": submodels, "modules": modules, "ends": [name for name, *_ in stations],
+            "process": f"{AAS}{lab['order']}Process"}
 
 
 def drives(properties: dict, motion: dict) -> None:
@@ -161,6 +168,21 @@ def drives(properties: dict, motion: dict) -> None:
         speed, accel, turn = motion["turnSpeed"], motion["turnAccel"], math.pi / 2
         seconds = turn / speed + speed / accel if turn > speed ** 2 / accel else 2 * math.sqrt(turn / accel)
         number(child(properties, "RotationSpeed"), Value=round(90.0 / seconds, 1))
+
+
+def answers(submodels: dict) -> dict:
+    """{(AAS idShort, skill): the outputs its Start declares}."""
+    found = {}
+    for id_, submodel in submodels.items():
+        if submodel.get("idShort") == "Skills":
+            for skill in submodel.get("submodelElements", []):
+                try:
+                    start = child(skill, "Start", "Start")
+                except (StopIteration, AttributeError, TypeError):       # (no skill, or one without a Start)
+                    continue
+                found[(id_.split("/aas/")[1].split("/")[0], skill["idShort"])] = \
+                    {v["value"]["idShort"] for v in start.get("outputVariables") or []}
+    return found
 
 
 def lab_submodels(shell):

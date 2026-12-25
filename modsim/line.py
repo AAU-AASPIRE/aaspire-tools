@@ -139,10 +139,11 @@ class Line:
         self.delays, self.network = streams("calls"), line.get("calls", DELAY)
         self.answers: list[dict] = []
         self.log: list[dict] = []                     # every call: what, for whom, from when to when
+        self.declared = describe.answers(env.get("submodels", {}))
         self.landing, self.reject = line.get("landing", False), line.get("reject", 0)
         motion = {**simulate.MOTION, **line.get("motion", {})}
         self.motion = motion
-        self.stations = {name: {"holder": None, "waiting": []} for name in [*env["modules"].values(), "LoadingModule", "UnloadingModule"]}
+        self.stations = {name: {"holder": None, "waiting": []} for name in [*env["modules"].values(), *env["ends"]]}
         self.steps, self.made, self.chance = {}, {}, {}
         for m in line["modules"]:
             name, agent = env["modules"][m["id"]], simulate._agent(m["id"])
@@ -262,7 +263,7 @@ class Line:
 
             def answered():
                 entry["answered"] = self.now
-                self.answers.append({"id": call["id"], "status": 200, "body": json.dumps(self.result(name, given, ok, outputs))})
+                self.answers.append({"id": call["id"], "status": 200, "body": json.dumps(self.result(name, skill, given, ok, outputs))})
             self.at(self.now + delay / 2, answered)
 
         def begin():
@@ -273,16 +274,16 @@ class Line:
                 self.station(name, skill, session, given, end, entry)
         self.at(self.now + delay / 2, begin)
 
-    @staticmethod
-    def result(name, given, ok, outputs) -> dict:
+    def result(self, name, skill, given, ok, outputs) -> dict:
+        """The Operation's answer, with the outputs it declares."""
         typed = lambda k, v: {"value": {"idShort": k, "modelType": "Property", "valueType":      # noqa: E731
                                         "xs:boolean" if isinstance(v, bool) else "xs:int" if isinstance(v, int) else
                                         "xs:double" if isinstance(v, float) else "xs:string",
                                         "value": str(v).lower() if isinstance(v, bool) else str(v)}}
-        if name.startswith("FillingModule"):
-            outputs = {"Accepted": ok, "ErrorID": 0 if ok else 1, **outputs}
-        else:
-            outputs = {"State": "SUCCESS" if ok else "FAILURE", "Uuid": given.get("Uuid"), **outputs}
+        outputs = {"State": "SUCCESS" if ok else "FAILURE", "Accepted": ok, "ErrorID": 0 if ok else 1, **outputs}
+        if declared := self.declared.get((name, skill)):
+            outputs = {k: v for k, v in outputs.items() if k in declared}
+        outputs["Uuid"] = given.get("Uuid")
         return {"success": True, "executionState": "Completed", "inoutputArguments": [],
                 "outputArguments": [typed(k, v) for k, v in outputs.items() if v is not None]}
 
@@ -338,7 +339,8 @@ class Line:
                 outputs = {"FillWeight": float(given.get("Volume") or 2.0)}
             if m["kind"] == "inspection":
                 passed = not self.reject or chance["verdict"].random() >= self.reject
-                outputs = {"Result": SEM + ("Passed" if passed else "Failed")}
+                result = SEM + ("Passed" if passed else "Failed")
+                outputs = {"Result": result, "InspectionResult": result, "Passed": passed, "ImageNo": made + 1, "Forced": False}
         else:
             seconds = self.line.get("load" if name == "LoadingModule" else "unload", 2)
             if skill == "Loading":
