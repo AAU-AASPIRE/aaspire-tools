@@ -4,8 +4,10 @@ argument its AAS names is there."""
 import asyncio
 from contextlib import contextmanager
 from pathlib import Path
+import socket
 import sys
 import threading
+import time
 import uuid
 
 import pytest
@@ -182,6 +184,18 @@ def test_the_unit_mode_changes_only_while_stopped_and_a_client_starts_only_what_
 
 # Over OPC UA --------------------------------------------------------------------------------------
 
+def listening(port: int, timeout: float = 30.0) -> None:
+    """Wait until the port answers: a server that is initialized does not listen yet."""
+    until = time.monotonic() + timeout
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), 1).close()
+            return
+        except OSError:
+            assert time.monotonic() < until, f"nothing listens on {port}"
+            time.sleep(0.02)
+
+
 @contextmanager
 def serving(*names, speed: float = 20.0):
     """The modules ``names`` in one OPC UA server on this computer, their robots that much quicker."""
@@ -201,6 +215,7 @@ def serving(*names, speed: float = 20.0):
     for rt in runtimes:
         threading.Thread(target=rt.loop, args=(stop,), daemon=True).start()
     assert ready.wait(30)
+    listening(port)
     try:
         yield port
     finally:
@@ -241,7 +256,6 @@ def test_a_client_runs_a_skill_longer_than_a_call_may_take_and_stops_one_meanwhi
     """modlink's Module: a skill's Start is answered when its run has ended, long after a call's time limit (asyncua
     gives up after 4 s); its run is followed to the end all the same, and a Stop goes out while it runs."""
     pytest.importorskip("asyncua")
-    import time
     from modlink import Link, Module, Refused, SkillState, discover
     from modlink.codes import ErrorId
 
