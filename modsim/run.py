@@ -1,7 +1,7 @@
 """One run of a line under the lab's own control: the line as JSON on stdin, what came of it as JSON on stdout, in the form of
 the agents' runs (``aaspire_mas.baby.simulate``).
 
-    python -m modsim.run <seed> --lab lab.json [--log] < line.json
+    python -m modsim.run <seed> --lab lab.json [--log [--follow]] < line.json
 
 bt-controller is started for the run and ended with it: its program (``BT_CONTROLLER``: the path), or else its image
 (``BT_CONTROLLER_IMAGE``), which docker runs.
@@ -33,6 +33,8 @@ from .line import SEM, Line, Store, handler, serve
 BRIDGE = "172.17.0.1"                # docker's bridge: where a container finds this process
 LOADING, UNLOADING, REJECTING = "LoadingModule", "UnloadingModule", "RejectingModule"
 CLAIMS = ("Occupy", "Release")
+EVERY_S = 0.5                        # wall seconds between two tellings of a run that is followed
+SHARE = 0.05                         # and the part of its computing that they may take
 
 
 def wall_for(line: dict) -> float:
@@ -41,8 +43,9 @@ def wall_for(line: dict) -> float:
     return 120.0 + 25.0 * line["vials"]
 
 
-def one(line: dict, seed: int, lab: dict, log: bool = False) -> dict:
-    """The batch run by bt-controller; its own computing counts on the line's clock, as at the real line."""
+def one(line: dict, seed: int, lab: dict, log: bool = False, tell=None) -> dict:
+    """The batch run by bt-controller; its own computing counts on the line's clock, as at the real line. ``tell``: takes the
+    run as far as it is, with its log, every now and then while it is computed."""
     began = time.monotonic()
     if why := describe.problem(line):
         return simulate.failed(seed, why)
@@ -56,13 +59,37 @@ def one(line: dict, seed: int, lab: dict, log: bool = False) -> dict:
     for k in sim.table.shuttles:
         store.observe(f"{describe.AAS}PlanarShuttle{k}", "Occupancy", 0.0)
     broke: list = []
+    following = Following(lambda: tell({**told(line, seed, "", env, sim, True, partial=True), "partial": True})) if tell else None
     try:
-        with controller(env, store, sim, broke) as ask:
+        with controller(env, store, sim, broke, following) as ask:
             health = batch(ask, env["process"], line["vials"], wall_for(line), broke)
         why = "" if health["state"] == "COMPLETE" else f"the controller stopped: {health.get('error') or health['state']}"
     except (RuntimeError, OSError) as e:
         why = str(e)
+    if following:
+        following.end()
     return {**told(line, seed, why, env, sim, log), "computing": round(time.monotonic() - began, 2)}
+
+
+class Following:
+    """Tells a run while it is computed, from the line's own thread: between two exchanges nothing of it changes."""
+
+    def __init__(self, tell, wall=time.monotonic):
+        self.tell, self.wall, self.next, self.over, self.lock = tell, wall, 0.0, False, threading.Lock()
+
+    def __call__(self) -> None:
+        began = self.wall()
+        if began < self.next:
+            return
+        with self.lock:
+            if not self.over:
+                self.tell()
+        now = self.wall()
+        self.next = now + max(EVERY_S, (now - began) / SHARE)
+
+    def end(self) -> None:
+        with self.lock:                               # (one under way is told in full first)
+            self.over = True
 
 
 def observe(store: Store, env: dict) -> None:
@@ -85,7 +112,7 @@ def observe(store: Store, env: dict) -> None:
 
 
 @contextmanager
-def controller(env: dict, store: Store, sim: Line, broke: list):
+def controller(env: dict, store: Store, sim: Line, broke: list, each=None):
     """bt-controller, started on the line; gives how to ask it. RuntimeError: why there is none."""
     program, image = os.environ.get("BT_CONTROLLER"), os.environ.get("BT_CONTROLLER_IMAGE")
     if not program and not image:
@@ -95,7 +122,7 @@ def controller(env: dict, store: Store, sim: Line, broke: list):
     web.daemon_threads = True
     threading.Thread(target=web.serve_forever, daemon=True).start()
     listener = socket.create_server((host, 0))
-    threading.Thread(target=serve, args=(listener, sim, broke), daemon=True).start()
+    threading.Thread(target=serve, args=(listener, sim, broke, each), daemon=True).start()
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     name = f"modsim-{os.getpid()}"
@@ -152,7 +179,7 @@ def end(process: subprocess.Popen, container: str | None) -> None:
 
 def batch(ask, process: str, quantity: int, wall: float, broke: list) -> dict:
     """The order given as the order manager gives it, followed to its end: the controller's health then."""
-    def until(states: tuple, seconds: float) -> dict:
+    def until(states: tuple, seconds: float, every: float = 0.05) -> dict:
         end, health = time.monotonic() + seconds, {}
         while time.monotonic() < end:
             if broke:
@@ -163,28 +190,31 @@ def batch(ask, process: str, quantity: int, wall: float, broke: list) -> dict:
                     return health
             except OSError:                           # (not up yet)
                 pass
-            time.sleep(0.05)
+            time.sleep(every)
         raise RuntimeError(f"not finished after {seconds:.0f} s of computing" if "COMPLETE" in states else
                            f"the controller is {health.get('state', 'not up')}, not {' or '.join(states)}")
     until(("STOPPED",), 60)
     ask("POST", "/operations/Reset", {})
     until(("IDLE",), 30)
     ask("POST", "/operations/Start", {"Process": process, "Quantity": quantity})
-    return until(("COMPLETE", "ABORTED"), wall)
+    return until(("COMPLETE", "ABORTED"), wall, 0.25)     # (asked for less often: each answer takes its time from the run)
 
 
 # --- what came of it ---------------------------------------------------------------------------------------------------------
 
 
-def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool) -> dict:
+def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool, partial: bool = False) -> dict:
     """The run as ``simulate.one`` tells one, from the calls the line took and the table's moves. A vial's time begins with its
-    first call, the claim of a shuttle: the agents release a vial when a shuttle is free for it."""
+    first call, the claim of a shuttle: the agents release a vial when a shuttle is free for it. ``partial``: it is not over;
+    a step under way is told with the end it will have (``open``)."""
     at = lambda t: round(t - sim.came_up, 3)                                     # noqa: E731
     page = {name: id_ for id_, name in env["modules"].items()}                   # the modules as the line names them
     kind = {name: m["kind"] for name, m in sim.steps.items()}
     now = at(sim.now)
     calls: dict[str, list] = {}
-    for call in sim.log:
+    all_calls = [{**c, "t1": c["until"], "ok": True, "open": True} if partial and "until" in c and "t1" not in c else c for c in sim.log]
+    opened = lambda c: {"open": True} if c.get("open") else {}                   # noqa: E731
+    for call in all_calls:
         calls.setdefault(call["unit"], []).append(call)
     moves: dict[int, list] = {x: [] for x in sim.driver.xbots}
     for xid, *row in sim.driver.log:
@@ -199,7 +229,7 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool) -> di
         loads, unloads = first("Loading"), first("Unloading", "Rejecting")
         shuttle = next((int(c["at"][13:]) for c in mine if c["at"].startswith("PlanarShuttle")), 0)
         told_unit = {"n": n, "shuttle": shuttle, "t0": at(mine[0]["sent"]), "t1": at(unloads["t1"]) if unloads else None,
-                     "steps": [{"kind": kind[c["at"]], "at": page[c["at"]], "t0": at(c["t0"]), "t1": at(c["t1"])}
+                     "steps": [{"kind": kind[c["at"]], "at": page[c["at"]], "t0": at(c["t0"]), "t1": at(c["t1"]), **opened(c)}
                                for c in ended if c["at"] in kind],
                      "rejected": bool(unloads and unloads["what"] == "Rejecting"),
                      **({"loads": span(loads)} if loads else {}), **({"unloads": span(unloads)} if unloads else {})}
@@ -220,11 +250,11 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool) -> di
         whole.append({"t1": told_unit["t1"], "good": not told_unit["rejected"], "flow": flow, "work": work, "handling": handling,
                       "move": move, "talk": talked, "wait": flow - work - handling - move - talked,
                       "exposed": max(0.0, steps.get("stoppering", 0) - steps.get("filling", 0))})
-    ok = not why and bool(whole)
+    ok = not why and bool(whole) and not partial
     lost = line["vials"] - len(whole)
     if why:
         why = f"{why}: {len(whole)} of {line['vials']} vials done"
-    elif lost:
+    elif lost and not partial:
         failed = next((c for c in sim.log if not c.get("ok", True)), None)
         why = f"{lost} of {line['vials']} vials given up" + (
             f" (vial {n_of[failed['unit']]}: {page.get(failed['at'], failed['at'])}, {failed['what']}: {failed['error']})" if failed else "")
@@ -232,7 +262,7 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool) -> di
     span = ends[-1] if ok else max(now, 1.0)
     mean = lambda key: sum(v[key] for v in whole) / len(whole) if whole else 0.0         # noqa: E731
     first = min(line["shuttles"], len(ends) - 1)
-    done = {name: [c for c in sim.log if c["at"] == name and c.get("ok") and c["what"] not in CLAIMS] for name in sim.steps}
+    done = {name: [c for c in all_calls if c["at"] == name and c.get("ok") and c["what"] not in CLAIMS] for name in sim.steps}
     problems = list(sim.problems)
     if sim.driver.collisions:
         problems.append(f"{len(sim.driver.collisions)} times two shuttles touched")
@@ -250,7 +280,7 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool) -> di
             "docks": {name: [d["point"][0], d["point"][1], d["point"][2] or 0] for name, d in sim.docks.items()},
             "units": units, "messages": messages(sim.log, page, at),
             "moduleSteps": [{"id": page[name], "kind": kind[name], "steps": [
-                {"unit": n_of[c["unit"]], "t0": at(c["t0"]), "t1": at(c["t1"])} for c in done[name]]} for name in sim.steps],
+                {"unit": n_of[c["unit"]], "t0": at(c["t0"]), "t1": at(c["t1"]), **opened(c)} for c in done[name]]} for name in sim.steps],
             "shuttles": [{"id": x, "start": [round(v, 1) for v in sim.stand[x]], "moves": [
                 {"t0": at(t0), "t1": at(t1), "a": simulate._mm(a), "b": simulate._mm(b), "h": simulate._quarter(h),
                  "g": simulate._quarter(g), **({"corner": simulate._mm(corner[0]), "radius": round(1000 * corner[1], 1)} if corner else {})}
@@ -286,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("seed", type=int)
     parser.add_argument("--lab", required=True, help="the lab's AASs, as modsim.lab reads them (JSON)")
     parser.add_argument("--log", action="store_true", help="with everything that happened, for the player")
+    parser.add_argument("--follow", action="store_true", help="with --log: the run so far too, a line at a time, while it is computed")
     args = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))        # (the controller is ended on the way out)
     logging.basicConfig(level=os.environ.get("LOG", "ERROR"), format="%(name)s %(message)s", stream=sys.stderr)
@@ -294,7 +325,8 @@ def main(argv: list[str] | None = None) -> int:
         print(why, file=sys.stderr)
         return 2
     lab = json.loads(Path(args.lab).read_text(encoding="utf-8"))
-    print(json.dumps(one(line, args.seed, lab, args.log), separators=(",", ":")))
+    say = lambda found: print(json.dumps(found, separators=(",", ":")), flush=True)      # noqa: E731
+    say(one(line, args.seed, lab, args.log, say if args.log and args.follow else None))
     return 0
 
 

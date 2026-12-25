@@ -89,6 +89,7 @@ def handler(env: dict, store: Store):
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        wbufsize = 1 << 16                            # an answer goes out whole, not its head first
 
         def log_message(self, *args):
             pass
@@ -345,11 +346,12 @@ class Line:
             seconds = self.line.get("load" if name == "LoadingModule" else "unload", 2)
             if skill == "Loading":
                 outputs = {"Outcome": 1}
-        self.at(self.now + seconds, lambda: end(True, **outputs))
+        entry["until"] = self.now + seconds
+        self.at(entry["until"], lambda: end(True, **outputs))
 
 
-def serve(listener: socket.socket, line: Line, broke: list) -> None:
-    """The controller's exchanges, one after the other, until it hangs up."""
+def serve(listener: socket.socket, line: Line, broke: list, each=None) -> None:
+    """The controller's exchanges, one after the other, until it hangs up; ``each``: called after every one."""
     peer, _ = listener.accept()
     peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     line.hello()
@@ -367,6 +369,8 @@ def serve(listener: socket.socket, line: Line, broke: list) -> None:
                     answers = line.go_on((message["until"] - START_NS) / 1e9 + came_up)
                 stream.write(json.dumps({"now": ns(line.now), "answers": answers}, separators=(",", ":")) + "\n")
                 stream.flush()
+                if each:
+                    each()
     except Exception as e:                                # noqa: BLE001  (told by the run)
         log.exception("the line broke")
         broke.append(e)

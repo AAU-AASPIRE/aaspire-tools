@@ -1,5 +1,6 @@
 """The simulation service of the lab's own control, for the web UI's page: asked and answering as the agents' service
-(``aaspire_mas.simulation``: GET /simulate, POST /simulate/runs), whose HTTP side this is.
+(``aaspire_mas.simulation``: GET /simulate, POST /simulate/runs), whose HTTP side this is. With "follow": true the runs of
+``log`` are told while they are computed too, some two lines a second: the run so far, with "partial": true.
 
     python -m modsim --basyx http://localhost:8081 --store http://localhost:7878 [--http 8099] [--workers 2]
 """
@@ -28,7 +29,7 @@ class Runs(simulation.Runs):
         super().__init__(workers)
         self.basyx, self.store = basyx, store
 
-    async def all(self, line, seeds, log):
+    async def all(self, line, seeds, log, follow=False):
         with tempfile.TemporaryDirectory(prefix="modsim-") as kept:
             line = {**line, "lab": f"{kept}/lab.json"}
             try:
@@ -38,31 +39,67 @@ class Runs(simulation.Runs):
                     yield simulate.failed(seed, f"the lab's AASs could not be read: {e}"[:300])
                 return
             Path(line["lab"]).write_text(json.dumps(found), encoding="utf-8")
-            runs = super().all(line, seeds, log)
+            rows: asyncio.Queue = asyncio.Queue()     # the runs that ended, and how far one is that is followed
+            runs = super().all({**line, "tell": rows.put_nowait if follow else None}, seeds, log)
+
+            async def end() -> None:
+                try:
+                    async for found in runs:
+                        rows.put_nowait(found)
+                finally:
+                    rows.put_nowait(None)
+            ending = asyncio.ensure_future(end())
             try:
-                async for ended in runs:
-                    yield ended
+                while (row := await rows.get()) is not None:
+                    yield row
+                await ending                          # (what broke it is the caller's to know)
             finally:
+                ending.cancel()
+                await asyncio.gather(ending, return_exceptions=True)
                 await runs.aclose()
 
     async def one(self, line, seed, log):
         line = dict(line)
-        kept, limit = line.pop("lab"), wall_for(line) + 120
+        kept, tell, limit = line.pop("lab"), line.pop("tell", None), wall_for(line) + 120
         async with self.free:
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "modsim.run", str(seed), "--lab", kept, *(["--log"] if log else []),
+                *(["--follow"] if log and tell else []), limit=1 << 26,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 start_new_session=True)               # (ended with its controller)
             try:
-                out, err = await asyncio.wait_for(process.communicate(json.dumps(line).encode()), limit)
+                found, err = await asyncio.wait_for(answered(process, json.dumps(line).encode(), tell), limit)
             except asyncio.TimeoutError:
                 return simulate.failed(seed, f"not finished after {limit:.0f} s of computing")
             finally:
                 if process.returncode is None:
                     await ended(process)
-        if process.returncode:
+        if process.returncode or found is None:
             return simulate.failed(seed, (err.decode(errors="replace").strip().splitlines() or ["the run broke off"])[-1][:300])
-        return json.loads(out)
+        return found
+
+
+async def answered(process: asyncio.subprocess.Process, line: bytes, tell) -> tuple[dict | None, bytes]:
+    """What the run says of itself at its end, and its errors; ``tell``: takes how far it is before that."""
+    async def rows() -> dict | None:
+        found = None
+        async for row in process.stdout:
+            found = json.loads(row)
+            if found.get("partial"):
+                tell(found)
+                found = None
+        return found
+
+    async def give() -> None:
+        try:
+            process.stdin.write(line)
+            await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                      # (it has ended: its errors say why)
+        process.stdin.close()
+    _, found, err = await asyncio.gather(give(), rows(), process.stderr.read())
+    await process.wait()
+    return found, err
 
 
 async def ended(process: asyncio.subprocess.Process) -> None:
