@@ -55,6 +55,7 @@ class Manager:
         self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
         self.lock = threading.RLock()
         self.orders: dict[int, Order] = {}
+        self.called_off: set[int] = set()          # orders being aborted: a release under way begins nothing for them
         self.preparing: dict[int, str] = {}         # an order's readiness task running: its Process AAS (D64 (4))
         # The orders whose deviations are to be read (D66): all at the start (raised while no manager ran), then those
         # running, and those with one not closed yet.
@@ -199,6 +200,7 @@ class Manager:
                 order.move(SCHEDULED, f"the line's resources brought up first: {readiness}")
                 self._keep(order)
                 return order
+            self._go_on(order)
             return self._start(order)
 
     def _prepare(self, order: Order) -> str | None:
@@ -231,6 +233,7 @@ class Manager:
         try:
             self.aas.publish(planned.task)
             self.aas.publish(planned.environment)
+            self._go_on(order)
             self.backend.run_task(planned.process)
         except RuntimeError as e:
             order.tasks = []
@@ -565,6 +568,21 @@ class Manager:
         return self._command(number, HELD, RUNNING, self.backend.unhold)
 
     def abort(self, number: int) -> Order:
+        """End the order, whatever it does. It is noted before the lock: a release may hold that for as long as it plans, and then
+        begins nothing."""
+        self.called_off.add(number)
+        try:
+            return self._abort(number)
+        finally:
+            self.called_off.discard(number)
+
+    def _go_on(self, order: Order) -> None:
+        """Refuse to begin anything for an order that is being aborted meanwhile."""
+        if order.number in self.called_off:
+            order.tasks = []
+            raise OrderError(409, [f"{order.id_short} was aborted while it was being released"])
+
+    def _abort(self, number: int) -> Order:
         with self.lock:
             order = self.get(number)
             if order.state in ENDED:

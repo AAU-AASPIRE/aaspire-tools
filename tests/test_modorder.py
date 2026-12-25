@@ -513,6 +513,45 @@ def test_an_order_aborted_while_its_resources_come_up_is_not_begun_after_that(aa
     assert m.poll() == [] and o.state == ABORTED and backend.submitted == []
 
 
+@pytest.mark.parametrize("ready", [True, False])
+def test_an_abort_while_a_release_plans_begins_nothing(aas, monkeypatch, ready):
+    import threading
+
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    planning, go_on = threading.Event(), threading.Event()
+
+    class Slow(ReadyPlanner):
+        def readiness(self, order, envs, states):
+            planning.set()
+            assert go_on.wait(10)
+            return super().readiness(order, envs, states)
+    backend = FakeBackend()
+    m = Manager(aas, backend, Slow(aas, _readiness_planned("https://smartproductionlab.aau.dk/aas/Order0001") if ready else None))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    refused = []
+
+    def release():
+        try:
+            m.release(1)
+        except OrderError as e:
+            refused.append((e.status, str(e)))
+    releasing = threading.Thread(target=release)
+    releasing.start()
+    assert planning.wait(10)
+    aborting = threading.Thread(target=m.abort, args=(1,))
+    aborting.start()                                                         # it waits for the release to let go
+    while not m.called_off:
+        pass
+    go_on.set()
+    releasing.join(10)
+    aborting.join(10)
+    assert refused and refused[0][0] == 409 and "aborted while" in refused[0][1]
+    assert backend.calls == [] and backend.submitted == []                   # no resource was commanded, no unit handed over
+    assert m.get(1).state == ABORTED and not m.called_off and not m.preparing
+
+
 def test_an_order_stopped_early_is_not_fulfilled_and_says_which_units_never_began(aas):
     backend = FakeBackend()
     m = Manager(aas, backend, FakePlanner(aas))
