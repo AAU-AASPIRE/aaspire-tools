@@ -35,7 +35,7 @@ def test_a_bound_on_what_the_module_never_states_is_refused():
 def test_the_checker_reports_a_bound_no_step_says_anything_about():
     """Before 9 Nov this plain filling passed as filling from the bottom: the bound was never checked."""
     domain = without_formula()
-    skill = Composite(execute=[{"MoveAxis": {"Position": 40.0}}, {"Dispense": {"Volume": 1.0}}, "Home"])
+    skill = Composite(execute=[{"MoveAxis": {"Position": 40.0}}, {"Dispensing": {"Volume": 1.0}}, "Home"])
     found = check(domain, skill, start=start_state(domain, "BottomUpFilling", VALUES),
                   task=domain.capabilities["BottomUpFilling"], values=VALUES)
     assert any("no step says what" in f.what and "OutletImmersion" in f.what for f in found)

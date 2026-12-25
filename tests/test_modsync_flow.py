@@ -19,24 +19,24 @@ SMALL = {"operand": "Volume", "op": "lte", "value": 1.0}
 EMPTY = {"operand": "Weigh.Weight", "op": "lt", "value": 0.1}
 
 FLOWS = {
-    "decision": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
-                 {"if": LIGHT, "then": [{"Dispense": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}, {"Weigh": {}, "as": "Reweigh"}],
+    "decision": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+                 {"if": LIGHT, "then": [{"Dispensing": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}, {"Weigh": {}, "as": "Reweigh"}],
                   "as": "Light"}, "Home"],
-    "else": [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
-             {"if": LIGHT, "then": [{"Dispense": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}], "else": ["Home"], "as": "Light"}],
-    "first and last": [{"if": BIG, "then": ["Tare"], "as": "Big"}, {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+    "else": [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+             {"if": LIGHT, "then": [{"Dispensing": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}], "else": ["Home"], "as": "Light"}],
+    "first and last": [{"if": BIG, "then": ["Tare"], "as": "Big"}, {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
                        {"if": EMPTY, "then": ["Home"], "else": [{"MoveAxis": {"Position": 10.0}}], "as": "Empty"}],
-    "all of any": [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+    "all of any": [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
                    {"if": {"all": [LIGHT, {"any": [BIG, SMALL]}]}, "then": ["Home"], "as": "Odd"}],
-    "any of all": [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+    "any of all": [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
                    {"if": {"any": [{"all": [LIGHT, BIG]}, SMALL, {"all": [EMPTY, {"operand": "Volume", "op": "ne", "value": 2.0}]}]},
                     "then": ["Home"], "as": "Odd"}],
-    "parallel": [{"parallel": [["Home"], [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}], ["Tare"]], "as": "AtOnce"}, "Weigh"],
+    "parallel": [{"parallel": [["Home"], [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}], ["Tare"]], "as": "AtOnce"}, "Weigh"],
     "decision in a branch": [{"parallel": [["Home", {"MoveAxis": {"Position": 40.0}}],
                                            ["Tare", "Weigh", {"if": EMPTY, "then": [{"Weigh": {}, "as": "Again"}], "as": "Check"}]],
                               "as": "Both"},
-                             {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}],
-    "parallel in a decision": [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+                             {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}],
+    "parallel in a decision": [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
                                {"if": LIGHT, "then": [{"parallel": [["Home"], ["Tare"]], "as": "Reset"}], "else": ["Home"],
                                 "as": "Light"}],
 }
@@ -92,7 +92,7 @@ def test_a_flow_the_module_cannot_run_is_refused():
 
 def test_results_come_from_steps_on_every_path():
     flow = FLOWS["decision"]
-    assert [s.name for s in always(composed(flow).composites["Flow"].execute)] == ["NeedleDown", "Dispense", "Weigh", "Home"]
+    assert [s.name for s in always(composed(flow).composites["Flow"].execute)] == ["NeedleDown", "Dispensing", "Weigh", "Home"]
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
     data["composites"]["Flow"] = {"execute": flow, "parameters": {"Volume": {"minimum": 0.5, "maximum": 5.0, "default": 1.0}},
                                   "results": {"Weight": "Reweigh.Weight"}}

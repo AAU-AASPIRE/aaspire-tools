@@ -5,8 +5,9 @@ not built).
 
 The AASs are the ones modreg builds; the program is a FORTE stand-in that answers like one.
 """
-import re
 import copy
+import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -23,6 +24,7 @@ from modsync.structure import stated                                         # n
 from modsync.sync import Refused                                             # noqa: E402
 from iec61499_mgmt.bootfile import boot_file, deployment                     # noqa: E402
 from iec61499_mgmt.protocol import Command                                   # noqa: E402
+from skill_editor import edited_skills                                       # noqa: E402
 from test_modsync import FakeForte, Recorder, composed, filling              # noqa: E402
 
 FILLING = SPECS / "filling.yaml"
@@ -77,12 +79,12 @@ def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
     data = yaml.safe_load(FILLING.read_text())
     data["composites"]["Filling"]["execute"] = [
         {"MoveAxis": {"Position": "max(0.0, InsertPosition - 1.0)"}, "as": "NeedleDown"},
-        {"Dispense": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
+        {"Dispensing": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
         "Home", "Weigh", {"MoveAxis": {"Position": "min(60.0, max(0.0, Weigh.Weight))"}, "as": "Back"}]
     spec = ModuleSpec.model_validate(data)
     found = described(*aas(spec), spec.module, spec.package, spec.opcua_root)
     steps = {s.name: s.bind for s in found.composites["Filling"].execute}
-    assert steps["Dispense"] == {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}
+    assert steps["Dispensing"] == {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}
     assert steps["Back"] == {"Position": "min(60.0, max(0.0, Weigh.Weight))"}
     assert found.composites["Filling"].results == {"FillWeight": "Weigh.Weight"}
     assert stated(found) == stated(spec)
@@ -93,17 +95,17 @@ def test_a_delivered_module_is_what_its_aas_describes(delivered, delivered_recor
     assert reading.differences.empty, reading.differences.lines()
     assert (reading.spec.module, reading.spec.package, reading.spec.opcua_root) == ("Filling", "filling", "/Objects/Filling")
     # The record of what was built names instances the program has, with their block types.
-    assert ("Filling.Execute.Dispense", "filling::SK_Dispense", None) in instances(delivered_record)
+    assert ("Filling.Execute.Dispensing", "filling::SK_Dispensing", None) in instances(delivered_record)
     # Without a record the AAS and the program are enough.
     assert read(FakeForte(filling()), "pi", 61499, *delivered).differences.empty
 
 
 def test_a_program_that_was_changed_differs_from_its_aas(delivered, delivered_record):
     forte = FakeForte(filling())
-    forte.values["Filling.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling.Execute.Dispensing.FlowRate"] = "2.5"
     found = read(forte, "pi", 61499, *delivered).differences
-    assert found.online and found.values == {"Filling.Execute.Dispense.FlowRate": ("1.0", "2.5")}
-    assert found.lines() == ["Filling.Execute.Dispense.FlowRate = 2.5, the AAS describes 1.0"]
+    assert found.online and found.values == {"Filling.Execute.Dispensing.FlowRate": ("1.0", "2.5")}
+    assert found.lines() == ["Filling.Execute.Dispensing.FlowRate = 2.5, the AAS describes 1.0"]
     # Another block where a step is described is nothing an online change repairs.
     forte.fbs["Filling.Execute.Home"] = "filling::SK_Tare"
     found = read(forte, "pi", 61499, *delivered, record_=delivered_record).differences
@@ -123,17 +125,17 @@ def test_a_constant_and_a_limit_changed_in_the_aas_are_written_online(delivered)
     next(q for q in volume["qualifiers"] if q["type"] == "Maximum")["value"] = "8.0"
     forte = FakeForte(filling())
     found = read(forte, "pi", 61499, module, components).differences
-    assert found.online and found.values == {"Filling.Execute.Dispense.FlowRate": ("2.0", "1.0"),
+    assert found.online and found.values == {"Filling.Execute.Dispensing.FlowRate": ("2.0", "1.0"),
                                              "Filling.Volume.Upper": ("8.0", "10.0")}
     deployer = Recorder()
     deployer.load = lambda: boot_file(deployment(filling().app))
     done, after = reconfigure(forte, "pi", 61499, module, components, deployer)
-    assert forte.writes == [("Filling.Execute.Dispense.FlowRate", "2.0"), ("Filling.Volume.Upper", "8.0")]
+    assert forte.writes == [("Filling.Execute.Dispensing.FlowRate", "2.0"), ("Filling.Volume.Upper", "8.0")]
     assert after.differences.empty and done[-2].startswith("verified")
     # The boot file writes the new values where it wrote the old ones, and nothing besides.
     old, saved = deployer.load().splitlines(), deployer.saved[0].splitlines()
     assert len(saved) == len(old)
-    new = {'Destination="Filling.Execute.Dispense.FlowRate"': ('Source="1.0"', 'Source="2.0"'),
+    new = {'Destination="Filling.Execute.Dispensing.FlowRate"': ('Source="1.0"', 'Source="2.0"'),
            'Destination="Filling.Volume.Upper"': ('Source="10.0"', 'Source="8.0"')}
     assert [(a, b) for a, b in zip(old, saved) if a != b] == [
         (a, a.replace(*was)) for a in old for where, was in new.items() if where in a and 'Action="WRITE"' in a]
@@ -275,7 +277,7 @@ def test_what_was_built_is_recorded(with_double_dose, delivered_record):
     built = {path: (typ, digest) for path, typ, digest in instances(config)}
     assert built["DoubleDose.Control"] == ("modlib::SKILL_Core", f"v2:SHA3-512:{len('modlib::SKILL_Core')}")
     assert built["DoubleDose.Execute.NeedleDown"][0] == "filling::SK_MoveAxis"
-    assert built["Filling.Execute.Dispense"][1].startswith("v2:SHA3-512:")      # the delivered ones get their hash too
+    assert built["Filling.Execute.Dispensing"][1].startswith("v2:SHA3-512:")      # the delivered ones get their hash too
     step = at(config, "Instances", "DoubleDose_Execute_NeedleDown", "Skill")["value"]["keys"]
     assert [k["value"] for k in step[1:]] == ["DoubleDose", "Start", "Steps", "Step_0000"]
     assert at(config, "SyncState")["value"] == "InSync"
@@ -340,7 +342,7 @@ def test_a_skill_written_for_a_narrower_capability_offers_that_one(delivered):
         "capability": "BottomUpFilling",
         "parameters": {"Volume": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 1.0}},
         "execute": [{"MoveAxis": {"Position": 58.0}, "as": "NeedleDeep"},
-                    {"parallel": [[{"Dispense": {"Volume": "Volume", "FlowRate": 0.7}}],
+                    {"parallel": [[{"Dispensing": {"Volume": "Volume", "FlowRate": 0.7}}],
                                   [{"MoveAxis": {"Position": 40.0}, "as": "NeedleRise"}]], "as": "Rising"},
                     "Home", "Weigh"],
         "stop": ["Home"], "results": {"Weight": "Weigh.Weight"}})
@@ -369,18 +371,14 @@ def test_a_skill_written_in_the_skill_editor_is_built(delivered):
     DoubleDose made from Filling, with a second dispensing step and other limits, described and
     not built (Deployment Described). It has no action of the interface yet; built, it is callable
     like the others."""
-    import gzip
-    import json
-    from pathlib import Path
-    edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1",   # recorded before 21 Dec's names
-                        gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8")))
+    edited = edited_skills()
     module, components = copy.deepcopy(delivered)
     # Its DoubleDose, beside the delivered module's own skills (the file's Filling is the one before D40's needle depth).
     submodel(module, "Skills")["submodelElements"].append(at(edited, "DoubleDose"))
     made = described(module, components).composites["DoubleDose"]
     assert at(edited, "DoubleDose", "Start", "InterfaceReference") is None and made.offered
-    assert [(s.name, s.skill) for s in made.execute] == [("NeedleDown", "MoveAxis"), ("Dispense", "Dispense"),
-                                                         ("Dispense_2", "Dispense"), ("Home", "Home"), ("Weigh", "Weigh")]
+    assert [(s.name, s.skill) for s in made.execute] == [("NeedleDown", "MoveAxis"), ("Dispensing", "Dispensing"),
+                                                         ("Dispensing_2", "Dispensing"), ("Home", "Home"), ("Weigh", "Weigh")]
     assert made.execute[2].bind == {"Volume": "Volume", "FlowRate": 1.0} and made.results == {"Weight": "Weigh.Weight"}
     assert (made.parameters["Volume"].default, made.parameters["Volume"].maximum) == (0.5, 5.0)
     # Described, not built: it offers Filling after a reconfiguration, for what its two doses of its
@@ -397,8 +395,8 @@ def test_a_skill_written_in_the_skill_editor_is_built(delivered):
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
     data["composites"]["DoubleDose"] = {
         "parameters": {"Volume": {"unit": "mL", "minimum": 0.5, "maximum": 5.0, "default": 0.5}},
-        "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}},
-                    {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Home", "Weigh"],
+        "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}},
+                    {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Home", "Weigh"],
         "stop": ["Home"], "results": {"Weight": "Weigh.Weight"}}
     wanted = Candidate(None, ModuleSpec.model_validate(data), "pi").app
     assert forte.fbs == wanted.fbs and forte.connections == set(wanted.event_connections + wanted.data_connections)
@@ -489,7 +487,7 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
     module, components = copy.deepcopy(delivered)
     at(step_of(module, "Step_0002"), "Bindings", "Binding_0001", "Value")["value"] = "7.5"
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
-    assert data["skills"]["Dispense"]["parameters"]["FlowRate"]["maximum"] == 5.0
+    assert data["skills"]["Dispensing"]["parameters"]["FlowRate"]["maximum"] == 5.0
     with pytest.raises(desired.NotDescribed, match="outside"):
         described(module, components)
     # A skill may not offer more than the component it hands the value to can do (the pump: 10 mL).
@@ -497,7 +495,7 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
     start = at(submodel(module, "Skills"), "Filling", "Start", "Start")
     volume = next(v["value"] for v in start["inputVariables"] if v["value"]["idShort"] == "Volume")
     next(q for q in volume["qualifiers"] if q["type"] == "Maximum")["value"] = "12.0"
-    with pytest.raises(desired.NotDescribed, match="more than Dispense takes"):
+    with pytest.raises(desired.NotDescribed, match="more than Dispensing takes"):
         described(module, components)
     # ARSO describes more kinds of step than this module's control runs (a call of another flow).
     module, components = copy.deepcopy(delivered)
@@ -509,4 +507,4 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
     steps = at(submodel(module, "Skills"), "Filling", "Start", "Steps")
     steps["value"].reverse()
     assert [s.name for s in described(module, components).composites["Filling"].execute] == \
-        ["Tare", "NeedleDown", "Dispense", "Home", "Weigh"]
+        ["Tare", "NeedleDown", "Dispensing", "Home", "Weigh"]

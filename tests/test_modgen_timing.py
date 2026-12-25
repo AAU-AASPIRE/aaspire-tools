@@ -17,7 +17,7 @@ def test_a_filling_takes_its_moves_at_the_axis_speed_and_its_dose_at_the_flow_ra
     filling = expected(spec("filling"), "Filling")
     assert filling.complete and names(filling.expression) == {"Volume", "InsertPosition"}
     assert evaluate(filling.expression, {"Volume": 2.0, "InsertPosition": 40.0}) == pytest.approx(10.6)
-    dose = expected(spec("filling"), "Dispense")
+    dose = expected(spec("filling"), "Dispensing")
     assert dose.expression == "Volume / FlowRate"                  # a primitive: over its own parameters
     assert evaluate(expected(spec("filling"), "MoveAxis").expression, {"Position": 25.0}) == pytest.approx(2.0)
 

@@ -28,7 +28,7 @@ def test_a_capability_is_read_from_its_terms(filling):
     domain = read(filling[0], filling[1:])
     axis, dosing = Var("FillingLinearAxis", "Position"), domain.capabilities["Dosing"]
     assert sorted(domain.capabilities) == ["Dosing", "Filling", "Positioning", "Referencing", "Taring", "Weighing"]
-    assert (dosing.skill, dosing.component) == ("Dispense", "Pump")
+    assert (dosing.skill, dosing.component) == ("Dispensing", "Pump")
     assert [(c.var, str(c.expression)) for c in dosing.pre] == [(axis, ">= FillPosition")]
     assert [(c.var, str(c.expression)) for c in dosing.post] == [(Var(PRODUCT, "ContentVolume"), "+= Volume"),
                                                                  (Var(PRODUCT, "Weighed"), "= false")]

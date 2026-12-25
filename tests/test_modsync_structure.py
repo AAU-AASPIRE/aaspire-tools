@@ -48,7 +48,7 @@ def test_what_a_module_is_made_of():
     assert (found["module"], found["package"], found["opcua_root"]) == ("Filling", "filling", "/Objects/Filling")
     assert found["equipment"] == ["LinearAxis", "Pump", "Scale"]
     assert all(s["offered"] for s in found["skills"].values())
-    dispense = found["skills"]["Dispense"]
+    dispense = found["skills"]["Dispensing"]
     assert dispense["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
                                       "FlowRate": {"type": "LREAL", "default": 1.0, "minimum": 0.1, "maximum": 5.0}}
     assert dispense["equipment"] == "Pump"                   # no output yet: dispensing is a time
@@ -60,7 +60,7 @@ def test_what_a_module_is_made_of():
     assert dispensing["offered"] and dispensing["results"] == {"FillWeight": "Weigh.Weight"}
     assert dispensing["parameters"] == {"Volume": {"type": "LREAL", "default": 1.0, "minimum": 0.5, "maximum": 10.0},
                                         "InsertPosition": {"type": "LREAL", "default": 40.0, "minimum": 0.0, "maximum": 60.0}}
-    assert [s["skill"] for s in dispensing["execute"]] == ["Tare", "MoveAxis", "Dispense", "Home", "Weigh"]
+    assert [s["skill"] for s in dispensing["execute"]] == ["Tare", "MoveAxis", "Dispensing", "Home", "Weigh"]
     # The step has a name of its own and where it goes: the skill's parameter, the planner's (12-15).
     assert [(s["name"], s["bind"]) for s in dispensing["execute"] if s["skill"] == "MoveAxis"] == \
         [("NeedleDown", {"Position": "InsertPosition"})]
@@ -76,26 +76,26 @@ def test_a_skill_added_to_the_program_is_read_like_the_others():
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
     data["composites"]["DoubleDose"] = {
         "parameters": {"Dose": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 0.5}},
-        "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Dose", "FlowRate": 1.0}},
-                    {"Dispense": {"Volume": "Dose", "FlowRate": 1.0}}, {"MoveAxis": {"Position": 0.0}, "as": "NeedleUp"},
+        "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}},
+                    {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}}, {"MoveAxis": {"Position": 0.0}, "as": "NeedleUp"},
                     "Weigh"],
         "stop": ["Home"], "results": {"Weight": "Weigh.Weight"}}
     spec = ModuleSpec.model_validate(data)
     found = read(spec)
     assert found == stated(spec) and list(found["composites"]) == ["Filling", "DoubleDose"]
-    doses = [s for s in found["composites"]["DoubleDose"]["execute"] if s["skill"] == "Dispense"]
-    assert [s["name"] for s in doses] == ["Dispense", "Dispense_2"]
+    doses = [s for s in found["composites"]["DoubleDose"]["execute"] if s["skill"] == "Dispensing"]
+    assert [s["name"] for s in doses] == ["Dispensing", "Dispensing_2"]
     assert all(s["bind"] == {"Volume": "Dose", "FlowRate": 1.0} for s in doses)
 
 
 def test_a_primitive_the_module_does_not_offer_is_read_from_its_type_file():
     """It has no instance of its own in the program: only its type file tells of it."""
     data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
-    data["skills"]["Dispense"]["offered"] = False
+    data["skills"]["Dispensing"]["offered"] = False
     spec = ModuleSpec.model_validate(data)
     found = read(spec)
-    assert found == stated(spec) and not found["skills"]["Dispense"]["offered"]
-    assert found["skills"]["Dispense"]["timeout"] is None
+    assert found == stated(spec) and not found["skills"]["Dispensing"]["offered"]
+    assert found["skills"]["Dispensing"]["timeout"] is None
 
 
 def test_values_are_the_ones_the_module_runs_with():

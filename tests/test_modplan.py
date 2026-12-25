@@ -52,7 +52,7 @@ def filling(dose: float = 10.0, needle_in_vial: bool = True, scale: bool = True)
                    pre=[said("Pre", "Referenced", HOMED, "= true")], post=[said("Post", "Position", AXIS, "given")],
                    invariant=[said("Invariant", "Position", AXIS, "<= NestPosition - InnerBottomHeight - BottomClearance")],
                    rates={AXIS: "Speed"}, variables=dict(geometry)),
-        Capability("Dosing", "Dosing", "Dispense", "Pump",
+        Capability("Dosing", "Dosing", "Dispensing", "Pump",
                    parameters={"Volume": Parameter(0.5, dose, 1.0), "FlowRate": Parameter(0.1, 5.0, 1.0)},
                    values={"FillPosition": 40.0, "NestPosition": 70.0, "InsertDepth": 5.0},
                    pre=[said("Pre", "NeedlePosition", AXIS, ">= FillPosition")] if needle_in_vial else [],
@@ -96,7 +96,7 @@ def test_filling_with_its_weight_is_planned_as_dispensing_is_written():
     """T2: needle down, dispense, home (the needle out of the vial), weigh: the module's Filling."""
     domain = filling()
     steps = plan(domain, "Filling", {"FillVolume": 2.0}, ("FillWeight",))
-    assert skills_of(steps, domain) == [("MoveAxis", {"Position": 40.0}), ("Dispense", {"Volume": 2.0, "FlowRate": 1.0}),
+    assert skills_of(steps, domain) == [("MoveAxis", {"Position": 40.0}), ("Dispensing", {"Volume": 2.0, "FlowRate": 1.0}),
                                         ("Home", {}), ("Weigh", {})]
     execute = Composite(execute=flow(domain, steps)).execute
     assert all(isinstance(node, Step) for node in execute)
@@ -106,7 +106,7 @@ def test_filling_with_its_weight_is_planned_as_dispensing_is_written():
 def test_filling_without_its_weight_does_not_weigh():
     """T3: nobody asked for the weight, so nothing is weighed; the needle still goes back up (rest)."""
     domain = filling()
-    assert [s for s, _ in skills_of(plan(domain, "Filling", {"FillVolume": 2.0}), domain)] == ["MoveAxis", "Dispense", "Home"]
+    assert [s for s, _ in skills_of(plan(domain, "Filling", {"FillVolume": 2.0}), domain)] == ["MoveAxis", "Dispensing", "Home"]
 
 
 def test_the_fill_position_comes_from_the_module():
@@ -120,16 +120,16 @@ def test_a_volume_above_one_dose_is_dosed_twice():
     """T5: with doses of at most 1.0 mL, 2.0 mL is two equal doses, as DoubleDose does it."""
     domain = filling(dose=1.0)
     steps = skills_of(plan(domain, "Filling", {"FillVolume": 2.0}, ("FillWeight",)), domain)
-    assert steps == [("MoveAxis", {"Position": 40.0}), ("Dispense", {"Volume": 1.0, "FlowRate": 1.0}),
-                     ("Dispense", {"Volume": 1.0, "FlowRate": 1.0}), ("Home", {}), ("Weigh", {})]
+    assert steps == [("MoveAxis", {"Position": 40.0}), ("Dispensing", {"Volume": 1.0, "FlowRate": 1.0}),
+                     ("Dispensing", {"Volume": 1.0, "FlowRate": 1.0}), ("Home", {}), ("Weigh", {})]
     assert [s.name for s in Composite(execute=flow(domain, plan(domain, "Filling", {"FillVolume": 2.0}))).execute] == [
-        "MoveAxis", "Dispense", "Dispense_2", "Home"]
+        "MoveAxis", "Dispensing", "Dispensing_2", "Home"]
 
 
 def test_without_a_scale_the_weight_cannot_be_had():
     """T11: a module without a scale fills, but cannot give the fill weight."""
     domain = filling(scale=False)
-    assert [s for s, _ in skills_of(plan(domain, "Filling", {"FillVolume": 2.0}), domain)] == ["MoveAxis", "Dispense", "Home"]
+    assert [s for s, _ in skills_of(plan(domain, "Filling", {"FillVolume": 2.0}), domain)] == ["MoveAxis", "Dispensing", "Home"]
     with pytest.raises(NoPlan):
         plan(domain, "Filling", {"FillVolume": 2.0}, ("FillWeight",))
 
@@ -137,7 +137,7 @@ def test_without_a_scale_the_weight_cannot_be_had():
 def test_without_the_needle_in_the_vial_the_plan_fills_with_the_needle_up():
     """T12: what holds on the module carries the meaning; without it a plan is valid and wrong."""
     domain = filling(needle_in_vial=False)
-    assert [s for s, _ in skills_of(plan(domain, "Filling", {"FillVolume": 2.0}), domain)] == ["Dispense"]
+    assert [s for s, _ in skills_of(plan(domain, "Filling", {"FillVolume": 2.0}), domain)] == ["Dispensing"]
 
 
 def test_a_full_container_is_not_filled():
@@ -149,12 +149,12 @@ def test_a_full_container_is_not_filled():
 # The checker ----------------------------------------------------------------------------------
 
 DOUBLE_DOSE = {"parameters": {"Dose": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 0.5}},
-               "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Dose", "FlowRate": 1.0}},
-                           {"Dispense": {"Volume": "Dose", "FlowRate": 1.0}}, {"MoveAxis": {"Position": 0.0}, "as": "NeedleUp"}, "Weigh"]}
+               "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}},
+                           {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}}, {"MoveAxis": {"Position": 0.0}, "as": "NeedleUp"}, "Weigh"]}
 CHECKED = {"parameters": {"Volume": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 1.0}},
-           "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
+           "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}, "Weigh",
                        {"if": {"operand": "Weigh.Weight", "op": "lt", "value": 2.5},
-                        "then": [{"Dispense": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}], "else": [{"Weigh": {}, "as": "Fine"}]},
+                        "then": [{"Dispensing": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}], "else": [{"Weigh": {}, "as": "Fine"}]},
                        {"if": {"operand": "Weigh.Weight", "op": "lt", "value": 1.0}, "then": [{"Weigh": {}, "as": "Again"}]},
                        "Home"]}
 READY = {"execute": [{"parallel": [["Home"], ["Tare"]], "as": "Both"}]}
@@ -179,7 +179,7 @@ def test_a_missing_step_is_found_with_the_step_that_makes_it_hold():
     skill = load(SPECS / "filling.yaml").composites["Filling"]
     without = Composite(**{**skill.model_dump(), "execute": [n.model_dump() for n in skill.execute if getattr(n, "name", None) != "NeedleDown"]})
     (finding,) = check(domain, without)
-    assert finding.step == "Dispense" and "Position >= 40.0, but it is 0.0" in finding.what
+    assert finding.step == "Dispensing" and "Position >= 40.0, but it is 0.0" in finding.what
     assert finding.fix == ("MoveAxis(Position=40.0)",)
 
 
@@ -195,7 +195,7 @@ def test_weighing_while_the_axis_moves_is_found():
 
 BOTTOM_UP = {"parameters": {"Volume": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 1.0}},
              "execute": [{"MoveAxis": {"Position": 58.0}, "as": "NeedleDeep"},
-                         {"parallel": [[{"Dispense": {"Volume": "Volume", "FlowRate": 0.7}}],
+                         {"parallel": [[{"Dispensing": {"Volume": "Volume", "FlowRate": 0.7}}],
                                        [{"MoveAxis": {"Position": 40.0}, "as": "NeedleRise"}]], "as": "Rising"},
                          "Home", "Weigh"]}
 
@@ -212,10 +212,10 @@ def test_a_needle_that_rises_out_of_the_container_while_dosing_is_found():
     its rim is, and nothing is said."""
     above = copy.deepcopy(BOTTOM_UP)
     above["execute"][1]["parallel"][1][0]["MoveAxis"]["Position"] = 30.0
-    above["execute"][1]["parallel"][0][0]["Dispense"]["FlowRate"] = 0.5          # 2 s; the needle passes 40 mm at 1.44 s
+    above["execute"][1]["parallel"][0][0]["Dispensing"]["FlowRate"] = 0.5          # 2 s; the needle passes 40 mm at 1.44 s
     domain = filling()
     (finding,) = check(domain, Composite(**above), start={**domain.rest, **VIAL_2R})
-    assert finding.step == "Dispense" and finding.what.endswith(">= 40.0 while NeedleRise changes it")
+    assert finding.step == "Dispensing" and finding.what.endswith(">= 40.0 while NeedleRise changes it")
     assert check(domain, Composite(**above)) == []
 
 
@@ -229,7 +229,7 @@ def test_in_time_a_dose_that_is_in_before_the_needle_leaves_is_kept():
     assert check(domain, Composite(**above), start={**domain.rest, **VIAL_2R}) == []
     slow = filling()
     slow.capabilities["Positioning"].rates = {}                                     # no speed: not in time
-    assert [f.step for f in check(slow, Composite(**above), start={**slow.rest, **VIAL_2R})] == ["Dispense"]
+    assert [f.step for f in check(slow, Composite(**above), start={**slow.rest, **VIAL_2R})] == ["Dispensing"]
 
 
 def test_a_skill_takes_as_long_as_its_steps_in_time():
@@ -251,18 +251,18 @@ def test_how_deep_the_needle_is_in_the_liquid_is_kept_as_the_requirement_says():
     rise = 1000 / (math.pi * 6.35 ** 2 / 4)                                       # 31.6 mm for 1 mL
     flow = 12.5 * (math.pi * 6.35 ** 2 / 4) / 1000                               # the flow rate the axis's speed keeps up with
     tracked = {"execute": [{"MoveAxis": {"Position": 57.5}, "as": "NeedleDeep"},
-                           {"parallel": [[{"Dispense": {"Volume": 1.0, "FlowRate": round(flow, 6)}}],
+                           {"parallel": [[{"Dispensing": {"Volume": 1.0, "FlowRate": round(flow, 6)}}],
                                          [{"MoveAxis": {"Position": round(57.5 - rise, 6)}, "as": "NeedleRise"}]], "as": "Rising"},
                            "Home", "Weigh"]}
     start = {**domain.rest, **SYRINGE, CONTENT: 0.0}
     assert check(domain, Composite(**tracked), start=start, task=task, values=bounds) == []
-    deep = {"execute": [{"MoveAxis": {"Position": 57.5}, "as": "NeedleDeep"}, {"Dispense": {"Volume": 1.0, "FlowRate": 0.4}}, "Home", "Weigh"]}
+    deep = {"execute": [{"MoveAxis": {"Position": 57.5}, "as": "NeedleDeep"}, {"Dispensing": {"Volume": 1.0, "FlowRate": 0.4}}, "Home", "Weigh"]}
     (finding,) = check(domain, Composite(**deep), start=start, task=task, values=bounds)
-    assert finding.step == "Dispense" and "BottomUpFilling keeps OutletImmersion <= 3.0, but it comes to 30.076" in finding.what
+    assert finding.step == "Dispensing" and "BottomUpFilling keeps OutletImmersion <= 3.0, but it comes to 30.076" in finding.what
     fast = copy.deepcopy(tracked)
-    fast["execute"][1]["parallel"][0][0]["Dispense"]["FlowRate"] = round(flow / 2, 6)
+    fast["execute"][1]["parallel"][0][0]["Dispensing"]["FlowRate"] = round(flow / 2, 6)
     (finding,) = check(domain, Composite(**fast), start=start, task=task, values=bounds)
-    assert "OutletImmersion >= -2.0, but it comes to" in finding.what and finding.step == "Dispense"
+    assert "OutletImmersion >= -2.0, but it comes to" in finding.what and finding.step == "Dispensing"
     assert check(domain, Composite(**deep), start=start) == []                    # no requirement: nothing to keep
 
 

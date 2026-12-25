@@ -5,10 +5,7 @@ Needs the ``registration`` extra (aas-model, rdflib); skipped without it. The AA
 stand-in that records what is published; nothing here talks to the lab's.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import re
 import json
-import gzip
-from pathlib import Path
 import sys
 import threading
 import urllib.error
@@ -25,6 +22,7 @@ from modreg import model, profile as profiles                               # no
 from modreg.__main__ import main                                            # noqa: E402
 from modreg.ontology import Blueprint                                       # noqa: E402
 from modreg.service import AasServer, Refused, Registry, b64, files, send, serve   # noqa: E402
+from skill_editor import edited_skills                                      # noqa: E402
 from test_modreg_ontology import SHELL, TINY                                # noqa: E402
 
 
@@ -238,10 +236,7 @@ def test_the_skill_editor_has_the_capabilities_derived_anew(service, aas_server)
     answer = derive()
     assert [(c["idShort"], c["skill"], c.get("Availability")) for c in answer["capabilities"]] == [("Filling", "Filling", None)]
     assert answer["stored"].endswith(": ")                                     # nothing changed, nothing put
-    # Recorded before the skill was named after its capability and the AASs after their assets (21 Dec): as the editor
-    # saves it now.
-    edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1", gzip.decompress(
-        (Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8").replace('"Dispensing"', '"Filling"')))
+    edited = edited_skills()
     aas_server.items[("submodels", b64(edited["id"]))] = edited                 # as the skill editor saves it
     answer = derive()
     assert sorted((c["idShort"], c["skill"], c.get("Availability") or "") for c in answer["capabilities"]) == \
@@ -350,14 +345,14 @@ def test_the_skill_editor_has_a_flow_checked_and_a_skill_planned(service, aas_se
     status, answer = post(f"{url}/check/FillingModule", {"skill": edited})
     assert status == 200 and list(answer["skills"]) == ["Filling"]
     [finding] = answer["skills"]["Filling"]
-    assert finding["step"] == "Dispense" and finding["what"] == "needs FillingLinearAxis.Position >= 40.0, but it is 0.0"
+    assert finding["step"] == "Dispensing" and finding["what"] == "needs FillingLinearAxis.Position >= 40.0, but it is 0.0"
     assert finding["fix"] == ["MoveAxis(Position=40.0)"]
     # A skill planned and described on the server, then checked there with the others. Its values as
     # the skill editor may send them (text; one not given); what the module offers is derived anew.
     status, answer = post(f"{url}/plan/FillingModule", {"capability": "Filling", "results": ["FillWeight"], "name": "FillTwo",
                                                           "values": {"FillVolume": "2.0", "ContainerType": "vial", "GraspDiameter": None},
                                                           "write": True})
-    assert status == 200 and [s["skill"] for s in answer["steps"]] == ["MoveAxis", "Dispense", "Home", "Weigh"]
+    assert status == 200 and [s["skill"] for s in answer["steps"]] == ["MoveAxis", "Dispensing", "Home", "Weigh"]
     assert answer["name"] == "FillTwo" and answer["stored"].endswith("Skills")
     assert ("FillTwo", "AfterReconfiguration") in [(c["skill"], c.get("Availability")) for c in answer["derived"]["capabilities"]]
     # The volume it is planned for, a constant of the skill, is stated as the number it is.
@@ -427,13 +422,13 @@ def test_a_narrower_capability_is_planned_and_skills_are_checked_against_a_requi
     status, answer = post(f"{url}/plan/FillingModule", {"capability": "BottomUpFilling", "values": SYRINGE, "results": ["FillWeight"]})
     assert status == 200, answer
     assert [(s["skill"], s.get("along")) for s in answer["steps"]] == [
-        ("MoveAxis", None), ("Dispense", None), ("MoveAxis", "Dosing"), ("Home", None), ("Weigh", None)]
+        ("MoveAxis", None), ("Dispensing", None), ("MoveAxis", "Dosing"), ("Home", None), ("Weigh", None)]
     assert "parallel" in answer["flow"][1]
     # The needle at 40 mm starts 19 mm above the liquid and ends 12.6 mm in it: both bounds broken.
     status, answer = post(f"{url}/check/FillingModule", {"capability": "BottomUpFilling", "values": SYRINGE})
     assert status == 200 and [(f["step"], f["what"]) for f in answer["skills"]["Filling"]] == [
-        ("Dispense", "BottomUpFilling keeps OutletImmersion >= -2.0, but it comes to -19.0"),
-        ("Dispense", "BottomUpFilling keeps OutletImmersion <= 3.0, but it comes to 12.576")]
+        ("Dispensing", "BottomUpFilling keeps OutletImmersion >= -2.0, but it comes to -19.0"),
+        ("Dispensing", "BottomUpFilling keeps OutletImmersion <= 3.0, but it comes to 12.576")]
     assert post(f"{url}/check/FillingModule", {"capability": "Nothing", "values": {}})[0] == 422
 
 

@@ -53,7 +53,7 @@ def at(element: dict, *path: str) -> dict:
     for step in path:
         element = next(c for c in children(element) if c.get("idShort") == step)
     return element
-DWELL = "Filling.Execute.Dispense.FlowRate"
+DWELL = "Filling.Execute.Dispensing.FlowRate"
 
 
 @pytest.fixture
@@ -143,7 +143,7 @@ def test_a_parameter_changed_online_is_reported_described_and_pushed_back(module
     from modreg import model
     env = model.build(profiles.describe(st.candidate.spec, "pc", st.snapshot, st.drift))
     dispense = at(submodel(env, "Skills"), "Filling", "Start", "Steps", "Step_0002")
-    assert at(dispense, "NodeId")["value"] == "Dispense"
+    assert at(dispense, "NodeId")["value"] == "Dispensing"
     assert float(at(dispense, "Bindings", "Binding_0001", "Value")["value"]) == 2.5
     done = push(module.client, module.host, module.port, module.cand, overrides=module.overrides)
     assert done[0] == f"write {DWELL} := 1.0 (was 2.5)"
@@ -224,7 +224,7 @@ def test_a_new_module_level_skill_is_created_online_while_another_runs(module, t
     assert ua.call("Skills/DoubleDose/Start", a, 0.6) == [True, 0, pytest.approx(2.0)]
     assert ua.value("Skills/DoubleDose/Results/Weight") == pytest.approx(2.0)
     assert ua.value("Skills/DoubleDose/Parameters/Dose") == 0.6
-    assert ua.value("Skills/DoubleDose/Execute/Dispense_2/State") in DONE
+    assert ua.value("Skills/DoubleDose/Execute/Dispensing_2/State") in DONE
     # A FORTE started from the saved boot file runs the same program.
     module.client.close()
     with module.fresh(deployer.saved[0]) as (client, port):
@@ -241,7 +241,7 @@ def test_cli_pull_writes_the_aas(module, tmp_path):
     assert run.returncode == 0, run.stderr
     # The test's Modbus endpoint differs from the spec's: reported as drift, needing a restart.
     assert re.search(rf"Filling \({len(module.cand.app.fbs)} instances\), {len(module.overrides)} differences from "
-                     r"\S*cell/modules/filling\.yaml target pc", run.stdout), run.stdout
+                     r"\S*cell[\\/]modules[\\/]filling\.yaml target pc", run.stdout), run.stdout
     # What was built is the record's, outside the AAS.
     written = json.loads((tmp_path / "FillingModule.json").read_text(encoding="utf-8"))
     assert "ControlConfiguration" not in [sm["idShort"] for sm in written["submodels"]]

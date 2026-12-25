@@ -45,11 +45,11 @@ def test_a_one_name_operand_is_still_a_name():
 
 def test_linear_in_what_changes_and_nothing_else_is_refused():
     """The diameter times itself is a constant (nothing changes it); the content times itself is not."""
-    immersion = Capability("Dosing", "Dosing", "Dispense", "Pump", post=[Constraint("ContentVolume", CONTENT, parse("+= Volume"))],
+    immersion = Capability("Dosing", "Dosing", "Dispensing", "Pump", post=[Constraint("ContentVolume", CONTENT, parse("+= Volume"))],
                            invariant=[Constraint("OutletImmersion", IMMERSION, parse(f"= {DEPTH}", "Invariant"))],
                            variables={"LinearAxisPosition": AXIS, "InnerDiameter": DIAMETER, "ContentVolume": CONTENT})
     assert Domain("Filling", {"Dosing": immersion}).nonlinear() == []
-    squared = Capability("Dosing", "Dosing", "Dispense", "Pump", post=[Constraint("ContentVolume", CONTENT, parse("+= Volume"))],
+    squared = Capability("Dosing", "Dosing", "Dispensing", "Pump", post=[Constraint("ContentVolume", CONTENT, parse("+= Volume"))],
                          invariant=[Constraint("OutletImmersion", IMMERSION, parse("= ContentVolume * ContentVolume"))])
     (finding,) = Domain("Filling", {"Dosing": squared}).nonlinear()
     assert "not linear in ContentVolume" in finding
@@ -60,7 +60,7 @@ def test_a_capability_runs_as_long_as_its_rates_or_its_completion_say():
                       values={"Speed": 12.5}, post=[Constraint("Position", AXIS, parse("given"))], rates={AXIS: "Speed"})
     assert move.duration({AXIS: 10.0}, {"Position": 35.0}) == 2.0               # 25 mm at 12.5 mm/s
     assert move.duration({}, {"Position": 35.0}) is None                        # from where it is not known
-    dose = Capability("Dosing", "Dosing", "Dispense", "Pump", parameters={"Volume": Parameter(0.5, 10.0, 1.0), "FlowRate": Parameter(0.1, 5.0, 1.0)},
+    dose = Capability("Dosing", "Dosing", "Dispensing", "Pump", parameters={"Volume": Parameter(0.5, 10.0, 1.0), "FlowRate": Parameter(0.1, 5.0, 1.0)},
                       post=[Constraint("ContentVolume", CONTENT, parse("+= Volume"))], rates={CONTENT: "FlowRate"},
                       after=parse("= Volume / FlowRate"))
     assert dose.duration({CONTENT: 0.0}, {"Volume": 2.0, "FlowRate": 0.5}) == 4.0
@@ -90,13 +90,13 @@ def test_sqrt_is_a_formula_and_evaluates():
 
 def test_a_min_or_max_over_what_changes_is_linear_but_refused_in_an_invariant_that_is_watched_over_time():
     content = Constraint("ContentVolume", CONTENT, parse("+= Volume"))
-    limit = lambda where: Capability("Dosing", "Dosing", "Dispense", "Pump", post=[content], variables={"ContentVolume": CONTENT},   # noqa: E731
+    limit = lambda where: Capability("Dosing", "Dosing", "Dispensing", "Pump", post=[content], variables={"ContentVolume": CONTENT},   # noqa: E731
                                      **{where: [Constraint("OutletImmersion", IMMERSION, parse("= max(2, ContentVolume / 3)", "Invariant")
                                                            if where == "invariant" else parse("= max(2, ContentVolume / 3)", "Pre"))]})
     assert parse("= max(2, ContentVolume / 3)").operand.degree({"ContentVolume"}) == 1
     assert Domain("Filling", {"Dosing": limit("pre")}).nonlinear() == []                 # read at one instant
     (finding,) = Domain("Filling", {"Dosing": limit("invariant")}).nonlinear()           # watched over time
     assert "not linear in ContentVolume" in finding
-    constant = Capability("Dosing", "Dosing", "Dispense", "Pump", post=[content], variables={"ContentVolume": CONTENT},
+    constant = Capability("Dosing", "Dosing", "Dispensing", "Pump", post=[content], variables={"ContentVolume": CONTENT},
                           invariant=[Constraint("OutletImmersion", IMMERSION, parse("= max(2, InnerDiameter / 3) + ContentVolume", "Invariant"))])
     assert Domain("Filling", {"Dosing": constant}).nonlinear() == []                     # over constants it is allowed anywhere

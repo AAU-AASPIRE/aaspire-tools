@@ -43,7 +43,7 @@ def test_filling_from_the_bottom_is_planned_with_the_needle_rising_alongside():
         "Referencing()", "Weighing()"]
     assert steps[1].args["FlowRate"] == pytest.approx(12.5 * AREA / 1000, abs=5e-4)
     deep, rising, home, weigh = Composite(execute=flow(domain, steps)).execute
-    assert isinstance(rising, Parallel) and [[s.skill for s in b] for b in rising.branches] == [["Dispense"], ["MoveAxis"]]
+    assert isinstance(rising, Parallel) and [[s.skill for s in b] for b in rising.branches] == [["Dispensing"], ["MoveAxis"]]
     start = start_state(domain, "BottomUpFilling", values)
     assert check(domain, Composite(execute=flow(domain, steps)), start=start, task=domain.capabilities["BottomUpFilling"],
                  values=values) == []
@@ -72,8 +72,8 @@ def test_a_dose_the_pump_cannot_give_is_not_tracked_either():
 
 def test_the_checker_says_an_argument_beyond_its_range():
     domain = filling()
-    skill = Composite(execute=[{"MoveAxis": {"Position": 40.0}, "as": "In"}, {"Dispense": {"Volume": 0.25, "FlowRate": 1.0}}, "Home"])
-    assert [str(f) for f in check(domain, skill)] == ["Dispense: Volume = 0.25 is beyond its range (0.5 to 10.0)"]
+    skill = Composite(execute=[{"MoveAxis": {"Position": 40.0}, "as": "In"}, {"Dispensing": {"Volume": 0.25, "FlowRate": 1.0}}, "Home"])
+    assert [str(f) for f in check(domain, skill)] == ["Dispensing: Volume = 0.25 is beyond its range (0.5 to 10.0)"]
 
 
 def test_a_station_raised_too_high_cannot_fill_from_the_bottom():

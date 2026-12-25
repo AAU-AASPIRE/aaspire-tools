@@ -18,7 +18,7 @@ from modsync.desired import read, reconfigure, record                        # n
 from test_modsync_desired import aas, wanting                                # noqa: E402
 from test_modsync_live import module                                         # noqa: E402, F401  (the fixture)
 
-DISPENSE = {"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}
+DISPENSE = {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}
 
 
 def seen(states: list, state: int, within: float = 3.0) -> bool:
@@ -38,7 +38,7 @@ def flow_spec() -> ModuleSpec:
         "parameters": {"Volume": volume}, "results": {"Weight": "Weigh.Weight"}, "stop": ["Home"],
         "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, DISPENSE, "Weigh",
                     {"if": {"operand": "Weigh.Weight", "op": "lt", "value": 2.5},
-                     "then": [{"Dispense": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}], "else": [{"Weigh": {}, "as": "Fine"}],
+                     "then": [{"Dispensing": {"Volume": 0.5, "FlowRate": 1.0}, "as": "TopUp"}], "else": [{"Weigh": {}, "as": "Fine"}],
                      "as": "Light"},
                     {"if": {"operand": "Weigh.Weight", "op": "lt", "value": 1.0}, "then": [{"Weigh": {}, "as": "Again"}],
                      "as": "Empty"},

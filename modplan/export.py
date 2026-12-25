@@ -10,7 +10,7 @@ actions and the tasks and methods GTPyhop uses, so a planner decomposes and inse
 **The domain** is the module's: an action per capability of a component, its preconditions what its
 Pre says, its effects what its Post says. A property with truth values is a predicate, one with
 numbers a function; a value measured is the predicate ``known_<property>``. An action takes the
-parameters its constraints name (MoveAxis the Position it is given, Dispense the Volume it adds) as
+parameters its constraints name (MoveAxis the Position it is given, Dispensing the Volume it adds) as
 objects of the type ``value``, each with its ``amount``, within the parameter's range.
 
 **The problem** is the requirement's: the values a parameter may take as objects (where a property

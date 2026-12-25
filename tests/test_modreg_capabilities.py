@@ -96,7 +96,7 @@ def test_each_component_has_the_capabilities_its_primitives_realize_in_its_own_a
     # Realized by the pump's primitive, in the pump's AAS.
     (realized,) = [r for r in children(at(dosing, "CapabilityRelations")) if r["idShort"] == "RealizedBy"]
     skill = resolve(filling, realized["second"])
-    assert skill["idShort"] == "Dispense" and realized["second"]["keys"][0]["value"].endswith("FillingPump/submodels/Skills")
+    assert skill["idShort"] == "Dispensing" and realized["second"]["keys"][0]["value"].endswith("FillingPump/submodels/Skills")
 
 
 def test_an_offered_capability_is_composed_of_what_its_skills_steps_realize(filling):
@@ -180,7 +180,7 @@ def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capabil
 
 def test_a_condition_on_a_state_no_item_publishes_is_refused():
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
-    data["skills"]["Dispense"]["capability"]["precondition"] = {"Scale.Tared": "= true"}
+    data["skills"]["Dispensing"]["capability"]["precondition"] = {"Scale.Tared": "= true"}
     with pytest.raises(ValueError, match="Scale publishes no Tared"):
         profiles.describe(ModuleSpec.model_validate(data), "pi")
     spec = load(SPECS / "filling.yaml")

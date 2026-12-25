@@ -66,7 +66,7 @@ def test_the_domain_read_is_the_one_the_design_states(domain):
 def test_the_planner_composes_dispensing_from_the_aas(domain):
     steps = plan(domain, "Filling", {"FillVolume": 2.0}, ("FillWeight",))
     assert [(domain.capabilities[s.capability].skill, s.args) for s in steps] == [
-        ("MoveAxis", {"Position": 40.0}), ("Dispense", {"FlowRate": 1.0, "Volume": 2.0}), ("Home", {}), ("Weigh", {})]
+        ("MoveAxis", {"Position": 40.0}), ("Dispensing", {"FlowRate": 1.0, "Volume": 2.0}), ("Home", {}), ("Weigh", {})]
     assert sorted(s.capability for s in reach(domain, list(domain.rest.items()))) == ["Referencing", "Taring"]
 
 

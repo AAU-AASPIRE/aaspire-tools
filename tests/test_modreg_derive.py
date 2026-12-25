@@ -49,7 +49,7 @@ def test_what_is_derived_is_what_the_modules_offered_before(name):
 def test_a_skill_described_but_not_built_is_offered_after_a_reconfiguration():
     """DoubleDose is described in the Skills submodel, not built (Deployment Described): no block of
     the program carries it out, so it offers Filling only once it is built. Its parameter Dose states
-    no meaning; it hands its value to Dispense's Volume, which means FillVolume, so the offer has
+    no meaning; it hands its value to Dispensing's Volume, which means FillVolume, so the offer has
     that range."""
     module, *components = lean(composed().spec)
     skills = next(s for s in module["submodels"] if s["idShort"] == "Skills")
@@ -136,13 +136,13 @@ def test_a_flow_offers_what_its_steps_on_every_path_contribute():
     """Rule set 2: a step in a parallel branch runs whenever the skill succeeds, so its capability
     is offered; one inside a decision may not run, so it is not."""
     from test_modsync_flow import composed
-    parallel = composed([{"parallel": [["Home"], [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}]], "as": "AtOnce"}, "Weigh"])
+    parallel = composed([{"parallel": [["Home"], [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}]], "as": "AtOnce"}, "Weigh"])
     found = {(o.skill_name, o.name): o for o in offers(project(lean(parallel), structure=False))}
     assert ("Flow", "Filling") in found
     (volume,) = found["Flow", "Filling"].properties
     assert (volume.minimum, volume.maximum) == ("0.5", "5.0")
     maybe = composed(["Weigh", {"if": {"operand": "Weigh.Weight", "op": "lt", "value": 0.1},
-                                "then": [{"Dispense": {"Volume": "Volume", "FlowRate": 1.0}}], "as": "Empty"}])
+                                "then": [{"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}}], "as": "Empty"}])
     assert ("Flow", "Filling") not in {(o.skill_name, o.name) for o in offers(project(lean(maybe), structure=False))}
 
 

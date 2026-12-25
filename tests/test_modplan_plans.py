@@ -9,7 +9,7 @@ unless the planner is meant to.
 
 **Where the execution model differs by design.** One rule, the specification's 5.7: an explicit Duration wins over the time the End
 effects' Rates imply (the old form took the longer of the two). `Capability.stated` marks a Duration read from the execution model. On
-the four modules of the line they do not differ: where both exist (Dispense: `after: Volume / FlowRate`, the rate FlowRate of
+the four modules of the line they do not differ: where both exist (Dispensing: `after: Volume / FlowRate`, the rate FlowRate of
 ContentVolume) they give the same time, so every plan and timing is as recorded.
 """
 from __future__ import annotations
@@ -237,9 +237,9 @@ def dosing_duration(domain: Domain, volume: float = 2.0, flow: float = 1.0) -> f
 
 
 def with_after(after: str) -> Domain:
-    """The filling module read with Dispense's Completion After changed."""
+    """The filling module read with Dispensing's Completion After changed."""
     spec = load(SPECS / "filling.yaml")
-    spec = spec.model_copy(update={"skills": {**spec.skills, "Dispense": spec.skills["Dispense"].model_copy(update={"after": after})}})
+    spec = spec.model_copy(update={"skills": {**spec.skills, "Dispensing": spec.skills["Dispensing"].model_copy(update={"after": after})}})
     envs = [model.build(p) for p in profiles.describe_all(spec, next(iter(spec.targets)))]
     return read(envs[0], envs[1:])
 

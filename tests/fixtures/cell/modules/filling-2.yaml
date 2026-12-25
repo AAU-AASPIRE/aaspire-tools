@@ -85,7 +85,7 @@ skills:
     capability:
       values: {NestPosition: {value: 70.0, unit: mm}, BottomClearance: {value: 1.0, unit: mm}}
       invariant: {LinearAxis.Position: "<= NestPosition - InnerBottomHeight - BottomClearance"}
-  Dispense:
+  Dispensing:
     description: Dispense a volume at the station's flow rate (open loop, by time, until a pump is wired)
     equipment: Pump
     command: Run
@@ -140,7 +140,7 @@ composites:
     # The flow rate is the station's: a constant of the step, changed by reconfiguration. The needle goes back
     # up by homing, so every cycle starts from the switch again.
     execute: [{MoveAxis: {Position: InsertPosition}, as: NeedleDown},
-              {Dispense: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
+              {Dispensing: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
     stop: [Home]                     # after an interruption the switch is what is certain
     results: {Weight: Weigh.Weight}
 
@@ -160,7 +160,7 @@ points:
 
 # What the module offers to a product's processes: its AAS's Capability Description (IDTA 02020,
 # role Offered). Which capability a skill offers and the properties its parameters set are derived
-# from the skills (modreg.derive: Filling runs Dispense, which contributes Filling; its Volume
+# from the skills (modreg.derive: Filling runs Dispensing, which contributes Filling; its Volume
 # means FillVolume, so its limits are the offered range). Stated here are the facts of the machine
 # no skill sets. Meanings default to https://smartproductionlab.aau.dk/semantics/<Name>. The values
 # are illustrative (as the vial filling station of the process planner's pharma example) until the

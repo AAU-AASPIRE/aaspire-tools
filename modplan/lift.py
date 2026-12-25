@@ -51,7 +51,7 @@ def names(domain: Domain, steps: list[Planned]) -> list[str]:
 
 
 def named(domain: Domain, steps: list[Planned]) -> list[list[str]]:
-    """The names of each step's parts, the step first: ``Dispense``, then ``Dispense_2``."""
+    """The names of each step's parts, the step first: ``Dispensing``, then ``Dispensing_2``."""
     seen: dict[str, int] = {}
     found = []
     for step in steps:

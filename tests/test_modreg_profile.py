@@ -322,7 +322,7 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert float(volume["value"]) == 1.0 and {q["type"]: q["value"] for q in volume["qualifiers"]}["Unit"] == "mL"
     assert weight["embeddedDataSpecifications"][0]["dataSpecificationContent"]["unit"] == "g"
     steps = children(at(dispensing, "Start", "Steps"))
-    assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in steps] == ["Tare", "MoveAxis", "Dispense", "Home", "Weigh"]
+    assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in steps] == ["Tare", "MoveAxis", "Dispensing", "Home", "Weigh"]
     dispense = steps[2]
     handed = {at(b, "Name")["value"]: b for b in children(at(dispense, "Bindings"))}
     assert list(handed) == ["Volume", "FlowRate"]
@@ -336,7 +336,7 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     assert resolve(envs, at(given, "ResultReference")["value"])["idShort"] == "Weight"
     assert at(given, "ResultReference")["value"]["keys"][0]["value"].endswith("FillingScale/submodels/Skills")
     # The step's skill takes what it is handed under the same name.
-    pump = at(submodel(found["FillingPump"], "Skills"), "Dispense")
+    pump = at(submodel(found["FillingPump"], "Skills"), "Dispensing")
     assert variables(at(pump, "Start", "Start"), "inputVariables") == ["Session", "Volume", "FlowRate"]
     # Its Duration (ARSO 0.15) is the formula over its Start's inputs, its Arguments RelationshipElements to them.
     duration = at(pump, "Duration", "Formula")
@@ -376,21 +376,21 @@ def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_
 
 def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
     data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
-    data["skills"]["Dispense"]["offered"] = False
+    data["skills"]["Dispensing"]["offered"] = False
     found = described(ModuleSpec.model_validate(data))
-    pump = at(submodel(found["FillingPump"], "Skills"), "Dispense")
+    pump = at(submodel(found["FillingPump"], "Skills"), "Dispensing")
     # Nothing has to hold for it, so it has no Conditions; a time ends it (its Duration, ARSO 0.15).
     assert names(pump) == ["Start", "Duration"] and names(at(pump, "Start")) == ["Start"]
-    assert ids(pump)[1:] == [f"{BASE}/skill/Primitive", f"{BASE}/skills/Dispense"]   # its kind and its type
+    assert ids(pump)[1:] == [f"{BASE}/skill/Primitive", f"{BASE}/skills/Dispensing"]   # its kind and its type
     assert variables(at(pump, "Start", "Start"), "inputVariables") == ["Session", "Volume", "FlowRate"]
     actions = at(submodel(found["FillingModule"], "AssetInterfacesDescription"), "interface_opcua", "InteractionMetadata", "actions")
-    assert not [a for a in names(actions) if a.startswith("Dispense_")]
+    assert not [a for a in names(actions) if a.startswith("Dispensing_")]
     # It still runs as a step, and the block that is that step is known.
     step = children(at(submodel(found["FillingModule"], "Skills"), "Filling", "Start", "Steps"))[2]
     assert resolve(list(found.values()), at(step, "Skill")["value"]) is pump
     assert "ControlConfiguration" not in names({"submodelElements": found["FillingModule"]["submodels"]})
     instances = at(record(ModuleSpec.model_validate(data)), "Instances")
-    assert "Dispense" not in names(instances) and "Filling_Execute_Dispense" in names(instances)
+    assert "Dispensing" not in names(instances) and "Filling_Execute_Dispensing" in names(instances)
 
 
 def test_steps_publish_like_skills_where_the_program_puts_them():
@@ -417,7 +417,7 @@ def test_steps_publish_like_skills_where_the_program_puts_them():
     assert at(control, "FBType")["value"] == "modlib::SKILL_Core" and resolve(env, at(control, "Skill")["value"]) is dispensing
     assert at(instances["MoveAxis"], "Skill")["value"]["keys"][0]["value"] == f"{BASE}/aas/FillingLinearAxis/submodels/Skills"
     assert "TypeHash" not in names(control)                       # only a module that was read has it
-    assert at(properties, "Filling_Execute_Dispense_Parameter_FlowRate", "unit")["value"] == "mL/s"
+    assert at(properties, "Filling_Execute_Dispensing_Parameter_FlowRate", "unit")["value"] == "mL/s"
     assert at(properties, "Filling_Execute_Weigh_Result_Weight", "unit")["value"] == "g"
     assert at(properties, "Filling_Stopping_Home_ErrorID", "forms", "href")["value"].endswith(
         "/1:Filling/1:Stopping/1:Home/1:ErrorID")

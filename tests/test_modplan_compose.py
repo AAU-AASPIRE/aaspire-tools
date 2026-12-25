@@ -34,7 +34,7 @@ def test_a_planned_skill_is_described_as_the_editor_saves_one(delivered):
     assert at(skill, "Deployment")["value"] == "Described" and at(skill, "Start", "InterfaceReference") is None
     made = described(composed.module, components).composites["PlannedFilling"]
     assert [(s.name, s.skill, s.bind) for s in made.execute] == [
-        ("MoveAxis", "MoveAxis", {"Position": 40.0}), ("Dispense", "Dispense", {"FlowRate": 1.0, "Volume": 2.0}),
+        ("MoveAxis", "MoveAxis", {"Position": 40.0}), ("Dispensing", "Dispensing", {"FlowRate": 1.0, "Volume": 2.0}),
         ("Home", "Home", {}), ("Weigh", "Weigh", {})]
     assert made.results == {"FillWeight": "Weigh.Weight"}                   # what the scale measured
     assert [s.skill for s in made.stop] == ["Home"]                          # stopped as the module's skills are
@@ -64,7 +64,7 @@ def test_filling_from_the_bottom_is_planned_from_the_aas_and_offered_after_a_rec
     deep, rising, home, weigh = made.execute
     assert (deep.skill, deep.bind) == ("MoveAxis", {"Position": 57.5})
     assert [[(s.skill, s.bind) for s in b] for b in rising.branches] == [
-        [("Dispense", {"FlowRate": 0.396, "Volume": 1.0})], [("MoveAxis", {"Position": 25.934})]]
+        [("Dispensing", {"FlowRate": 0.396, "Volume": 1.0})], [("MoveAxis", {"Position": 25.934})]]
     skill = at(submodel(composed.module, "Skills"), "FillSyringe")
     assert any(k["value"].endswith("/semantics/BottomUpFilling") for ref in skill["supplementalSemanticIds"] for k in ref["keys"])
     offered = capabilities(composed.module, components)

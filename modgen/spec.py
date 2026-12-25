@@ -572,7 +572,7 @@ class Composite(Model):
     offered: bool = True
     modes: list[MODE] = Field(default_factory=lambda: list(MODES), min_length=1)   # the unit modes a client may start it in
     # The capability class (the lab's vocabulary) it is written for, when narrower than what its
-    # steps contribute: BottomUpFilling, where its Dispense step alone contributes Filling.
+    # steps contribute: BottomUpFilling, where its Dispensing step alone contributes Filling.
     capability: str | None = Field(default=None, pattern=IDENT)
 
     @field_validator("execute", "stop", mode="before")

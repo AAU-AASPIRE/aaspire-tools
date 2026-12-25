@@ -3,7 +3,6 @@ describes, without its module spec.
 
     python -m pytest tests/test_modsync_desired_live.py --module-forte-exe ../forte-runtime/fbe/build/modules-win/output/bin/forte.exe
 """
-import re
 import copy
 import time
 from types import SimpleNamespace
@@ -18,6 +17,7 @@ from modgen.library import ERRORS, SKILL_STATES, STATES                      # n
 from modsync.desired import at, instances, read, reconfigure, record, submodel   # noqa: E402
 from modsync.project import write_project                                    # noqa: E402
 from modsync.sync import Refused, inspect                                    # noqa: E402
+from skill_editor import edited_skills                                       # noqa: E402
 from test_modsync import composed                                            # noqa: E402
 from test_modsync_desired import aas, wanting                                # noqa: E402
 from test_modsync_live import module                                         # noqa: E402, F401  (the fixture)
@@ -75,7 +75,7 @@ def test_a_skill_described_in_the_aas_is_created_while_another_runs(module, tmp_
     # What was built is recorded, with the hashes of this FORTE, and holds when read again.
     recorded, config = record(wanted, after, done, "changeover to two doses")
     built = {path: digest for path, _, digest in instances(config)}
-    assert built["DoubleDose.Execute.Dispense_2"].startswith("v2:SHA3-512:")
+    assert built["DoubleDose.Execute.Dispensing_2"].startswith("v2:SHA3-512:")
     assert read(module.client, module.host, module.port, recorded, components, record_=config).differences.empty
     # The IDE project of what runs has the new skill, and deploys exactly the program that runs.
     status = inspect(module.client, module.host, module.port, [module.cand])
@@ -98,13 +98,9 @@ def test_a_skill_from_the_skill_editor_is_built_recorded_and_reached_through_its
     """A skill the web UI's skill editor saved (DoubleDose, two doses, in tests/data/FillingSkills-edited.json.gz; the
     module's other skills there are October's) is built on FORTE; recorded, the AAS says how the new skill is called and watched, and a
     client that only follows the AAS runs it."""
-    import gzip
-    import json
-    from pathlib import Path
     ua, a = module.ua, "agent"
     delivered, components = aas(module.cand.spec, "pc")
-    edited = json.loads(re.sub(r"(Filling(?:Module|LinearAxis|Pump|Scale))AAS", r"\1",   # recorded before 21 Dec's names
-                        gzip.decompress((Path(__file__).parent / "data" / "FillingSkills-edited.json.gz").read_bytes()).decode("utf-8")))
+    edited = edited_skills()
     submodel(delivered, "Skills")["submodelElements"].append(at(edited, "DoubleDose"))
     done, after = reconfigure(module.client, module.host, module.port, delivered, components)
     assert done[0].startswith("create DoubleDose: "), done
@@ -131,7 +127,7 @@ def test_a_skill_from_the_skill_editor_is_built_recorded_and_reached_through_its
     assert ua.call(start, a, 6.0)[:2] == [False, ERRORS["OutOfRange"]]        # the editor set the largest volume to 5 mL
     assert ua.call(start, a, 0.6) == [True, 0, pytest.approx(2.0)]
     ua.expect(state, SKILL_STATES["Succeeded"], timeout=1)
-    assert ua.value("Skills/DoubleDose/Execute/Dispense_2/State") in (SKILL_STATES["Succeeded"], SKILL_STATES["Idle"])
+    assert ua.value("Skills/DoubleDose/Execute/Dispensing_2/State") in (SKILL_STATES["Succeeded"], SKILL_STATES["Idle"])
     assert read(module.client, module.host, module.port, recorded, components).differences.empty
 
 
@@ -149,7 +145,7 @@ def test_a_limit_and_a_constant_changed_in_the_aas_hold_at_the_next_start(module
         reconfigure(module.client, module.host, module.port, wanted, components)
     assert ua.call("Occupation/Release", a) == [True, 0]
     done, after = reconfigure(module.client, module.host, module.port, wanted, components)
-    assert done[:2] == ["write Filling.Execute.Dispense.FlowRate := 2.0 (was 1.0)",
+    assert done[:2] == ["write Filling.Execute.Dispensing.FlowRate := 2.0 (was 1.0)",
                         "write Filling.Volume.Upper := 8.0 (was 10.0)"]
     assert after.differences.empty
 

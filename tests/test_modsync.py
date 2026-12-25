@@ -126,8 +126,8 @@ def filling(target="pi") -> Candidate:
 # A new module level skill composed of the filling module's primitives: two doses.
 DOUBLE_DOSE = {"description": "Needle down, two doses, needle up, weigh",
                "parameters": {"Dose": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 0.5}},
-               "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispense": {"Volume": "Dose", "FlowRate": 1.0}},
-                           {"Dispense": {"Volume": "Dose", "FlowRate": 1.0}},
+               "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}},
+                           {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}},
                            {"MoveAxis": {"Position": 0.0}, "as": "NeedleUp"}, "Weigh"],
                "stop": ["Home"], "results": {"Weight": "Weigh.Weight"}}
 
@@ -170,7 +170,7 @@ def test_a_module_running_its_spec_is_identified_and_in_sync():
     assert (st.candidate.spec.module, st.candidate.target, st.distance) == ("Filling", "pi", 0)
     assert st.identified and st.drift.empty, st.drift.lines()
     assert "START" not in st.snapshot.fbs                       # the resource's own block
-    assert st.snapshot.hashes["filling::SK_Dispense"].startswith("v2:SHA3-512:")
+    assert st.snapshot.hashes["filling::SK_Dispensing"].startswith("v2:SHA3-512:")
 
 
 def test_other_programs_are_not_taken_for_a_module():
@@ -186,13 +186,13 @@ def test_other_programs_are_not_taken_for_a_module():
 
 def test_a_changed_skill_parameter_is_drift_pushed_online_and_saved():
     forte = FakeForte(filling())
-    forte.values["Filling.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling.Execute.Dispensing.FlowRate"] = "2.5"
     st = status(forte)
-    assert st.drift.values == {"Filling.Execute.Dispense.FlowRate": ("1.0", "2.5")}
+    assert st.drift.values == {"Filling.Execute.Dispensing.FlowRate": ("1.0", "2.5")}
     assert not st.drift.restart
     deployer = Recorder()
     done = push(forte, "pi", 61499, filling(), deployer)
-    assert forte.writes == [("Filling.Execute.Dispense.FlowRate", "1.0")]
+    assert forte.writes == [("Filling.Execute.Dispensing.FlowRate", "1.0")]
     assert deployer.saved == [booted(filling())] and not deployer.restarted
     assert "boot file saved" in done
     assert status(forte).drift.empty
@@ -202,10 +202,10 @@ def test_values_read_at_init_and_structure_need_a_restart():
     forte = FakeForte(filling())
     forte.values["MoveAxis.UaPath"] = "/Skills/Other"
     assert status(forte).drift.restart and not status(forte).drift.structural
-    forte.connections.discard(("Filling.Execute.Dispense.SUCCESS", "Filling.Execute.Home.START"))
+    forte.connections.discard(("Filling.Execute.Dispensing.SUCCESS", "Filling.Execute.Home.START"))
     drift = status(forte).drift
     assert drift.structural
-    assert drift.missing_connections == [("Filling.Execute.Dispense.SUCCESS", "Filling.Execute.Home.START")]
+    assert drift.missing_connections == [("Filling.Execute.Dispensing.SUCCESS", "Filling.Execute.Home.START")]
     with pytest.raises(Refused, match="deployer"):
         push(forte, "pi", 61499, filling())
     assert push(forte, "pi", 61499, filling(), dry_run=True)[0].startswith("redeploy: ")
@@ -217,7 +217,7 @@ def test_values_read_at_init_and_structure_need_a_restart():
 @pytest.mark.parametrize("state, occupied", [("Execute", False), ("Idle", True)])
 def test_push_leaves_a_busy_module_alone_unless_forced(state, occupied):
     forte = FakeForte(filling(), state=state, occupied=occupied)
-    forte.values["Filling.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling.Execute.Dispensing.FlowRate"] = "2.5"
     with pytest.raises(Refused, match="stop and release"):
         push(forte, "pi", 61499, filling(), Recorder())
     assert not forte.writes
@@ -253,12 +253,12 @@ def test_a_new_module_level_skill_is_created_online_while_the_module_runs():
 
 def test_a_program_inside_its_applications_container_is_read_and_changed_inside_it():
     forte = inside(FakeForte(filling()), "Filling_pi")
-    forte.values["Filling_pi.Filling.Execute.Dispense.FlowRate"] = "2.5"
+    forte.values["Filling_pi.Filling.Execute.Dispensing.FlowRate"] = "2.5"
     st = inspect(forte, "pi", 61499, [filling()])
     assert st.snapshot.container == "Filling_pi" and "Filling.Control" in st.snapshot.fbs
-    assert st.drift.values == {"Filling.Execute.Dispense.FlowRate": ("1.0", "2.5")} and not st.drift.restart
+    assert st.drift.values == {"Filling.Execute.Dispensing.FlowRate": ("1.0", "2.5")} and not st.drift.restart
     push(forte, "pi", 61499, filling(), Recorder())                       # guarded: reads the state inside
-    assert forte.writes == [("Filling_pi.Filling.Execute.Dispense.FlowRate", "1.0")]
+    assert forte.writes == [("Filling_pi.Filling.Execute.Dispensing.FlowRate", "1.0")]
     new = composed()
     push(forte, "pi", 61499, new, Recorder())
     assert set(forte.fbs) == {f"Filling_pi.{n}" for n in new.app.fbs}
@@ -372,7 +372,7 @@ def test_watch_reports_a_module_when_it_comes_online_and_when_it_changes(monkeyp
 
     def changed(st):
         seen.append(st.drift.size())
-        forte.values["Filling.Execute.Dispense.FlowRate"] = "3.0"   # changed online after the first report
+        forte.values["Filling.Execute.Dispensing.FlowRate"] = "3.0"   # changed online after the first report
     watch({("pi", 61499): candidates([FILLING])}, changed, interval=0, rounds=4, log=log.append)
     assert log == ["pi:61499: offline (ConnectionRefusedError)"]
     assert seen == [0, 1]                  # online in sync, then the change; the unchanged round is quiet
