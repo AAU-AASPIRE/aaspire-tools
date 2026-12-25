@@ -1,7 +1,7 @@
 """How long a skill is expected to take, from the module spec: an expression over the skill's own parameters, in
 seconds (``Volume / FlowRate + 6.6`` for a filling), which the module's AAS carries (``ExpectedDuration``) and an
 agent evaluates for the values a step asks for (``evaluate``). The model is static and the value is the
-agent's: a station quotes it for the step at hand (the user, 17 Dec 2026).
+agent's: a module quotes it for the step at hand (the user, 17 Dec 2026).
 
 A primitive takes:
 

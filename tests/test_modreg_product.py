@@ -83,7 +83,7 @@ def bottle() -> Product:
         ProcessReference=ps.ProcessReference(value=own("ProcessParameters", (SMC, "Processes"), (SMC, "Filling"))),
         Resource=ps.Resource(value=ref(("AssetAdministrationShell", resource))), SkillId=ps.SkillId(value="Filling"),
         Skill=ps.Skill(value=ref(("Submodel", f"{resource}/submodels/Skills"), (SMC, "Filling"))),
-        ExecutionMode=ps.ExecutionMode(value="station"),
+        ExecutionMode=ps.ExecutionMode(value="module"),
         Bindings=ps.Bindings(Binding={"Binding_0000": ps.Binding(
             Name=ps.Name(value="Volume"), Value=ps.Value(value=""),
             SourceAas=ps.SourceAas(value=ref(("AssetAdministrationShell", "{aas_id}"))),
@@ -164,7 +164,7 @@ def test_the_aas_of_a_product_is_what_the_planner_reads(profile):
 @pytest.mark.parametrize("change, told", [
     (lambda p: p["production_sequence"]["Steps"]["Step"]["Step_0000"].pop("NodeId"), "NodeId"),
     (lambda p: p["process_parameters"]["Processes"]["Process"]["Filling"].pop("PlannedProcessTime"), "PlannedProcessTime"),
-    (lambda p: p["production_sequence"]["Steps"]["Step"]["Step_0000"].update(Station={"value": "Filling"}), "Station"),
+    (lambda p: p["production_sequence"]["Steps"]["Step"]["Step_0000"].update(Module={"value": "Filling"}), "Module"),
     (lambda p: p.update(skills={}), "skills"),
 ])
 def test_what_is_not_a_product_is_refused(profile, change, told):
@@ -199,14 +199,14 @@ def node(order: int, kind: str, name: str, *more: dict) -> dict:
 
 def saved_plan() -> dict:
     """A Production Sequence 2.0 with a node of every kind, in the shape the planner saves."""
-    product, station = ("AssetAdministrationShell", f"{BASE}/demo/aas/vial"), ("AssetAdministrationShell", f"{BASE}/demo/aas/filling-station")
+    product, module = ("AssetAdministrationShell", f"{BASE}/demo/aas/vial"), ("AssetAdministrationShell", f"{BASE}/demo/aas/filling-module")
     parameters, called = ("Submodel", f"{BASE}/demo/sm/vial/parameters"), ("Submodel", f"{BASE}/sm/process-plan/abc/subprocess/1")
     filling = node(
         0, "step", "Filling", r("ProcessOwner", product), r("ProcessReference", parameters, (SMC, "Processes"), (SMC, "Process_0")),
         c("RequiredCapabilities", [r("RequiredCapability_0000", ("Submodel", f"{BASE}/demo/sm/vial/capabilities"), (SMC, "Capabilities"),
                                      (SMC, "Filling_1"), ("Capability", "Capability"), concept="RequiredCapability")]),
-        r("Resource", station), p("SkillId", "Filling_vial"), r("Skill", ("Submodel", f"{BASE}/demo/sm/filling-station/skills"), (SMC, "Filling_vial")),
-        p("ExecutionMode", "station"),
+        r("Resource", module), p("SkillId", "Filling_vial"), r("Skill", ("Submodel", f"{BASE}/demo/sm/filling-module/skills"), (SMC, "Filling_vial")),
+        p("ExecutionMode", "module"),
         c("Bindings", [c("Binding_0000", [p("Name", "ContainerType"), p("Value", ""), r("SourceAas", product),
                                           r("SourceElement", parameters, (SMC, "Processes"), (SMC, "Process_0"), (SMC, "ProductParameters"),
                                             ("Property", "ContainerType"))], "Binding"),
@@ -265,7 +265,7 @@ def test_a_plan_the_planner_saved_reads_into_the_classes():
     assert [(s.Kind.value, s.Name.value) for s in steps.values()] == [
         ("step", "Filling"), ("conditional", "Every fifth"), ("parallel", "Assemblies"), ("call", "Pack")]
     filling = steps["Step_0000"]
-    assert filling.Skill.value.key[-1].value == "Filling_vial" and filling.Resource.value.key[0].value.endswith("/filling-station")
+    assert filling.Skill.value.key[-1].value == "Filling_vial" and filling.Resource.value.key[0].value.endswith("/filling-module")
     assert {b.Name.value: b.Value.value for b in filling.Bindings.Binding.values()} == {"ContainerType": "", "FillVolume": "0.5"}
     assert filling.Bindings.Binding["Binding_0000"].SourceElement.value.key[-1].value == "ContainerType"
     assert list(filling.RequiredCapabilities.RequiredCapability) == ["RequiredCapability_0000"]

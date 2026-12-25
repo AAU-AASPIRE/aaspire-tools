@@ -4,7 +4,7 @@ time, as a coordinate's absolute position read through the frame chain (``lab:Ab
 and written into the plan as a parameter of the action; the tree sends the plan's value in place of the operand
 (bt-controller's Skill ``parameters``).
 
-Everything else the tree evaluates itself (the unit's state, a requirement, a station property), so it is not resolved here.
+Everything else the tree evaluates itself (the unit's state, a requirement, a module property), so it is not resolved here.
 Resolving needs the AASs of what the action is bound to: the module's, those of the subjects the frames pass through (the
 shuttle holding the unit, its table), and, where such a formula also reads the unit's state, the product's: the unit's
 variable as the product states it (its Initial, as the vial's RimHeight, a constant of the product; 12-15).

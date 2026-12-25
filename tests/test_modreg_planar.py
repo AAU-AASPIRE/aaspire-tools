@@ -118,21 +118,21 @@ def test_the_table_is_read_from_the_controller(controller):
     asyncio.run(_serving(ctl, server, _layout(endpoint)))
 
 
-def test_the_line_runs_to_the_stations_its_aass_say(controllers):
+def test_the_line_runs_to_the_docks_its_aass_say(controllers):
     """H5: the planar controller's line scenario (product agents taking shuttles through Infeed,
-    Filling, Stoppering, Capping, Outfeed) with each station where the AASs of the line and its
-    modules put it, in the table's frame, instead of the scenario's own STATIONS."""
+    Filling, Stoppering, Capping, Outfeed) with each dock where the AASs of the line and its
+    modules put it, in the table's frame, instead of the scenario's own."""
     import inspect
     from line_scenario import run_line, summary
     if "places" not in inspect.signature(run_line).parameters:
-        pytest.skip("the planar controller in the submodule takes no stations from outside yet")
+        pytest.skip("the planar controller in the submodule takes no docks from outside yet")
     from conftest import EXAMPLES, need_line
     need_line()
     sys.path.insert(0, str(EXAMPLES))
     try:
         import example_line
         resources, _ = example_line.build()
-        places = example_line.stations([example_line.table(), example_line.line(resources), *resources.values()])
+        places = example_line.docks([example_line.table(), example_line.line(resources), *resources.values()])
     finally:
         sys.path.remove(str(EXAMPLES))
     # Three xbots on the flyway centres of the left column, fast moves: as the scenario's own test.
@@ -148,7 +148,7 @@ def test_the_line_runs_to_the_stations_its_aass_say(controllers):
     report = found["report"]
     assert not report.problems, summary(report)
     assert [p.outcome for p in report.products] == ["finished"] * 4
-    assert {station for p in report.products for station, _ in p.steps} == set(places)
+    assert {dock for p in report.products for dock, _ in p.steps} == set(places)
 
 
 async def _serving(ctl, server, work):

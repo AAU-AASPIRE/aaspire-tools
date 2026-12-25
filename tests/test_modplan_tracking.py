@@ -76,7 +76,7 @@ def test_the_checker_says_an_argument_beyond_its_range():
     assert [str(f) for f in check(domain, skill)] == ["Dispensing: Volume = 0.25 is beyond its range (0.5 to 10.0)"]
 
 
-def test_a_station_raised_too_high_cannot_fill_from_the_bottom():
+def test_a_module_raised_too_high_cannot_fill_from_the_bottom():
     """Raised by 5 mm, the barrel's bottom is 64 mm down and the axis reaches 60: the needle cannot get
     within 2 mm of the bottom, so there is no plan (Q4b: the module does not offer it there)."""
     base = filling()

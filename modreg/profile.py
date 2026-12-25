@@ -110,8 +110,8 @@ OCCUPIED = "https://w3id.org/2026/apex/semantic/state/occupied"
 # The PackML unit mode the module is in (ISA-TR88.00.02): a client's Start is refused outside a skill's modes.
 UNIT_MODE = "https://w3id.org/2026/apex/semantic/state/mode"
 UNIT_MODES = "1 Production, 2 Maintenance, 3 Manual"
-# The module's state and unit mode are written to their series by name, in capitals, as the stations of
-# aas-model write theirs ("EXECUTE"): readable in the series, and the same for every resource (the BT's
+# The module's state and unit mode are written to their series by name, in capitals, as aas-model's
+# modules write theirs ("EXECUTE"): readable in the series, and the same for every resource (the BT's
 # Operational is "execute"). The module itself publishes the number (PackTags' StateCurrent and
 # UnitModeCurrent numbering); the mapping names it, an unknown number written as it is.
 PACKML_STATE_NAMES = {0: "UNDEFINED", 1: "CLEARING", 2: "STOPPED", 3: "STARTING", 4: "IDLE", 5: "SUSPENDED",
@@ -121,7 +121,7 @@ PACKML_STATE_NAMES = {0: "UNDEFINED", 1: "CLEARING", 2: "STOPPED", 3: "STARTING"
 UNIT_MODE_NAMES = {0: "INVALID", 1: "PRODUCTION", 2: "MAINTENANCE", 3: "MANUAL"}
 # A series' InfluxDB measurement is its group and name (``state_<skill>``), but the module's own: its state
 # and mode are strings since 17 Dec, and InfluxDB keeps a field's type per measurement, so they are written
-# to a measurement of their own (as aas-model's stations write ``station_state``), not beside the numbers
+# to a measurement of their own (as aas-model's modules write ``module_state``), not beside the numbers
 # of ``state_module`` that modules registered before still write.
 MEASUREMENTS = {("State", "Module"): "module_state"}
 # What a skill can be told: a command means the same on every skill (ontology/Vocabulary/commands.ttl).

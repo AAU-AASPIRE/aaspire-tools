@@ -59,7 +59,7 @@ ERRORS = {"Blocked": 20, "XbotFault": 21, "PmcError": 22, "MotionTimeout": 23, "
           "XbotCrooked": 29, "MotionDeviated": 30}
 # A leg's expected time: the route graph's time from dock to dock (``Route``: its moves at Speed and Acceleration,
 # its turns at TurnSpeed and TurnAcceleration) with slack (the transport agent's learned factor stands for
-# TravelSlack between two stations it has moved between).
+# TravelSlack between two modules it has moved between).
 TRAVEL_TIME = "Route * TravelSlack + TravelOverhead"
 POSE = {"X": ("mm", 0.0, 10000.0, "Where to go along the table's X axis"),
         "Y": ("mm", 0.0, 10000.0, "Where to go along the table's Y axis"),
@@ -230,7 +230,7 @@ def table_parameters(table: Table) -> settings.Parameters:
                entry("TurnSpeed", table.turn_speed, "xs:double", "deg/s", "A shuttle's speed turning about Z"),
                entry("TurnAcceleration", table.turn_accel, "xs:double", "deg/s^2", "A shuttle's acceleration turning"),
                entry("TravelSlack", table.slack, "xs:double", "", "A leg takes the route graph's time this many times "
-                     "(the transport agent learns it for each two stations from its legs)"),
+                     "(the transport agent learns it for each two modules from its legs)"),
                entry("TravelOverhead", table.overhead, "xs:double", "s", "Seconds more per leg"),
                entry("TravelTime", table.travel_time, "xs:string", "s", "A leg's expected time, a formula over Route "
                      "(the route graph's seconds from dock to dock, its moves and turns) and these parameters")]
@@ -238,15 +238,15 @@ def table_parameters(table: Table) -> settings.Parameters:
 
 
 # Where a shuttle holds the container it carries, above the table's surface: the face the container stands on in its nest.
-# Not measured yet: what the filling station's spec implies (its needle's origin 100 mm up, the nest 70 mm along the
-# axis), as the old station constant NestPosition of 70 mm was the same placeholder.
+# Not measured yet: what the filling module's spec implies (its needle's origin 100 mm up, the nest 70 mm along the
+# axis), as the old module constant NestPosition of 70 mm was the same placeholder.
 MOUNT_Z = 30.0
 
 
 def shuttle_coordinates(table_aas: str) -> Coordinates:
     """The xbot, relative to the table's base (``table_aas``: the table's AAS id): its X, Y and
     Yaw are the fields of the pose the controller measures (Measurements/Xbot); and the mount, where it
-    holds what it carries, ``MOUNT_Z`` above it (D39, D40: a station's nest position follows from it)."""
+    holds what it carries, ``MOUNT_Z`` above it (D39, D40: a module's nest position follows from it)."""
     pose = {value: record_field_ref("Measurements", "Xbot", f"Xbot_{signal}")
             for value, signal in (("X", "X"), ("Y", "Y"), ("Yaw", "Rz"))}
     return Coordinates(coordinate={

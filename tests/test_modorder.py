@@ -166,8 +166,8 @@ def test_an_order_is_planned_on_its_lines_resources_its_products_and_free_parts(
         return {"assetAdministrationShells": [{"id": aas_id, "idShort": name, "assetInformation": {
             "assetKind": kind, "assetType": f"{B}/{asset_type}", "globalAssetId": aas_id}}],
             "submodels": [hierarchy] if parts else []}
-    envs = [env("Line", "Resource/System/FillingLine", parts=("Station", "Table")),
-            env("Station", "Resource/Module/Station", parts=("Line",)),          # names its line (OneUp)
+    envs = [env("Line", "Resource/System/FillingLine", parts=("Module", "Table")),
+            env("Module", "Resource/Module/CappingModule", parts=("Line",)),          # names its line (OneUp)
             env("Table", "Resource/System/PlanarTable", parts=("Shuttle",)),
             env("Shuttle", "Resource/Component/Shuttle"),
             env("OldTable", "Resource/Module", parts=("OldShuttle",)),            # another description, not the line's
@@ -178,7 +178,7 @@ def test_an_order_is_planned_on_its_lines_resources_its_products_and_free_parts(
             env("Module", "Resource/Module", kind="Type"),                        # a resource type
             env("ProductType", "Product", kind="Type", aas_id=f"{B}/aas/types/Product")]
     kept = {e["assetAdministrationShells"][0]["idShort"] for e in on_line(envs, f"{B}/aas/Line")}
-    assert kept == {"Line", "Station", "Table", "Shuttle", "Nest", "Vial", "Glass"}
+    assert kept == {"Line", "Module", "Table", "Shuttle", "Nest", "Vial", "Glass"}
     assert len(on_line(envs, f"{B}/aas/Elsewhere")) == len(envs) - 2         # no such line: only the types go
 
 
@@ -542,11 +542,11 @@ def test_the_products_an_order_can_name_are_the_product_type_aass(aas):
     aas.shells["https://example/product"] = {"id": "https://example/product", "idShort": "Vial",
                                              "displayName": [{"language": "en", "text": "Vial 2 mL"}],
                                              "assetInformation": {"assetType": "https://smartproductionlab.aau.dk/Product/LiquidProduct"}}
-    aas.shells["https://example/station"] = {"id": "https://example/station", "idShort": "Station",
+    aas.shells["https://example/module"] = {"id": "https://example/module", "idShort": "Module",
                                              "assetInformation": {"assetType": "https://smartproductionlab.aau.dk/Module"}}
     found = Manager(aas, FakeBackend(), FakePlanner(aas)).products()
     assert {"id": "https://example/product", "idShort": "Vial", "name": "Vial 2 mL"} in found
-    assert all(p["id"] != "https://example/station" for p in found)
+    assert all(p["id"] != "https://example/module" for p in found)
 
 
 def test_an_order_that_names_its_process_aas_is_not_planned(aas):
@@ -697,11 +697,11 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     from aas_model.constants import BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
     from aas_model.id_injector import inject_ids
     from aas_model.resource_instances.nests import NESTS, input_nest
-    from aas_model.resource_instances.stations.capping_station import capping_station
-    from aas_model.resource_instances.stations.inspection_station import inspection_station
-    from aas_model.resource_instances.stations.loading_station import loading_station
-    from aas_model.resource_instances.stations.stoppering_station import stoppering_station
-    from aas_model.resource_instances.stations.unloading_station import unloading_station
+    from aas_model.resource_instances.modules.capping_module import capping_module
+    from aas_model.resource_instances.modules.inspection_module import inspection_module
+    from aas_model.resource_instances.modules.loading_module import loading_module
+    from aas_model.resource_instances.modules.stoppering_module import stoppering_module
+    from aas_model.resource_instances.modules.unloading_module import unloading_module
     from aas_model.resource_instances.systems.planar_table import planar_table
     from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
     from modplan.execution import read_graph
@@ -711,8 +711,8 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     server = FakeAas()
     for env in [json.loads(p.read_text(encoding="utf-8")) for p in sorted(examples.glob("*.json"))]:
         server.publish(env)               # with the examples' batch and Process AAS, which planning leaves out
-    for make in (planar_table, planar_shuttle_1, unloading_station, *NESTS, stoppering_station, capping_station,
-                 inspection_station, loading_station):
+    for make in (planar_table, planar_shuttle_1, unloading_module, *NESTS, stoppering_module, capping_module,
+                 inspection_module, loading_module):
         asset = make()
         inject_ids(asset)
         server.publish(model.environment(asset))
@@ -720,7 +720,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     if loaded is not None and "third_party" not in loaded.__file__:
         pytest.skip("another test imported the installed unified_planning; the planner needs pddl-planner's (run this file alone)")
     m = Manager(server, BtController("http://bt.test", server), Planner())
-    o = m.check(m.submit({"product": PRODUCT, "quantity": 2}).number)      # no nests: the stations' (D57)
+    o = m.check(m.submit({"product": PRODUCT, "quantity": 2}).number)      # no nests: the modules' (D57)
     # Who can make it (D76): each step by the one module that offers it, and the shuttle role by every shuttle.
     assert {(v["step"], v["eligible"]) for v in o.eligibility["steps"]} == {(s, True) for s in ("Filling", "Stoppering", "Capping", "Inspection")}
     assert o.eligibility["roles"]["FillingModule"] == ["https://smartproductionlab.aau.dk/aas/FillingModule"]
@@ -732,7 +732,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
     assert refines == {"Filling", "Stoppering", "Capping", "Inspection"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
-    # The cheapest plan (D58): one move to each station, none there and back; one move and one Rejecting for whichever
+    # The cheapest plan (D58): one move to each module, none there and back; one move and one Rejecting for whichever
     # outcome rejects the unit (D77 (1)).
     moves = sorted(p.rsplit("/", 1)[-1] for p in graph.processes if p.rsplit("/", 1)[-1].startswith("MoveToPosition"))
     assert len(moves) == 6 + 1

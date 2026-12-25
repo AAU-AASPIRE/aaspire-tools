@@ -1,7 +1,7 @@
-# Inspection module. Planned, not built: the lab has no inspection station yet, so there is no
+# Inspection module. Planned, not built: the lab has no inspection module yet, so there is no
 # program and no hardware behind this spec. The equipment and the motions are a first description
 # to work with (7 Oct 2026), written like the filling and stoppering modules; the capability is
-# that of the process planner's vial inspection station, with illustrative values.
+# that of the process planner's vial inspection module, with illustrative values.
 # It lives outside cell/modules so that no project is generated for it. Its AAS: modreg build <this file>.
 module: Inspection
 project: InspectionModule

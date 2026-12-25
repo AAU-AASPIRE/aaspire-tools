@@ -42,7 +42,7 @@ equipment:
       Up:   {Enable: true, Step: 50}
       Down: {Enable: true, Down: true, Step: 50}
     # No encoder: the controller counts the time it steps (12.5 mm/s at 2 kHz, as filling's stage). The
-    # travel is a placeholder until the station is measured.
+    # travel is a placeholder until the module is measured.
     position: {unit: mm, speed: 12.5, increase: Down, decrease: Up, home: AtHome, minimum: 0.0, maximum: 60.0}
     location: {y: 120.0, z: 100.0, rx: 180.0}   # the crimping head at home, over the transfer point; Z down the stroke
     sim: {stepper: {step: Step, direction: Down, enable: Enable, speed: 12.5, travel: 60.0, start: 15.0,
@@ -87,7 +87,7 @@ skills:
 composites:
   Capping:
     description: Head down onto the cap, crimp, head up again
-    # The crimp position and time are the station's: constants of the steps, changed by reconfiguration.
+    # The crimp position and time are the module's: constants of the steps, changed by reconfiguration.
     execute: [{MoveAxis: {Position: 40.0}, as: HeadDown}, Crimp, Home]
     stop: [Home]                     # after an interruption the switch is what is certain
 
@@ -96,7 +96,7 @@ procedures:
   Stopping: [Home]
 
 # Where things are (as filling.yaml says): the shuttle stands on a flyway's centre, 120 mm in front of
-# the module, turned as the simulated table's Capping station has it. Placeholders.
+# the module, turned as the simulated table's Capping module has it. Placeholders.
 points:
   Transfer: {meaning: TransferPoint, location: {y: 120.0, rz: -90.0}, description: Where a shuttle stands with the vial under the crimping head}
 

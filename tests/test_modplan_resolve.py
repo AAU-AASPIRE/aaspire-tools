@@ -44,7 +44,7 @@ def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_le
     capability = filling(envs)
     holder = shuttle(envs)["assetAdministrationShells"][0]["id"]
     # Only InsertPosition is read through the frames; the volume the tree evaluates. 100 - 30 - 35 + 5: the vial's rim as its
-    # product states it, the station's insert depth (12-15).
+    # product states it, the module's insert depth (12-15).
     assert [i.variable for i in capability.call.inputs if needs_plan(i.operand)] == ["InsertPosition"]
     assert planned(capability, envs, {1: VIAL, 4: holder}) == {"InsertPosition": 40.0}
     with pytest.raises(Unresolved, match="RimHeight"):
@@ -62,7 +62,7 @@ def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_le
 def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
     """The lab's filling module as modreg describes it (its SkillInvocation written by meaning, call_form) and put on the line: the insert
     position is its needle axis's origin less the mount of the shuttle holding the unit (the planar table's), less the unit's
-    rim (its product's), plus the station's insert depth."""
+    rim (its product's), plus the module's insert depth."""
     import sys
     from pathlib import Path
     from test_modreg_planar import SIM, envs_of

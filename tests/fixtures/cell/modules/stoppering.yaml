@@ -1,4 +1,4 @@
-# Stoppering module. It began as a port of the ESP32-S3 station (StopperingModule.cpp: a piston on a
+# Stoppering module. It began as a port of the ESP32-S3 module (StopperingModule.cpp: a piston on a
 # DC motor, a servo arm and a plunger); since 8 Oct 2026 it is built like the other modules of the
 # line: a linear axis that brings the head down onto the vial (a stepper motor with a limit switch,
 # moved to a position) and one small linear actuator that presses the stopper in.
@@ -80,7 +80,7 @@ skills:
     stop: Back
     after: 3.0
     # What holds on this module of the Pressing it realizes (the vocabulary says the rest): the
-    # piston presses with the head down on the vial, a placeholder until the station is measured,
+    # piston presses with the head down on the vial, a placeholder until the module is measured,
     # and the head stays put meanwhile.
     capability:
       values: {PressPosition: {value: 40.0, unit: mm}}
@@ -95,7 +95,7 @@ skills:
 composites:
   Stoppering:
     description: Head down onto the vial, press the stopper in, head up again
-    # The working position is the station's: a constant of the step, changed by reconfiguration.
+    # The working position is the module's: a constant of the step, changed by reconfiguration.
     execute: [{MoveAxis: {Position: 40.0}, as: HeadDown}, PressStopper, Home]    # up again by homing
     stop: [Home]
 
@@ -107,14 +107,14 @@ procedures:
 # at the middle of the module's front at the height of the planar table, Y out of the front towards
 # the table, Z up; mm and degrees. The module's front is at the table's edge in the line, so a shuttle
 # that serves it stands half its width (60 mm) in front of it. Placeholders until the module is
-# measured; the transfer point's RZ turns the shuttle as the simulated table's station of this module
+# measured; the transfer point's RZ turns the shuttle as the simulated table's dock of this module
 # does (planar-controller/tests/line_scenario.py).
 points:
   Transfer: {meaning: TransferPoint, location: {y: 60.0, rz: -90.0}, description: Where a shuttle stands with the vial under the head}
   Press: {meaning: ProcessingPoint, location: {y: 60.0, z: 60.0}, description: The head on the stopper at the press position (40 mm down)}
 
-# What the module offers (see filling.yaml): illustrative values, as the vial stoppering station of
-# the process planner's pharma example, until the station is measured.
+# What the module offers (see filling.yaml): illustrative values, as the vial stoppering module of
+# the process planner's pharma example, until the module is measured.
 capabilities:
   Stoppering:
     description: Place a rubber stopper on a filled container (vial, syringe, cartridge) and press it in

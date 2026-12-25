@@ -13,7 +13,7 @@ pytest.importorskip("aas_model")
 pytest.importorskip("rdflib")
 
 from aas_model.constants import LAB                                         # noqa: E402
-from aas_model.resource_template import Resource, Station, mqtt_contract      # noqa: E402
+from aas_model.resource_template import Resource, Module, mqtt_contract      # noqa: E402
 from modgen import SPECS, library_specs, load                               # noqa: E402
 from modgen.spec import ModuleSpec                                          # noqa: E402
 from modreg import model, profile as profiles                               # noqa: E402
@@ -655,7 +655,7 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     inputs = [f"{item}_{s}" for item, eq in spec.equipment.items() for s in eq.inputs]
     assert {"PackMLState", "OccupationState", *inputs} <= set(points)
     assert {points[name]["series"] for name in inputs} == {f"Measurements/{item}" for item, eq in spec.equipment.items() if eq.inputs}
-    # A field is a decimal, but the module's PackML state and unit mode, written by name (as the stations' are),
+    # A field is a decimal, but the module's PackML state and unit mode, written by name (as aas-model's modules' are),
     # and the concept it stands for (its supplemental id).
     named = {"PackMLState", "PackMLMode"}
     assert all(d["valueType"] == ("xs:string" if n in named else "xs:decimal") and ids(d)[0] == RECORD_FIELD
@@ -693,7 +693,7 @@ def test_the_dmp_reads_the_mappings_as_written(stoppering_all):
                   if [k["value"] for k in at(children(at(c, "Sinks"))[0], "Sink")["value"]["keys"]][1:3] == ["State", "Module"])
     lua = base64.b64decode(at(module, "Transformation")["value"]).decode("utf-8")
     assert "OccupationState = number(sources.OccupationState)," in lua
-    # The module's state and mode by name, in capitals, as the stations write theirs.
+    # The module's state and mode by name, in capitals, as aas-model's modules write theirs.
     assert 'PackMLState = named("PackMLState", sources.PackMLState),' in lua and '[6] = "EXECUTE"' in lua
     assert 'PackMLMode = named("PackMLMode", sources.PackMLMode),' in lua and '[3] = "MANUAL"' in lua
     assert 'if type(value) ~= "number" then return nil end' in lua           # JSON null is no state
@@ -747,9 +747,9 @@ def test_every_resource_is_the_labs_resource(stoppering_all):
 
 
 def test_the_labs_own_resources_go_the_same_way():
-    # A station as aas-model authors it, exported as the plain Resource the lab's stations register.
-    station = Station(id_short="SomeStationAAS", id=f"{BASE}/aas/SomeStationAAS", **mqtt_contract())
-    env = model.build(json.loads(station.model_dump_json()))
+    # A module as aas-model authors it, exported as the plain Resource the lab's modules register.
+    module = Module(id_short="SomeModuleAAS", id=f"{BASE}/aas/SomeModuleAAS", **mqtt_contract())
+    env = model.build(json.loads(module.model_dump_json()))
     assert names(submodel(env, "AssetInterfacesDescription")) == ["interface_mqtt"]
     assert {"Halt", "Occupy", "Release"} == set(names(submodel(env, "Skills"))) - {"Errors"}
 

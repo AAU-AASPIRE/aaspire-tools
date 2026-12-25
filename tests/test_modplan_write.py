@@ -75,7 +75,7 @@ def test_a_reference_to_a_renamed_process_moves_with_it():
 
 @pytest.mark.parametrize("name, path, change", [
     ("g02-condition-guard", "Weigh", lambda n: replace(n, capability=f"{LAB}Dosing")),
-    ("g02-condition-guard", "Log", lambda n: replace(n, binding=Binding("Station", ((1, BoundSubject("Station", "Coordinates#Out")),)))),
+    ("g02-condition-guard", "Log", lambda n: replace(n, binding=Binding("Module", ((1, BoundSubject("Module", "Coordinates#Out")),)))),
     ("g01-occupancy-and-outcome-guards", "Fill", lambda n: replace(n, refines="urn:product/submodels/Sequence#Steps.Step_0000")),
 ])
 def test_what_the_graph_changes_is_written_not_the_source(name, path, change):
@@ -153,7 +153,7 @@ def test_a_second_structure_is_written_beside_the_first_and_keeps_its_references
     environment = fixture("g02-condition-guard")
     first = read_graph(environment).graph
     q = "ProcessStructures/Other"
-    second = replace(first, name=q, guards={}, processes={f"{q}/Processes/{n}": Process(f"{q}/Processes/{n}", f"{LAB}{c}", Binding("Station"))
+    second = replace(first, name=q, guards={}, processes={f"{q}/Processes/{n}": Process(f"{q}/Processes/{n}", f"{LAB}{c}", Binding("Module"))
                                                            for n, c in (("Weigh", "Weighing"), ("Drop", "Unloading"))},
                      edges=(Edge(f"{q}/Precedes/Weigh_Drop", f"{q}/Processes/Weigh", f"{q}/Processes/Drop"),))
     written = write_graph(second, environment, {p: None for p in second.processes})

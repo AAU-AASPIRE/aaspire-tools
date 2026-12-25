@@ -21,7 +21,7 @@ def capability(*inputs) -> Capability:
         call=SkillInvocation(tuple(CallInput(f"In{i}", f"Op/In{i}", operand) for i, operand in enumerate(inputs))))
 
 
-STATION = Element(f"{PROPS}/InsertDepth/Value")
+MODULE = Element(f"{PROPS}/InsertDepth/Value")
 FREE = Element(f"{PROPS}/FlowRate/Value")
 RIM = State(SubjectRef(1), "RimHeight", "Variables/Knowledge/RimHeight")
 
@@ -32,27 +32,27 @@ def formula(*arguments) -> FormulaOperand:
 
 def test_each_operand_has_the_kind_of_what_it_links():
     assert kinds(capability(Literal("number", 1.0), SubjectRef(2), SubjectRef(1), Fluent("p", "ContentVolume", SubjectRef(1)),
-                            RIM, STATION, FREE, Element("Other/Element"), SubjectRef(0))) == {
+                            RIM, MODULE, FREE, Element("Other/Element"), SubjectRef(0))) == {
         "In0": "constant", "In1": "determined", "In2": "determined", "In3": "determined", "In4": "determined",
-        "In5": "station", "In6": "free", "In7": "station", "In8": "station"}
+        "In5": "module", "In6": "free", "In7": "module", "In8": "module"}
 
 
 def test_a_formula_takes_the_strongest_kind_of_its_arguments():
     cap = capability()
     assert kind(formula(Literal("number", 1.0)), cap) == "constant"
-    assert kind(formula(Literal("number", 1.0), STATION), cap) == "station"
-    assert kind(formula(STATION, RIM), cap) == "determined"
-    assert kind(formula(RIM, FREE, STATION), cap) == "free"
+    assert kind(formula(Literal("number", 1.0), MODULE), cap) == "module"
+    assert kind(formula(MODULE, RIM), cap) == "determined"
+    assert kind(formula(RIM, FREE, MODULE), cap) == "free"
 
 
-def test_the_examples_inputs_are_determined_or_station_constants():
+def test_the_examples_inputs_are_determined_or_module_constants():
     """Filling sends the volume the product requires; Occupy and Release the uuid of the unit; MoveTo the shuttle's place."""
     found = {}
     for path in sorted(EXAMPLES.glob("*.json")):
         for cap in read(_json(path)).capabilities:
             found.update({(cap.path.rsplit("/", 1)[-1], name): k for name, k in kinds(cap).items()})
     assert found[("Filling", "Volume")] == "determined"
-    assert set(found.values()) <= {"determined", "station", "constant"}
+    assert set(found.values()) <= {"determined", "module", "constant"}
 
 
 def test_the_fixture_of_call_range_sends_a_free_input():

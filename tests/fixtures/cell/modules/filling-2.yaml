@@ -1,4 +1,4 @@
-# The second filling module (23 Nov 2026): the same station as filling.yaml, built the same way, so a copy
+# The second filling module (23 Nov 2026): the same module as filling.yaml, built the same way, so a copy
 # of its spec with a name, an OPC UA root, a simulator port and a Pi of its own. It keeps the package
 # `filling`: its blocks are the first module's, already in FORTE, so it needs no build of its own
 # (runtime/validate.ps1 compiles a package once). Its positions are the first module's until measured.
@@ -54,7 +54,7 @@ equipment:
                     switches: {AtHome: 0.0}}}
   Pump:
     kind: FillingPump
-    description: Filling pump; none is wired yet, so it has no outputs and dispensing is a time at the station's flow rate
+    description: Filling pump; none is wired yet, so it has no outputs and dispensing is a time at the module's flow rate
     commands: {Idle: {}, Run: {}}
   Scale:
     kind: Scale
@@ -86,7 +86,7 @@ skills:
       values: {NestPosition: {value: 70.0, unit: mm}, BottomClearance: {value: 1.0, unit: mm}}
       invariant: {LinearAxis.Position: "<= NestPosition - InnerBottomHeight - BottomClearance"}
   Dispensing:
-    description: Dispense a volume at the station's flow rate (open loop, by time, until a pump is wired)
+    description: Dispense a volume at the module's flow rate (open loop, by time, until a pump is wired)
     equipment: Pump
     command: Run
     parameters:
@@ -101,7 +101,7 @@ skills:
     # tip is in the liquid (OutletImmersion): the tip's position less the liquid's surface, the surface
     # the container's inner bottom less the content over its cross-section (vocabulary 0.10; the
     # container's geometry is the product's). The fill position and the nest are placeholders until the
-    # station is measured; the nest's face is 70 mm down the stroke (the tip at home 100 mm above the
+    # module is measured; the nest's face is 70 mm down the stroke (the tip at home 100 mm above the
     # table, the nest 30 mm).
     capability:
       values: {FillPosition: {value: 40.0, unit: mm}, NestPosition: {value: 70.0, unit: mm}, InsertDepth: {value: 5.0, unit: mm}}
@@ -131,13 +131,13 @@ composites:
     parameters:
       Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
       # Where the needle goes: InsertDepth below the rim of the container under it (D40), the axis's origin less
-      # the mount of the shuttle holding it, less its rim height, plus the station's insert depth: 100 - 30 - 35 + 5
+      # the mount of the shuttle holding it, less its rim height, plus the module's insert depth: 100 - 30 - 35 + 5
       # = 40 mm for the 2 mL vial on the lab's shuttles. The planner resolves it (it is read through the frames) and
       # the module only drives the axis there: it knows neither shuttles nor vials (12-15). The limits are the
       # axis's travel.
       InsertPosition: {unit: mm, minimum: 0.0, maximum: 60.0, default: 40.0, meaning: InsertPosition,
                        description: Where along the axis the needle's tip goes}
-    # The flow rate is the station's: a constant of the step, changed by reconfiguration. The needle goes back
+    # The flow rate is the module's: a constant of the step, changed by reconfiguration. The needle goes back
     # up by homing, so every cycle starts from the switch again.
     execute: [{MoveAxis: {Position: InsertPosition}, as: NeedleDown},
               {Dispensing: {Volume: Volume, FlowRate: 1.0}}, Home, Weigh]
@@ -152,7 +152,7 @@ procedures:
 # at the middle of the module's front at the height of the planar table, Y out of the front towards
 # the table, Z up; mm and degrees. The module's front is at the table's edge in the line, so a shuttle
 # that serves it stands half its width (60 mm) in front of it. Placeholders until the module is
-# measured; the transfer point's RZ turns the shuttle as the simulated table's station of this module
+# measured; the transfer point's RZ turns the shuttle as the simulated table's dock of this module
 # does (planar-controller/tests/line_scenario.py).
 points:
   Transfer: {meaning: TransferPoint, location: {y: 60.0, rz: 180.0}, description: Where a shuttle stands with the vial under the needle}
@@ -163,8 +163,8 @@ points:
 # from the skills (modreg.derive: Filling runs Dispensing, which contributes Filling; its Volume
 # means FillVolume, so its limits are the offered range). Stated here are the facts of the machine
 # no skill sets. Meanings default to https://smartproductionlab.aau.dk/semantics/<Name>. The values
-# are illustrative (as the vial filling station of the process planner's pharma example) until the
-# station is measured.
+# are illustrative (as the vial filling module of the process planner's pharma example) until the
+# module is measured.
 capabilities:
   Filling:
     description: Fill a liquid into an open container (vial, syringe, cartridge) under the needle and weigh it

@@ -21,12 +21,12 @@ P = "ProcessStructures/Main/Processes"
 
 @pytest.fixture(scope="module")
 def line():
-    """The slice's Process AAS with the resources it runs on (aas-model's examples, a shuttle, the unloading station):
+    """The slice's Process AAS with the resources it runs on (aas-model's examples, a shuttle, the unloading module):
     its graph, the resources' reading, the shuttles it may take, and the merged environment."""
     if not EXAMPLES.is_dir():
         pytest.skip(f"no aas-model examples at {EXAMPLES} (clone aas-model beside aaspire-tools)")
     from aas_model.id_injector import inject_ids
-    from aas_model.resource_instances.stations.unloading_station import unloading_station
+    from aas_model.resource_instances.modules.unloading_module import unloading_module
     from aas_model.resource_instances.systems.planar_table import planar_table
     from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
     from modreg import model
@@ -35,7 +35,7 @@ def line():
         inject_ids(asset)
         return model.environment(asset)
     envs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(EXAMPLES.glob("*.json"))]
-    envs += [built(planar_table()), built(planar_shuttle_1()), built(unloading_station())]
+    envs += [built(planar_table()), built(planar_shuttle_1()), built(unloading_module())]
     environment = {k: [x for e in envs for x in e.get(k, [])] for k in ("assetAdministrationShells", "submodels", "conceptDescriptions")}
     return read_graph(environment).graph, read(environment), [environment], environment
 

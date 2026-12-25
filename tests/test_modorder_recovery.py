@@ -250,7 +250,7 @@ class Rows:
         return self.rows
 
 
-def test_a_shuttle_in_maintenance_is_in_the_way_within_its_own_size_of_a_stations_point():
+def test_a_shuttle_in_maintenance_is_in_the_way_within_its_own_size_of_a_modules_point():
     sm = f"{B}/FillingModule/submodels/Variables"
     env = {"assetAdministrationShells": [{"id": f"{B}/FillingModule", "assetInformation": {
         "assetType": "https://smartproductionlab.aau.dk/Resource/Module"}}], "submodels": [{"id": sm, "submodelElements": [

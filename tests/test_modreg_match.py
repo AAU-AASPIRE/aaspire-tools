@@ -162,7 +162,7 @@ def test_a_result_and_a_material_are_not_asked_of_a_resource():
 
 def test_a_property_the_offer_says_nothing_about_is_unknown_and_said_so():
     check = compare(prop(value="2"), None)
-    assert (check.status, check.why, check.reason) == ("unknown", "undescribed", "FillVolume: property not described by the station")
+    assert (check.status, check.why, check.reason) == ("unknown", "undescribed", "FillVolume: property not described by the module")
     check = compare(prop(value="12"), prop("range", low="0.5", high="10.0"))
     assert check.reason == "FillVolume: required 12, offered 0.5–10.0 mL"
 

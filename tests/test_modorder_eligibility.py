@@ -14,9 +14,9 @@ from aas_model.id_injector import inject_ids
 from aas_model.product_instances.vial_2ml import vial_2ml
 from aas_model.resource_instances.modules.filling_module import filling_module
 from aas_model.resource_instances.nests import NESTS
-from aas_model.resource_instances.stations.capping_station import capping_station
-from aas_model.resource_instances.stations.inspection_station import inspection_station
-from aas_model.resource_instances.stations.stoppering_station import stoppering_station
+from aas_model.resource_instances.modules.capping_module import capping_module
+from aas_model.resource_instances.modules.inspection_module import inspection_module
+from aas_model.resource_instances.modules.stoppering_module import stoppering_module
 from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1, planar_shuttle_2
 from modorder import eligibility as e
 from modorder.aas import order_environment, read_order
@@ -38,8 +38,8 @@ def built(make) -> dict:
 @pytest.fixture(scope="module")
 def base():
     return {name: built(make) for name, make in {
-        "vial": vial_2ml, "filling": filling_module, "stoppering": stoppering_station, "capping": capping_station,
-        "inspection": inspection_station, "shuttle1": planar_shuttle_1, "shuttle2": planar_shuttle_2}.items()}
+        "vial": vial_2ml, "filling": filling_module, "stoppering": stoppering_module, "capping": capping_module,
+        "inspection": inspection_module, "shuttle1": planar_shuttle_1, "shuttle2": planar_shuttle_2}.items()}
 
 
 @pytest.fixture
@@ -79,7 +79,7 @@ def planned(line: dict, *extra: dict) -> tuple[set[str], list]:
     return ids(e.planned_on(envs, read(merged(envs)), e.barred(judged))), judged
 
 
-def test_every_step_of_the_vial_can_be_done_by_its_station(line):
+def test_every_step_of_the_vial_can_be_done_by_its_module(line):
     judged = e.verdicts(line["vial"], list(line.values()))
     assert {(v.step, v.resource.removeprefix(AAS)): v.eligible for v in judged} == {
         ("Filling", "FillingModule"): True, ("Stoppering", "StopperingModule"): True,
@@ -93,7 +93,7 @@ def test_a_vial_no_module_can_fill_is_refused_with_why(line):
     assert said.startswith("Filling: no resource can do it: FillingModule: ") and "required 20.0" in said
 
 
-def test_a_property_a_station_does_not_state_leaves_it_out(line):
+def test_a_property_a_module_does_not_state_leaves_it_out(line):
     drop(line["capping"], ("OfferedCapabilities", "Capping"), "CapDiameter")
     (said,) = e.unmet(line["vial"], e.verdicts(line["vial"], list(line.values())))
     assert said.startswith("Capping: ") and "not described" in said

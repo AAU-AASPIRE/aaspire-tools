@@ -3,11 +3,11 @@ links, never tagged.
 
 - **constant**: a ``Value``;
 - **determined**: a unit or carrier subject, its element or its Fluent, or a requirement: it follows from what the planner binds;
-- **station**: a property of the capability with one value, or an element of an AAS: a station constant, changed by
+- **module**: a property of the capability with one value, or an element of an AAS: a module constant, changed by
   reconfiguration;
 - **free**: a property of the capability that is a Range: the planner chooses it within the Range.
 
-A Formula is free if one of its Arguments is, else determined if one is, else a station constant if one is, else a constant.
+A Formula is free if one of its Arguments is, else determined if one is, else a module constant if one is, else a constant.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from .model import (
     Capability, CapabilityProperty, Element, FixedSubject, Fluent, FormulaOperand, Literal, State, SubjectRef,
 )
 
-KINDS = ("constant", "station", "determined", "free")       # a formula takes the last of its Arguments' kinds in this order
+KINDS = ("constant", "module", "determined", "free")       # a formula takes the last of its Arguments' kinds in this order
 
 
 def property_of(operand, capability: Capability) -> Optional[CapabilityProperty]:
@@ -38,12 +38,12 @@ def kind(operand, capability: Capability) -> Optional[str]:
         return max((k for k in found if k is not None), key=KINDS.index, default="constant")
     if isinstance(operand, Element):
         held = property_of(operand, capability)
-        return "free" if held is not None and held.range is not None else "station"
+        return "free" if held is not None and held.range is not None else "module"
     subject = operand.subject if isinstance(operand, (Fluent, State)) else operand if isinstance(operand, SubjectRef) else None
     if isinstance(operand, State) and operand.static and _fixed(subject, capability):
-        return "station"
+        return "module"
     if isinstance(operand, SubjectRef) and _fixed(subject, capability):
-        return "station"
+        return "module"
     return "determined"                                     # a run-time or requirement subject, a state, a parameter
 
 

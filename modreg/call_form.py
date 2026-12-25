@@ -4,7 +4,7 @@ product requires (a requirement subject), else what follows from where things ar
 to a tool's tip is InsertDepth below the unit's rim: the axis's origin less the mount of the shuttle holding the unit, less the
 unit's RimHeight, plus the InsertDepth of a capability the composite is made of, ``FRAMED``; the capability gains the shuttle
 as a subject and the container's being on it as a Pre), else the property of that meaning of a capability the
-composite is made of (a station constant), else a new Range of the offered capability (a free input, within the input's own
+composite is made of (a module constant), else a new Range of the offered capability (a free input, within the input's own
 limits). The caller's
 ``Session`` (the occupation session the module accepts commands under) is the IRI of the task it serves, the occupant
 (``OccupantSubject``, D50), as the module keeps it as its owner.
@@ -30,7 +30,7 @@ from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, judgem
 
 SESSION = "Session"
 # Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z), the
-# unit's rim (its RimHeight) and a station constant (InsertDepth; vocabulary 0.23).
+# unit's rim (its RimHeight) and a module constant (InsertDepth; vocabulary 0.23).
 FRAMED = {"InsertPosition": "AxisOrigin - Mount - RimHeight + InsertDepth"}
 CARRIER_TYPE = "Shuttle"
 
@@ -281,7 +281,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             origin = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, f"{axis[name]}Origin"))
             held_by = carrier()
             depth = properties.get("InsertDepth", [])
-            if len(depth) != 1:                     # the station constant the tip goes below the rim by
+            if len(depth) != 1:                     # the module constant the tip goes below the rim by
                 raise ValueError(f"{composite_name}.{name}: {source.meaning} needs one InsertDepth of the capabilities it is "
                                  f"made of, found {len(depth)}")
             inputs.append((variable(name), FormulaOperand.of(

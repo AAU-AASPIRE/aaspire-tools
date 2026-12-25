@@ -66,7 +66,7 @@ def planned(product: dict, bound: dict) -> dict:
             element("ReferenceElement", "Resource", ref(("AssetAdministrationShell", module_id))),
             element("Property", "SkillId", skill),
             element("ReferenceElement", "Skill", ref(("Submodel", f"{module_id}/submodels/Skills"), ("SubmodelElementCollection", skill))),
-            element("Property", "ExecutionMode", "station"),
+            element("Property", "ExecutionMode", "module"),
             *([element("SubmodelElementCollection", "Bindings", bindings)] if bindings else []),
         ]
     return product

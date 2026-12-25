@@ -59,7 +59,7 @@ def unresolved(deviation: dict, envs: list[dict], states: dict[str, dict], unit:
     holder = unit.get(HELD_BY)
     if holder in commandable:
         found.unit_on = holder
-    elif holder in states and states[holder].get("state"):       # a station: not a nest, which reports no state
+    elif holder in states and states[holder].get("state"):       # a module: not a nest, which reports no state
         found.reasons.append(f"the unit is still in {_name(holder)}, which the line cannot empty: take it out by hand")
     for r in dict.fromkeys([*([found.unit_on] if found.unit_on else []), *deviation["concerns"]]):
         s = states.get(r)
@@ -86,7 +86,7 @@ def in_words(left: Unresolved, states: dict[str, dict]) -> list[str]:
 def concerned(envs: list[dict], left: Unresolved) -> list[dict]:
     """Of the line, what a recovery may use: the resources it is to put right, the people, the other resources the line can
     command that are not of the same type (the table, not the other shuttles), and all that offers nothing (the line with
-    its service point, the products). The stations have no part in it; without them the plan is found in seconds."""
+    its service point, the products). The modules have no part in it; without them the plan is found in seconds."""
     from modplan.execution import read
     capabilities = read(merged(envs)).capabilities
     offering, commandable = {c.aas for c in capabilities}, {c.aas for c in capabilities if c.meaning == RESETTING}
@@ -140,7 +140,7 @@ def _centre(x: float, y: float, yaw: float, mount: dict[str, float]) -> tuple[fl
 
 
 def blocking(store, envs: list[dict], states: dict[str, dict]) -> list[str]:
-    """The resources in Maintenance that stand on a station's point: no unit gets there until they are out of the way
+    """The resources in Maintenance that stand on a module's point: no unit gets there until they are out of the way
     (D67 (7)). Why, for each. A place and a carrier's position are where the unit is; what overlaps are the carriers
     around it (``_centre``), the one to come like the one that stands there."""
     out = {r: s["values"] for r, s in states.items() if s.get("mode") == MAINTENANCE

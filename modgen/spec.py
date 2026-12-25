@@ -621,7 +621,7 @@ class Target(Model):
 class Aas(Model):
     """Identity of the module's asset administration shell (modsync), in the lab's conventions
     (AP2030-UNS AASDescriptions): ids below https://smartproductionlab.aau.dk. To keep the identity
-    of an asset described before (e.g. the ESP32 station's syntegonStopperingSystemAAS), give its
+    of an asset described before (e.g. the ESP32 module's syntegonStopperingSystemAAS), give its
     ``id_short``, ``id`` and ``global_asset_id``."""
     id_short: str | None = Field(default=None, pattern=IDENT)   # default <Module>Module
     id: str | None = None                                       # default <base>/aas/<id_short>

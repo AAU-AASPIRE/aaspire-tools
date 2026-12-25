@@ -7,7 +7,7 @@ In this order, the first that has the input's meaning wins:
 2. the product's requirement (``requirement``): what the unit's product requires of the capability (the fill volume);
 3. what follows from where things are (``frames``): a meaning the caller can read through the frame chain (the nest's position
    along an axis: the axis's origin less the mount of the carrier holding the unit), which the planner resolves per action;
-4. a property of a capability the composite is made of that has a value (``property``): a station constant; where several
+4. a property of a capability the composite is made of that has a value (``property``): a module constant; where several
    have the meaning, the one of the step the input is handed to;
 5. otherwise a new Range (``range``): a free input, within the input's own limits, for the planner to choose.
 

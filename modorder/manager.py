@@ -15,7 +15,7 @@
 A task of it that failed raised a deviation (D66), kept in the order's AAS. Its recovery is planned on request
 (``modorder.recovery``), runs once a person has approved it, and closes it once the store shows it is in order again;
 one at a time, and never beside an order. It closes the order's other deviations about the same unit with it, and a
-person may close one that no longer applies without a recovery, with a reason. No order is released while a shuttle in Maintenance stands at a station.
+person may close one that no longer applies without a recovery, with a reason. No order is released while a shuttle in Maintenance stands at a module.
 
 The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
 the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)).

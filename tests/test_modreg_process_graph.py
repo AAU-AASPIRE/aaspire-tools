@@ -88,10 +88,10 @@ def test_leaves_run_on_roles_which_have_a_type_and_restrictions(slice_graph):
     assert slice_graph.value(it("Filling"), PPRL.executedByRole) == role_it("FillingModule")
     assert slice_graph.value(it("Filling"), PPRL.executedBy) is None          # an instance fills the role at run time
     roles = set(slice_graph.subjects(RDF.type, PPRL.ResourceRole))
-    assert roles == {role_it(n) for n in ("Shuttle", "FillingModule", "UnloadingModule", "RejectionStation")}
+    assert roles == {role_it(n) for n in ("Shuttle", "FillingModule", "UnloadingModule", "RejectionModule")}
     assert slice_graph.value(role_it("Shuttle"), PPRL.roleType) is not None
-    assert set(slice_graph.objects(role_it("RejectionStation"), PPRL.restrictedTo))
-    assert slice_graph.value(role_it("RejectionStation"), PPRL.roleType) is None
+    assert set(slice_graph.objects(role_it("RejectionModule"), PPRL.restrictedTo))
+    assert slice_graph.value(role_it("RejectionModule"), PPRL.roleType) is None
 
 
 def test_the_filling_slice_conforms_to_the_ontologys_rules():

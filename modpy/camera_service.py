@@ -8,7 +8,7 @@ images go to the target's ``images`` (an S3 bucket's URL), with the key in IMAGE
 IMAGE_STORE_SECRET; without it they are not kept. ``keep_passed_days`` in ``camera``: the images of vials that
 passed are deleted from the store after so many days (images.py). ``--simulate``: drawn vials instead of the camera.
 
-Over HTTP, for the person at the station (<Item> may be left out where there is one camera):
+Over HTTP, for the person at the module (<Item> may be left out where there is one camera):
 
     GET  /health                 ok or down, the troubles, each camera's points and the images still to be sent
     GET  /<Item>/snapshot.jpg    what the camera sees now

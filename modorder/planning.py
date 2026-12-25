@@ -7,7 +7,7 @@ capabilities' nominal durations, ENHSP's optimal search; the instances of a clas
 (``modorder.eligibility``, D76), which instance runs a role being the scheduler's; the line at rest, not the store's state), the unit starting in the
 supply nest that holds the material the product's bill of material names and ending delivered, or rejected after an
 outcome the cheapest plan did not assume, each such continuation planned where it may happen (D57: the
-stations own their nests, the order names none; no such supply nest, and the order is refused); its exporter writes the
+modules own their nests, the order names none; no such supply nest, and the order is refused); its exporter writes the
 plan as the flat precedence graph (D54) into that Process AAS: the processes that carry out the steps keep their
 ``Refines``, the others (loads, moves, Occupying, Releasing) are the line's. That graph is what the scheduler and the
 controller work from; a task's behaviour tree is compiled from it, not stored in the Process AAS.

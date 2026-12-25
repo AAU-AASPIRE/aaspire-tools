@@ -280,7 +280,7 @@ def compare(required: Property, offered: Property | None, compared_as: str | Non
     def unknown(why: str, detail: str) -> Check:
         return Check(required.name, "unknown", detail, why)
     if not required.meaning or offered is None:
-        return unknown("undescribed", "property not described by the station")
+        return unknown("undescribed", "property not described by the module")
     if (offered.kind == "value" and not offered.value.strip()) or (offered.kind == "values" and not offered.values):
         return unknown("state", "a state the capability's constraints are about, not a value it offers")
     if not required.value_type or not offered.value_type:

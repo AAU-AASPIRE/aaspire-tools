@@ -4,7 +4,7 @@ what each input of the skill is handed (a process parameter of the product, or a
 
 What each input is handed follows from the SkillInvocation of the capability the skill realizes (D40, 4.13 step 4): an input the
 SkillInvocation sends a requirement of the product is bound to the process parameter of the step with that meaning. The rest of the
-SkillInvocation is not copied: what the station holds (changed by reconfiguration), the unit's state and what the planner resolves
+SkillInvocation is not copied: what the module holds (changed by reconfiguration), the unit's state and what the planner resolves
 per action, the tree reads or the plan gives. A capability without a SkillInvocation keeps the recipe's bindings.
 
 The product's AAS is the general recipe and names no equipment; the process AAS binds it to one line.
@@ -193,7 +193,7 @@ def process_of(product: dict, line: dict, resources: dict[str, dict], status: st
             id_short=key, NodeId=b.NodeId(value=node),
             Step=b.BoundStep(value=reference(("Submodel", recipe["id"]), *path)),
             Resource=b.Resource(value=reference(*resource)), Skill=b.BoundSkill(value=reference(*skill)),
-            ExecutionMode=b.ExecutionMode(value=(at(step, "ExecutionMode") or {}).get("value") or "station"),
+            ExecutionMode=b.ExecutionMode(value=(at(step, "ExecutionMode") or {}).get("value") or "module"),
             Bindings=b.InputBindings(Binding=inputs) if inputs else None)
 
     def built(validation: v.Validation) -> dict:

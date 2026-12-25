@@ -156,18 +156,18 @@ def test_releasing_has_no_implied_occupancy_as_it_ends_it():
     """Every capability of an occupiable resource but Occupying and Releasing has the Invariant that its caller occupies
     it (D45, D50): Releasing ends the occupancy while it runs, so the Invariant would fail it; its Pre has the caller hold
     the resource."""
-    from aas_model.resource_instances.stations.loading_station import loading_station
+    from aas_model.resource_instances.modules.loading_module import loading_module
     from modorder.planning import merged
     from modplan.execution.read import IMPLIED
     from modreg import model
     from aas_model.id_injector import inject_ids
-    station = loading_station()
-    inject_ids(station)
-    reading = read(merged([model.environment(station)]))
+    module = loading_module()
+    inject_ids(module)
+    reading = read(merged([model.environment(module)]))
     implied = {c.path.rsplit("/", 1)[-1]: any(IMPLIED in t.path for t in c.invariant)
                for c in reading.capabilities if c.aas.endswith("/LoadingModule")}
     assert implied["Releasing"] is False and implied["Occupying"] is False
-    assert any(implied.values())                         # the station's other capabilities have it
+    assert any(implied.values())                         # the module's other capabilities have it
 
 
 def test_the_packml_commands_have_no_implied_occupancy():

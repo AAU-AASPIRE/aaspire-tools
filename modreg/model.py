@@ -4,7 +4,7 @@ model (``aas_model``, pydantic). Their classes and templates are aas-model's (``
 ``Component``, ``ProductionSystem``, ``Product``, ``Process``); this module adds the profile: the
 dump of such a model without what its type already says (``profile``), ``asset`` building the model
 back from it and ``environment`` the AAS. ``TYPES`` names the types a profile may be of, so the lab's
-MQTT stations, the modules and the products go through the same code.
+modules, over MQTT or OPC UA, and the products go through the same code.
 """
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def invocations(node, aas_id_short: str, origin: str) -> None:
             invocations(value, aas_id_short, origin)
 
 
-# A plain ``Resource`` is what the lab's stations export (aas-model authors them as its subtypes). The
+# A plain ``Resource`` is what the lab's modules export (aas-model authors them as its subtypes). The
 # names before the types moved to aas-model (``ModuleTypeAAS``, ...) still read the profiles written then.
 TYPES: dict[str, type[AAS]] = {"ResourceTypeAAS": Resource, "Module": Module, "Component": Component,
                                "ProductionSystem": ProductionSystem, "Product": Product, "Process": Process,
