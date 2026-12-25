@@ -228,7 +228,7 @@ class _Writer:
             raise ValueError(f"{edge.path}: an edge whose processes or guard the graph does not have cannot be written")
         made = ps.precedes(_name(edge.first), _name(edge.second), when=edge.outcome,
                            condition=_name(edge.condition) if edge.condition is not None else None,
-                           **self.refs)
+                           relation=edge.relation, **self.refs)
         return _json(name, made.model_copy(update={"id_short": name}))
 
     def guards(self) -> dict:

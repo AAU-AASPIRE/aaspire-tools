@@ -33,7 +33,8 @@ PROCESS_STRUCTURE_2 = f"{STRUCTURE}/2/0/Submodel"         # a submodel per graph
 PROCESS_STRUCTURE_1 = f"{STRUCTURE}/1/0/Submodel"          # nested (D52), before D54: refused
 PROCESSES, PROCESS = f"{STRUCTURE}/Processes/1/0", f"{STRUCTURE}/Process/1/0"
 PRECEDES_SET, PRECEDES = f"{STRUCTURE}/PrecedesSet/1/0", f"{STRUCTURE}/Precedes/1/0"
-OUTCOME, CONDITION = (f"{STRUCTURE}/Precedes/{n}/1/0" for n in ("Outcome", "Condition"))
+OUTCOME, CONDITION, RELATION = (f"{STRUCTURE}/Precedes/{n}/1/0" for n in ("Outcome", "Condition", "Relation"))
+START_TO_START, END_TO_END = "StartToStart", "EndToEnd"      # a Relation's values; an edge without one: end to start
 GUARDS, GUARD = f"{STRUCTURE}/Guards/1/0", f"{STRUCTURE}/Guard/1/0"
 REFINES = f"{STRUCTURE}/Refines/1/0"
 JOIN, ANY, ALL = f"{STRUCTURE}/Process/Join/1/0", "Any", "All"
@@ -51,7 +52,7 @@ INPUT_NAME, INPUT_VARIABLE, INPUT_VALUE, INPUT_SOURCE = (f"{STRUCTURE}/Binding/I
 GRAPH_SEVERITIES = {
     "graph.leaf": "error", "graph.precedes": "error", "graph.cycle": "error", "graph.guard": "error",
     "graph.guard-outcome": "error", "graph.guard-condition": "error", "graph.binding": "error", "graph.version": "error",
-    "graph.join": "error",
+    "graph.join": "error", "graph.relation": "error",
 }
 
 
@@ -60,12 +61,14 @@ GRAPH_SEVERITIES = {
 @dataclass(frozen=True)
 class Edge:
     """A Precedes between two processes: first ends before second starts; guarded by an Outcome of first's capability or
-    by a Guard (``condition``, its path)."""
+    by a Guard (``condition``, its path). With a ``relation`` (17.1, D82) it orders other ends of the two: START_TO_START,
+    second starts once first has started; END_TO_END, second ends once first has ended."""
     path: str
     first: str
     second: str
     outcome: Optional[str] = None
     condition: Optional[str] = None
+    relation: Optional[str] = None
 
     @property
     def guarded(self) -> bool:
@@ -77,6 +80,8 @@ class Edge:
             found["outcome"] = compact(self.outcome)
         if self.condition is not None:
             found["condition"] = self.condition
+        if self.relation is not None:
+            found["relation"] = self.relation
         return found
 
 
@@ -220,12 +225,17 @@ class Graph:
             found.setdefault(e.first, set()).add(e.second)
         return found
 
-    def before(self, first: str, second: str) -> bool:
-        """Whether ``first`` ends before ``second`` starts by the order: a Precedes path from one to the other."""
-        after, stack, seen = self.after(), [first], set()
+    def before(self, first: str, second: str, ends: tuple[str, str] = ("end", "start")) -> bool:
+        """Whether ``first`` ends before ``second`` starts by the order, whatever each edge's relation; ``ends``: which
+        end of each is meant instead, ``start`` or ``end``."""
+        after: dict[tuple, list] = {(p, "start"): [(p, "end")] for p in self.processes}
+        for e in self.edges:
+            of, to = {START_TO_START: ("start", "start"), END_TO_END: ("end", "end")}.get(e.relation, ("end", "start"))
+            after.setdefault((e.first, of), []).append((e.second, to))
+        stack, seen, goal = [(first, ends[0])], set(), (second, ends[1])
         while stack:
             for m in after.get(stack.pop(), ()):
-                if m == second:
+                if m == goal:
                     return True
                 if m not in seen:
                     seen.add(m)
@@ -371,11 +381,12 @@ class _GraphReader(_Reader):
 
     def edge(self, at: tuple[str, str], name: str, element: dict, path: str) -> Edge:
         first, second = (self.in_collection(element.get(k), at, "Processes") for k in ("first", "second"))
-        outcome, condition = _one(element, OUTCOME), _one(element, CONDITION)
+        outcome, condition, relation = (_one(element, sid) for sid in (OUTCOME, CONDITION, RELATION))
         outcome_iri = _keys(outcome.get("value"))[0]["value"] if outcome and _keys(outcome.get("value")) else None
         guard = self.in_collection(condition.get("value"), at, "Guards") if condition else None
         return Edge(path, f"{name}/Processes/{first}" if first else "", f"{name}/Processes/{second}" if second else "",
-                    outcome=outcome_iri, condition=(f"{name}/Guards/{guard}" if guard else "") if condition else None)
+                    outcome=outcome_iri, condition=(f"{name}/Guards/{guard}" if guard else "") if condition else None,
+                    relation=str(relation.get("value", "")) if relation else None)
 
     def terms(self, submodel: dict, element: dict, path: str) -> Terms:
         context = self._context(submodel, element, path)
@@ -446,7 +457,11 @@ def _check(graph: Graph, edges: dict, elements: dict, report) -> None:
             continue
         order[edge.first].add(edge.second)
         annotated = elements[path].get("modelType") == "AnnotatedRelationshipElement"
-        if annotated and (edge.outcome is None) == (edge.condition is None):
+        if edge.relation is not None:                   # between other ends: it has no guard
+            if edge.relation not in (START_TO_START, END_TO_END) or edge.guarded:
+                report("graph.relation", path)
+                sound = False
+        elif annotated and (edge.outcome is None) == (edge.condition is None):
             report("graph.guard", path)                 # guarded: by an Outcome or a Condition, one of them
             sound = False
         if edge.condition is not None and edge.condition not in graph.guards:
@@ -455,6 +470,9 @@ def _check(graph: Graph, edges: dict, elements: dict, report) -> None:
     if _cyclic(order):
         report("graph.cycle", graph.name)
         sound = False
+    for path, edge in edges.items():                    # second waits at its end only for what is on its way by then
+        if sound and edge.relation == END_TO_END and not graph.before(edge.first, edge.second, ("start", "start")):
+            report("graph.relation", path)
     for path, process in graph.processes.items():
         if process.join not in (None, ANY, ALL) or (sound and _join_missing(graph, path)):
             report("graph.join", path)
@@ -465,7 +483,8 @@ def _join_missing(graph: Graph, path: str) -> bool:
     the edges into it true in more than one way, neither always all of them nor always exactly one."""
     into: dict[str, list[Edge]] = {}
     for edge in graph.edges:
-        into.setdefault(edge.second, []).append(edge)
+        if edge.relation != END_TO_END:                  # it decides nothing at second's start
+            into.setdefault(edge.second, []).append(edge)
     if graph.processes[path].join is not None or len(into.get(path, ())) < 2:
         return False
     before: list[str] = []                               # the processes before it, each after those before itself
