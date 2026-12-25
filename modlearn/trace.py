@@ -2,7 +2,8 @@
 
 A node's span is written at its start and at its end (the end's point carries end_ns, status and the call's fields);
 its service time runs from the end of its last wait (a `cond-wait`: a Pre awaited; a `ready-wait`: its turn) or else its
-start, to its end.
+start, to its end. A node that ran ahead of another it could not end before (an EndToEnd edge, `ahead_ms`: a move to a place
+that still served another unit) is left out: how long it waited there is not what it takes (17.11).
 """
 from __future__ import annotations
 
@@ -103,6 +104,8 @@ def runs(rows: list[dict]) -> list[Run]:
         f, tags = node["fields"], node["tags"]
         if f.get("status") != "succeeded" or not f.get("end_ns") or not f.get("capability_path") or not f.get("inputs"):
             continue    # not a call, not sent, or not ended well
+        if float(f.get("ahead_ms") or 0) > 0:
+            continue
         end = int(float(f["end_ns"]))
         begin = max(node["start"], waits.get(sid, 0))
         found.append(Run(resource=tags.get("resource", ""), capability=tags.get("capability", ""),
