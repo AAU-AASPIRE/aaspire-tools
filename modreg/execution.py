@@ -15,7 +15,7 @@ from typing import Iterator, Optional
 
 from modplan.execution import (
     And, Condition, Effect, Exists, Finding, FixedSubject, Fluent, ForAll, FormulaOperand, Literal, Not, OneOf, Or,
-    Reading, RequirementSubject, State, SubjectRef, When, Vocabulary, degree, is_implied, piecewise, read,
+    Reading, RequirementSubject, RuntimeSubject, State, SubjectRef, When, Vocabulary, degree, is_implied, piecewise, read,
 )
 
 from . import execution_call, execution_levels
@@ -58,7 +58,7 @@ RULES = {
     "effect.conflict": "two assigns of one variable in one phase",
     "effect.target": "the effect targets a variable that is not declared",
     "declaration.vocabulary": "value type and cardinality are not the vocabulary's",
-    "declaration.kind": "more than one mapping sinks into the variable, or one into a derived variable",
+    "declaration.kind": "more than one mapping sinks into the variable, or one into a variable with a Derivation",
     "declaration.missing": "the subject's property is not declared",
     "constraint.state": "a BasicConstraint names a state property",
     "call.realized-by": "a capability with a SkillInvocation is not realized by exactly one Operation",
@@ -70,8 +70,9 @@ RULES = {
     "dynamics.operator": "a Process's effects are increase or decrease only",
     "dynamics.event-rate": "an Event's effect has a Rate",
     "derivation.target": "only a variable whose meaning is derived has a Derivation",
-    "derivation.value-type": "a Derivation is on a variable that is not boolean (lab:Location has none)",
-    "derivation.missing": "a derived variable other than lab:Location has no Derivation",
+    "derivation.value-type": "a Derivation is on a variable that is neither boolean nor a reference whose value is item 1 of its Subjects, "
+                             "known only at run time",
+    "derivation.missing": "a derived variable has neither a Derivation nor a mapping that sinks into it",
     "goal.time": "a Within's Time is not a positive number",
     "metric.unknown": "an Argument of the Metric is not total-time, total-cost, a preference of the goal or a subject's state",
     "reference.type-element": "an Argument reads an element its subject's type does not make mandatory",
@@ -88,7 +89,6 @@ SINGLE_OPERATORS = {"eq", "neq", "assign", "unchanged", "measured", "clear"}
 NUMERIC_OPERATORS = {"lt", "leq", "gt", "geq", "increase", "decrease"}
 SET_OPERATORS = {"in", "notin", "add", "remove"}
 CHANGING = {"assign", "increase", "decrease", "measured", "clear", "add", "remove"}
-LOCATION = "https://smartproductionlab.aau.dk/semantics/Location"      # derived, and built in: its rule is section 13's, not terms
 # The phases of the atoms of a Process or an Event (draft 2): its effects, and its condition, which is watched over time.
 WATCHED = ("invariant", "watch")
 
@@ -420,9 +420,9 @@ def declaration_vocabulary(model: _Model) -> list[Finding]:
 
 
 def declaration_kinds(model: _Model) -> list[Finding]:
-    """[`declaration.kind`] At most one AIMC mapping sinks into a variable, and none into a derived one."""
+    """[`declaration.kind`] At most one AIMC mapping sinks into a variable, and none into one with a Derivation."""
     return [_finding("declaration.kind", k.path) for k in model.reading.knowledge
-            if k.mappings > 1 or k.mappings and model.vocabulary.is_derived(k.property)]
+            if k.mappings > 1 or k.mappings and k.derivation is not None]
 
 
 def constraints_on_state(model: _Model) -> list[Finding]:
@@ -491,21 +491,23 @@ def dynamics(model: _Model) -> list[Finding]:
 
 
 def derivations(model: _Model) -> list[Finding]:
-    """[`derivation.target`] Only a variable whose meaning is derived has a Derivation, [`derivation.value-type`] a boolean one, and
-    [`derivation.missing`] every derived variable but ``lab:Location`` (which is built in) has one (7.2). Not checked without the
-    vocabulary."""
+    """[`derivation.target`] Only a variable whose meaning is derived has a Derivation, [`derivation.value-type`] a boolean one or one whose
+    value is a reference, which is then the Derivation's second subject, known only at run time, and [`derivation.missing`] every derived
+    variable has one, unless a mapping sinks into it: its resource reports it (7.2). Not checked without the vocabulary."""
     if not model.vocabulary.properties:
         return []
     found = []
     for variable in model.reading.knowledge:
         derived = model.vocabulary.is_derived(variable.property)
         if variable.derivation is None:
-            if derived and variable.property != LOCATION:
+            if derived and not variable.mappings:
                 found.append(_finding("derivation.missing", variable.path))
             continue
         if not derived:
             found.append(_finding("derivation.target", variable.derivation.path))
-        if variable.value_type != "boolean":
+        subjects = variable.derivation.subjects
+        if not (variable.value_type == "boolean" or variable.value_type == "reference" and len(subjects) > 1
+                and isinstance(subjects[1], RuntimeSubject)):
             found.append(_finding("derivation.value-type", variable.derivation.path))
     return found
 

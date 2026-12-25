@@ -1043,17 +1043,18 @@ class Describer:
 
     def places(self):
         """Where the module's places are in the line's frame (D36), so that a query can tell whether a shuttle is at one: for each
-        point of a kind of place (one with a lab:placeTolerance: a ProcessingPoint), the variables <point>X, <point>Y and <point>Yaw of the
+        point a carrier can stand at (a lab:CarrierPoint: a ProcessingPoint), the variables <point>X, <point>Y and <point>Yaw of the
         Knowledge, about the point's coordinate (its AbsoluteX, AbsoluteY, AbsoluteYaw), and the mapping that composes them from the point
         and the base it is relative to (the base's pose, yaw in degrees; the base is placed on the line). None without such a
         point."""
         from aas_model.submodel_templates.knowledge import StateVariable, StateVariableCardinality, StateVariableValueType
         from .capabilities import vocabulary
         from modplan.vocabulary import LAB as VOCABULARY_LAB
+        from rdflib import RDFS
 
         graph = vocabulary().graph
         named = [name for name, point in self.spec.points.items()
-                 if graph.value(VOCABULARY_LAB[local(meaning(point.meaning))], VOCABULARY_LAB.placeTolerance) is not None]
+                 if (VOCABULARY_LAB[local(meaning(point.meaning))], RDFS.subClassOf, VOCABULARY_LAB.CarrierPoint) in graph]
         if not named:
             return None
         variables, sources, sinks, lines = {}, [source("ModuleBase", coordinate_ref("ModuleBase"))], [], []
