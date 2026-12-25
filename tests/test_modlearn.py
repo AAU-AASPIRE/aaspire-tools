@@ -106,6 +106,20 @@ def test_a_run_s_service_time_starts_after_its_last_wait_and_only_sent_calls_cou
     assert found[0].inputs == {"Uuid": "urn:t"}
 
 
+def test_a_run_that_was_ahead_of_what_it_waits_for_is_not_measured():
+    t0, base = "2026-12-22T10:00:00Z", 1797933600_000_000_000
+    rows = []
+    for node, ahead in (("05 MoveToPosition_2", None), ("07 MoveToPosition_3", "2300")):
+        point = {"_measurement": "exec_node", "_time": t0, "task": "urn:t", "node": node, "capability": "Transporting",
+                 "resource": "urn:shuttle"}
+        fields = {"span_id": node[:2], "status": "succeeded", "end_ns": str(base + 4_000_000_000),
+                  "capability_path": CD + "/ModuleControl/MoveToPosition", "inputs": '{"Uuid":"urn:t"}'}
+        if ahead:
+            fields["ahead_ms"] = ahead
+        rows += [dict(point, _field=k, _value=v) for k, v in fields.items()]
+    assert [r.seconds for r in runs(parse_csv(_csv(rows)))] == [pytest.approx(4.0)]
+
+
 class FakeServer:
     def __init__(self, items):
         self.items = items      # path -> JSON

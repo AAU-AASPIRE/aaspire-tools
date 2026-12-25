@@ -31,12 +31,14 @@ def collection(name, *value):
     return {"modelType": "SubmodelElementCollection", "idShort": name, "value": list(value)}
 
 
-def controlled(line_: dict, seed: int = 1) -> tuple[Line, dict]:
-    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls."""
+def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule") -> tuple[Line, dict]:
+    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the station
+    that takes a rejected one."""
     names = {m["id"]: describe.KIND[m["kind"]][0] for m in line_["modules"]}
-    sim = Line(line_, {"modules": names}, Store(""), seed)
+    env = {"modules": names, "ends": list(dict.fromkeys(("LoadingModule", "UnloadingModule", rejects)))}
+    sim = Line(line_, env, Store(""), seed)
     sim.hello()
-    docks = {names[m["id"]]: m["dock"] for m in line_["modules"]} | {"LoadingModule": (120, 120, 0), "UnloadingModule": (600, 120, 0)}
+    docks = {names[m["id"]]: m["dock"] for m in line_["modules"]} | {"LoadingModule": (120, 120, 0), "UnloadingModule": (600, 120, 0), "RejectingModule": (600, 120, 0)}
     ids = iter(range(1000))
 
     def call(at: str, skill: str, **given) -> dict:
@@ -53,15 +55,15 @@ def controlled(line_: dict, seed: int = 1) -> tuple[Line, dict]:
     call("PlanarShuttle1", "Occupy")
     for at, skill in (("LoadingModule", "Loading"), ("FillingModule", "Filling"), ("StopperingModule", "Stoppering"),
                       ("CappingModule", "Capping"), ("InspectionModule", "Inspection"), ("UnloadingModule", "Unloading")):
+        if skill == "Unloading" and said["Inspection"].get("Result", "").endswith("Failed"):
+            at, skill = rejects, "Rejecting"
         call(at, "Occupy")
         x, y, theta = describe.place(docks[at])
         call("PlanarShuttle1", "MoveToPosition", X=x, Y=y, Theta=theta)
-        if at == "UnloadingModule" and said["Inspection"].get("Result", "").endswith("Failed"):
-            skill = "Rejecting"
         said[skill] = call(at, skill)
         call(at, "Release")
     call("PlanarShuttle1", "Release")
-    return sim, {"modules": names}
+    return sim, env
 
 
 def test_a_run_is_told_as_the_agents_runs_are():
@@ -85,11 +87,13 @@ def test_a_run_is_told_as_the_agents_runs_are():
     assert told["messages"] == len(log["messages"]) and "log" not in run.told(given, 1, "", env, sim, False)
 
 
-def test_a_rejected_vial_is_not_a_good_one():
+@pytest.mark.parametrize("station", ["RejectingModule", "UnloadingModule"])
+def test_a_rejected_vial_is_not_a_good_one(station):
     given = line(reject=1)
-    sim, env = controlled(given)
+    sim, env = controlled(given, rejects=station)
     told = run.told(given, 1, "", env, sim, True)
     assert told["ok"] and told["rate"] == 0 and told["log"]["units"][0]["rejected"]
+    assert {m["to"] for m in told["log"]["messages"]} == {"Controller", "Table", "Loading", "Unloading", *(m["id"] for m in given["modules"])}
 
 
 def test_what_came_of_a_batch_that_did_not_end():
@@ -136,6 +140,18 @@ def test_a_place_is_where_the_vial_is():
     for at in PLACES.values():
         x, y, rz = describe.dock(*describe.place(at))
         assert (x, y) == pytest.approx(at[:2]) and (rz - at[2]) % 360 == pytest.approx(0)
+
+
+def test_an_answer_has_the_outputs_its_operation_declares():
+    operation = lambda *names: {"modelType": "Operation", "idShort": "Start",                                 # noqa: E731
+                                "outputVariables": [{"value": {"idShort": n}} for n in names]}
+    skills = {"idShort": "Skills", "submodelElements": [collection("Inspection", collection("Start", operation("Accepted", "ErrorID", "InspectionResult"))),
+                                                        collection("Speed", property_("Value", 1))]}
+    env = {"modules": {}, "ends": [], "submodels": {f"{describe.AAS}InspectionModule/submodels/Skills": skills}}
+    sim = Line(line(modules=[], recipe=[]), env, Store(""), 1)
+    names = lambda *of: [a["value"]["idShort"] for a in sim.result(*of)["outputArguments"]]                    # noqa: E731
+    said = {"Result": "failed", "InspectionResult": "failed", "Forced": False}
+    assert names("InspectionModule", "Inspection", {"Session": UNIT}, True, said) == ["Accepted", "ErrorID", "InspectionResult"]
 
 
 def test_time_covered():

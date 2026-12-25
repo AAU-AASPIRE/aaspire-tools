@@ -127,6 +127,31 @@ def test_a_join_is_stated_where_what_was_decided_before_leaves_it_open(edges, jo
     assert judged(edges, joins) == missing
 
 
+def test_a_timed_precedes_orders_other_ends_of_its_processes():
+    """17.1 (D82): the move overlaps the station's Occupying, inside its order."""
+    graph = read_graph(_json(FIXTURES / "g07-timed-precedes" / "aas.json")).graph
+    occupy, move, leave, fill = (f"ProcessStructures/Main/Processes/{n}" for n in ("OccupyStation", "ToStation", "LeaveDepot", "Fill"))
+    assert not graph.before(occupy, move) and graph.before(occupy, move, ("start", "start")) and graph.before(occupy, move, ("end", "end"))
+    assert graph.before(occupy, fill) and not graph.before(occupy, leave) and not graph.before(move, leave, ("start", "start"))
+
+
+@pytest.mark.parametrize("change", ["an unknown relation", "a guard beside it"])
+def test_a_relation_is_one_of_two_and_has_no_guard(change):
+    environment = _json(FIXTURES / "g07-timed-precedes" / "aas.json")
+    structure = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures")["submodelElements"][0]
+    edges = next(e for e in structure["value"] if e["idShort"] == "Precedes")["value"]
+    timed = next(e for e in edges if e["idShort"] == "OccupyStation_LeaveDepot_StartToStart")
+    if change == "an unknown relation":
+        timed["annotations"][0]["value"] = "StartToEnd"
+    else:
+        timed["annotations"].append({"modelType": "ReferenceElement", "idShort": "Outcome", "semanticId": {
+            "type": "ExternalReference", "keys": [{"type": "GlobalReference", "value":
+                "https://smartproductionlab.aau.dk/ProcessStructure/Precedes/Outcome/1/0"}]},
+            "value": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "urn:taken"}]}})
+    (finding,) = read_graph(environment).findings
+    assert (finding.code, finding.path.rsplit("/", 1)[-1]) == ("graph.relation", "OccupyStation_LeaveDepot_StartToStart")
+
+
 def test_a_join_that_is_neither_any_nor_all_is_refused():
     environment = _json(FIXTURES / "g06-join" / "aas.json")
     structures = next(s for s in environment["submodels"] if s["idShort"] == "ProcessStructures")

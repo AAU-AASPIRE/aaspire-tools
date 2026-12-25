@@ -31,7 +31,7 @@ from . import describe
 from .line import SEM, Line, Store, handler, serve
 
 BRIDGE = "172.17.0.1"                # docker's bridge: where a container finds this process
-LOADING, UNLOADING = "LoadingModule", "UnloadingModule"
+LOADING, UNLOADING, REJECTING = "LoadingModule", "UnloadingModule", "RejectingModule"
 CLAIMS = ("Occupy", "Release")
 
 
@@ -71,8 +71,11 @@ def observe(store: Store, env: dict) -> None:
     for subject, name, value in describe.places(env):
         store.observe(subject, "Absolute" + name, float(value))
     for nest, purpose, module in (("InputNest", "Supply", LOADING), ("GoodNest", "Delivery", UNLOADING),
-                                  ("RejectNest", "Rejection", UNLOADING)):
-        store.observe(aas + nest, "NestPurpose", SEM + purpose)
+                                  ("RejectNest", "Rejection", UNLOADING), ("RejectBin", None, REJECTING)):
+        if aas + nest not in env["shells"]:          # (rejected into a nest, or since 25 Dec 2026 a bin)
+            continue
+        if purpose:
+            store.observe(aas + nest, "NestPurpose", SEM + purpose)
         store.observe(aas + nest, "MountedAt", aas + module)
     store.observe(aas + "InputNest", "Material", "https://smartproductionlab.aau.dk/assets/Vial2R")
     store.observe(aas + "Operator1", "Available", True)
@@ -267,7 +270,7 @@ def covered(spans: list[tuple[float, float]]) -> float:
 
 def messages(calls: list[dict], page: dict, at) -> list[dict]:
     """Every call and its answer, between the controller and the module or the table."""
-    ends = {LOADING: "Loading", UNLOADING: "Unloading"}
+    ends = {LOADING: "Loading", UNLOADING: "Unloading", REJECTING: "Unloading"}      # (as the page names the line's two)
     found = []
     for call in calls:
         to = page.get(call["at"]) or ends.get(call["at"], "Table")
