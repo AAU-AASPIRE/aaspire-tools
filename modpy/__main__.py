@@ -2,7 +2,7 @@
 
     python -m modpy serve <spec.yaml> [<spec.yaml> ...] [--port 4840] [--speed 1] [--live [<item>,...]]
                           [--announce] [--packages <folder> [--package-port 8088]]
-                          [--service-port 8000 [--data <folder>]]
+                          [--service-port 8000 [--data <folder>]] [--motion mqtt://<broker>]
     python -m modpy camera <spec.yaml> [--target pi] [--data data] [--port 8001] [--simulate]
 
 Every module is below /Objects/<Module> of one OPC UA server, its devices simulated (``SimPoints``).
@@ -11,7 +11,8 @@ the C3 Bridge, a gripper over TCP); ``--live Robot`` only those items, the rest 
 (``_opcua-tcp._tcp``), so that the registration service finds it (modreg serve --discover);
 ``--packages`` serves the modules' AASX files (``modreg package``), <Module>.aasx in that folder, where the
 service fetches them (http://<host>:8088/<Module>.aasx). ``--service-port`` serves each module's own
-service as a Pi's (health, position; modpy.service), its positions kept in ``--data``.
+service as a Pi's (health, position; modpy.service), its positions kept in ``--data``. ``--motion`` tells of the live
+robots' joints over MQTT while they move (modpy.motion).
 
 ``camera`` runs only the module's cameras, beside the FORTE that runs the module (modpy.camera_service).
 """
@@ -28,6 +29,7 @@ import threading
 from modgen import load
 
 from .devices import LivePoints
+from .motion import follow
 from .points import SimPoints
 from .run import Runtime
 from .service import ModuleService, send_package
@@ -83,6 +85,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--service-port", type=int, help="serve the modules' own service (health, position) on this port")
     p.add_argument("--service-host", default="0.0.0.0", help="the address the service listens on (default: all)")
     p.add_argument("--data", type=Path, default=Path("data"), help="where the service keeps the modules' positions")
+    p.add_argument("--motion", metavar="MQTT_URL", help="tell of the live robots' joint angles on aaspire/<line>/robot/<Module>/motion")
+    p.add_argument("--line", default="lab", help="the line in that topic")
     c = sub.add_parser("camera", help="serve a module's cameras to the FORTE beside it, over Modbus")
     c.add_argument("spec", type=Path)
     c.add_argument("--target", default="pi", help="the target of the spec this runs on (its Modbus server, its images)")
@@ -112,6 +116,11 @@ def main(argv: list[str] | None = None) -> None:
             points = LivePoints(spec, args.speed, set(filter(None, args.live.split(","))) or None)
             log.info("%s: live %s", spec.module, sorted(points.devices) or "(no item has a device)")
         runtimes.append(Runtime(spec, points))
+    if args.motion:
+        try:                                     # the robots are served without it
+            follow(runtimes, args.motion, args.line)
+        except Exception as e:                   # no paho-mqtt, no such URL
+            log.error("the robots' motion is not told: %s", e)
     stop = threading.Event()
     for rt in runtimes:
         threading.Thread(target=rt.loop, args=(stop,), name=rt.spec.module, daemon=True).start()

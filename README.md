@@ -46,7 +46,7 @@ python -m modplan export aas/ --capability Filling --value FillVolume=2.0 --as h
 python -m modsync pull --host 192.168.0.203                             # which module is this, and how does it drift from its spec?
 python -m modsync reconfigure http://localhost:8081 --shell FillingModule --dry-run   # bring the module to its AAS
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840   # simulated
-python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated
+python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated; --motion mqtt://<broker> tells of their joints while they move
 python -m modpy camera cell/modules/inspection.yaml --simulate                                         # the inspection module's camera, drawn vials
 python -m modreg package loading --with unloading scrapping --host 172.20.100.172 --out packages        # their AASX files: the AASs with pictures and CAD
 BT_CONTROLLER_IMAGE=bt-controller:main python -m modsim --basyx http://localhost:8081 --store http://localhost:7878     # the scheduler's simulated lines, :8099

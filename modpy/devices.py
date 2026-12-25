@@ -10,7 +10,8 @@ then neither ready nor busy, so no skill starts on it and one running ends by it
 **Robot** (``device: {c3bridge: {host, port, poll}}``): every input and output with ``var`` is that KRL
 global of the robot program (AaspireVars.dat). Outputs are written in the order the module wrote
 them, each change once; after a reconnection every output is written again, as the controller may
-have been restarted. Inputs are read every ``poll`` seconds (default 0.05).
+have been restarted. Inputs are read every ``poll`` seconds (default 0.05). With ``on_axes`` set (modpy.motion) the angles of
+the robot's joints are read along with them on the same connection, each time while it runs a job or moves, else once a second.
 
 **Gripper** (``device: {tcp: {host, port, messages: {<var>: <text>}, settle}}``): an output with
 ``var: <message>`` sends that message's text when it turns on. An input with ``var: <message>`` is
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 from collections import deque
 import logging
+import re
 import socket
 import threading
 import time
@@ -73,6 +75,9 @@ class C3Robot(Device):
         self.pending: deque[tuple[str, object]] = deque()
         self.connected = False                   # the last exchange with the controller went through
         self.trouble = ""                        # why not, if not
+        self.on_axes = None                      # told of the joints' angles: (time, six degrees)
+        self._axes: tuple[float, tuple] | None = None
+        self._moving = False
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, name=f"c3:{name}", daemon=True)
@@ -129,6 +134,36 @@ class C3Robot(Device):
         read = {name: from_krl(self.bridge.read(inp.var), inp.type) for name, inp in self.eq.inputs.items()}
         with self.lock:
             self.values = read
+        if self.on_axes is not None:
+            self._read_axes()
+
+    def _read_axes(self) -> None:
+        """The joints' angles, their time the middle of the call. A robot that does not tell them is served as before."""
+        asked, last = time.time(), self._axes
+        if last is not None and not self._moving and not self.values.get("Busy") and 0 <= asked - last[0] < 1.0:
+            return
+        try:
+            angles = axes_of(self.bridge.read("$AXIS_ACT"))
+        except (C3Error, ValueError) as e:
+            log.warning("%s: its joints' angles are not read: %s", self.name, e)
+            self.on_axes = None
+            return
+        at = (asked + time.time()) / 2
+        self._moving = last is not None and max(abs(a - b) for a, b in zip(last[1], angles)) > 0.01
+        self._axes = (at, angles)
+        try:
+            self.on_axes(at, angles)
+        except Exception:                                # whoever listens never stops the robot
+            log.exception("%s: its joints' angles are not told", self.name)
+            self.on_axes = None
+
+
+def axes_of(text: str) -> tuple[float, ...]:
+    """The six angles, degrees, of ``$AXIS_ACT``: ``{E6AXIS: A1 0.0, A2 -90.0, ..., E1 0.0, ...}``."""
+    found = dict(re.findall(r"\b(A[1-6])\s+([-+]?[\d.]+(?:[eE][-+]?\d+)?)", text))
+    if len(found) != 6:
+        raise ValueError(f"$AXIS_ACT is {text[:80]!r}")
+    return tuple(float(found[f"A{i}"]) for i in range(1, 7))
 
 
 class TcpLink:
