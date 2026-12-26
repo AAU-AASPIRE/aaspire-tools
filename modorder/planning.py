@@ -165,6 +165,23 @@ class Planner:
         """The readiness task an order needs before it runs (D64 (4)): ``_readiness``."""
         return _readiness(self, order, envs, states)
 
+    def stocked(self, order: Order, envs: list[dict], process: dict, roles: dict[str, list[str]], store):
+        """Whether the modules hold what the order uses up, and which may make it with what they are loaded with (D84):
+        ``stock.check``. RuntimeError where the store does not answer."""
+        from modplan.execution import read, read_graph
+
+        from . import stock
+        product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
+        if product is None:
+            return stock.Stocked(reasons=[f"the AAS server has no product AAS {order.product}"], roles=roles)
+        try:
+            _, goal, problem = self._load()
+            needed = stock.needs(read_graph(process).graphs, read(merged(envs)), envs, roles, product, problem.requirement)
+            named = goal.materials(product)
+        except Exception as e:  # noqa: BLE001 - as in plan: what cannot be read stops the order, and why is said
+            return stock.Stocked(reasons=[f"what the order uses up: {type(e).__name__}: {e}"], roles=roles)
+        return stock.check(order.quantity, needed, roles, envs, named, store)
+
     def unresolved(self, deviation: dict, envs: list[dict], states: dict[str, dict], unit: dict[str, str]):
         """What of a deviation is not in order (D66 (5)): ``recovery.unresolved``."""
         from . import recovery
