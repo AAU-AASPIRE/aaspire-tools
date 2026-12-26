@@ -3,11 +3,12 @@
     Created   the request read; refused (400) if it cannot be an order
     Planning  its Process AAS generated: the product's Bill of Process and the order's nests, planned (``planning``)
               and published; or, where the order names a Process AAS, that one
-    Checked   the backend can run it (else Refused, with why)
+    Checked   the backend can run it (else Refused, with why); what the modules lack of its material is a warning
     Scheduled the backend's schedule (none yet: bt-controller admits the units in turn); first, where the line's
               resources are not all running, the readiness task that brings them up (D64 (4)), and the units once
               it has succeeded (back to Checked where it failed)
-    Released  the units handed to the backend, each with its index and whether it is sampled
+    Released  the units handed to the backend, each with its index and whether it is sampled; not while the modules
+              hold too little of its material, or one it may not use (D84): it stays Checked until somebody loads them
     Running   progress from the backend, and from the store what each unit became, until every unit has ended:
               Finished; or Aborted. Then judged against its goal: Fulfilled or NotFulfilled, and late or not
     Held      on request, from Running, and back
@@ -35,6 +36,7 @@ from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PL
 from .backends import StoreUnits
 from .planning import CATALOG, line_environments, on_line, resource_states
 from .recovery import HELD_BY, OCCUPANCY, blocking, claimed, freed, in_words, unit_values
+from .stock import Stocked
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
@@ -75,6 +77,7 @@ class Manager:
              if (v.get("recovery") or {}).get("result") == "Running"), None)
         self.settling = 0
         self.basis: dict[str, object] = {}          # what each recovery was planned from, by its deviation
+        self.able: dict[int, dict] = {}             # who may fill an order's roles whatever they are loaded with, by its number
 
     def _keep(self, order: Order) -> None:
         """Write the order to its AAS; the AAS server is where it is kept."""
@@ -141,6 +144,12 @@ class Manager:
             found = self.backend.check(order)
             reasons += found.reasons
             warnings += found.warnings
+        if not reasons:
+            try:
+                stocked = self._stocked(order)
+                warnings += [f"not to be released yet: {r}" for r in stocked.reasons] + stocked.warnings
+            except RuntimeError as e:                # asked again when it is released
+                warnings.append(f"what the modules hold is not known: {e}")
         with self.lock:
             order.warnings += warnings
             if reasons:
@@ -177,6 +186,16 @@ class Manager:
             warnings += matched.warnings
             order.eligibility = matched.eligibility
 
+    def _stocked(self, order: Order) -> Stocked:
+        """Whether the modules hold what the order uses up now (D84); nothing to say without a store or a planner."""
+        roles = self.able.setdefault(order.number, dict(order.eligibility.get("roles") or {}))
+        store = getattr(self.planner, "store", None)
+        if store is None or not hasattr(self.planner, "stocked") or (process := self._process(order.process)) is None:
+            return Stocked(roles=roles)
+        line = order.line or getattr(self.planner, "line", None)
+        envs = line_environments(self.aas)
+        return self.planner.stocked(order, on_line(envs, line) if line else envs, process, roles, StoreUnits(store))
+
     def release(self, number: int) -> Order:
         with self.lock:
             order = self.get(number)
@@ -189,10 +208,15 @@ class Manager:
                 raise OrderError(409, [f"a deviation of {self.orders[self.recovering[0]].id_short} is being recovered"])
             try:                                  # since it was Checked its Process AAS may have changed, or the form read
                 reasons = self.backend.check(order).reasons
+                stocked = Stocked(reasons) if reasons else self._stocked(order)
             except RuntimeError as e:
                 raise OrderError(503, [str(e)]) from e
-            if reasons:
-                raise OrderError(409, reasons)
+            if stocked.reasons:
+                raise OrderError(409, stocked.reasons)
+            order.warnings += [w for w in stocked.warnings if w not in order.warnings]
+            if stocked.roles != (order.eligibility.get("roles") or {}):
+                order.eligibility = {**order.eligibility, "roles": stocked.roles}
+                self._keep(order)                 # the backend reads there who may fill a role
             order.reasons = []                    # why an earlier release came to nothing
             order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
             readiness = self._prepare(order)

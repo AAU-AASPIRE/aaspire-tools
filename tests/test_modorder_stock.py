@@ -20,9 +20,12 @@ from aas_model.resource_instances.modules.filling_module import filling_module
 from aas_model.resource_instances.modules.inspection_module import inspection_module
 from aas_model.resource_instances.modules.stoppering_module import stoppering_module
 from modorder import stock
+from modorder.manager import Manager
+from modorder.order import CHECKED, RUNNING, OrderError
 from modorder.planning import BESIDE, LAB, STATE_GRAPH, merged
 from modplan.execution import read
 from modreg import model
+from test_modorder import PRODUCT, FakeAas, FakeBackend, ReadyPlanner
 
 if not hasattr(part_instances, "LOT_FACTORIES"):
     pytest.skip("this aas-model does not say what a module is loaded with (before 25 Dec 2026)", allow_module_level=True)
@@ -183,3 +186,54 @@ def test_a_line_that_uses_nothing_up_is_not_asked_about(line):
         def select(self, query):
             raise AssertionError("asked")
     assert stock.check(5, [], ROLES, line, set(), Silent()) == stock.Stocked(roles=ROLES)
+
+
+# In an order's life.
+class StockedPlanner(ReadyPlanner):
+    def __init__(self, aas):
+        super().__init__(aas)
+        self.now, self.given = stock.Stocked(roles={"M": ["m1", "m2"]}), []
+
+    def plan(self, order, envs, process_id):
+        found = super().plan(order, envs, process_id)
+        found.eligibility = {"steps": [], "roles": {"M": [f"{AAS}M1", f"{AAS}M2"]}}
+        return found
+
+    def stocked(self, order, envs, process, roles, store):
+        self.given.append(roles)
+        if isinstance(self.now, Exception):
+            raise self.now
+        return stock.Stocked(self.now.reasons, self.now.warnings, {**roles, **self.now.roles})
+
+
+def test_an_order_waits_checked_until_the_modules_hold_what_it_needs(monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    monkeypatch.setattr(manager, "blocking", lambda *_: [])
+    aas = FakeAas()
+    aas.add(PRODUCT)
+    backend, planner = FakeBackend(), StockedPlanner(aas)
+    m = Manager(aas, backend, planner)
+    planner.now = stock.Stocked(["RubberStopper13: 5 pieces needed, 1 piece left"])
+    o = m.check(m.submit({"product": PRODUCT, "quantity": 3}).number)
+    assert o.state == CHECKED and o.reasons == []
+    assert "not to be released yet: RubberStopper13: 5 pieces needed, 1 piece left" in o.warnings
+    with pytest.raises(OrderError) as refused:
+        m.release(1)
+    assert refused.value.status == 409 and refused.value.reasons == ["RubberStopper13: 5 pieces needed, 1 piece left"]
+    assert o.state == CHECKED and backend.submitted == []
+    planner.now = RuntimeError("the state store does not answer")
+    with pytest.raises(OrderError) as unknown:
+        m.release(1)
+    assert unknown.value.status == 503 and o.state == CHECKED
+    # Loaded, but one of the two with something else: it is left out, in the order's AAS too, where the backend reads it.
+    planner.now = stock.Stocked(warnings=["M2: left out"], roles={"M": [f"{AAS}M1"]})
+    backend.submit = lambda order, units: (_ for _ in ()).throw(RuntimeError("not now"))
+    with pytest.raises(OrderError):
+        m.release(1)
+    assert Manager(aas, backend, planner).get(1).eligibility["roles"] == {"M": [f"{AAS}M1"]}
+    # Released again once it is loaded right: both, not only those the last try left.
+    del backend.submit
+    planner.now = stock.Stocked()
+    assert m.release(1).state == RUNNING
+    assert planner.given[-1] == {"M": [f"{AAS}M1", f"{AAS}M2"]} == o.eligibility["roles"]
