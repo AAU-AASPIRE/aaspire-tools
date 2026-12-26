@@ -35,6 +35,7 @@ LOADING, UNLOADING, REJECTING = "LoadingModule", "UnloadingModule", "RejectingMo
 CLAIMS = ("Occupy", "Release")
 EVERY_S = 0.5                        # wall seconds between two tellings of a run that is followed
 SHARE = 0.05                         # and the part of its computing that they may take
+PLENTY = 1e6                         # of a material, in whatever unit: more than any batch takes
 
 
 def wall_for(line: dict) -> float:
@@ -106,6 +107,11 @@ def observe(store: Store, env: dict) -> None:
         store.observe(aas + nest, "MountedAt", aas + module)
     store.observe(aas + "InputNest", "Material", "https://smartproductionlab.aau.dk/aas/Vial2R")
     store.observe(aas + "Operator1", "Available", True)
+    # What a module uses up (D84) never runs out here: it would wait for it, and nobody refills a simulated line.
+    for name in env["modules"].values():
+        known = describe.child(env["submodels"][f"{aas}{name}/submodels/Variables"], "Knowledge")["value"]
+        if any(e["idShort"] == "MaterialAmount" for e in known):
+            store.observe(aas + name, "MaterialAmount", PLENTY)
 
 
 # --- the controller ----------------------------------------------------------------------------------------------------------

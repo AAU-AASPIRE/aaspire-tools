@@ -246,6 +246,18 @@ def test_the_newest_order_with_the_whole_process(monkeypatch):
         lab.read("http://x", "http://y")
 
 
+def test_what_a_module_uses_up_never_runs_out(monkeypatch):
+    """A capability that takes a stopper waits until the store says there is one (D84); an inspection uses nothing up."""
+    monkeypatch.setattr(describe, "places", lambda env: [])
+    known = {"StopperingModule": ["OccupiedBy", "MaterialAmount"], "InspectionModule": ["OccupiedBy"]}
+    env = {"shells": {}, "modules": {"S": "StopperingModule", "I": "InspectionModule"},
+           "submodels": {f"{describe.AAS}{name}/submodels/Variables": {"submodelElements": [collection("Knowledge", *(collection(v) for v in names))]}
+                         for name, names in known.items()}}
+    store = Store("")
+    run.observe(store, env)
+    assert {s: v for (s, name), v in store.dirty.items() if name == "MaterialAmount"}.keys() == {f"{describe.AAS}StopperingModule"}
+
+
 @pytest.mark.skipif(not (os.environ.get("BT_CONTROLLER") or os.environ.get("BT_CONTROLLER_IMAGE")) or not os.environ.get("MODSIM_LAB"),
                     reason="BT_CONTROLLER or BT_CONTROLLER_IMAGE, and MODSIM_LAB (the lab's AASs as modsim.lab reads them)")
 def test_the_controller_runs_a_batch():
