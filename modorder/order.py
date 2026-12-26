@@ -181,6 +181,12 @@ class Order:
                  if p and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
         return f"{self.id}Recovery{max(taken, default=0) + 1:02d}Process"
 
+    def failed_tasks(self, deviation: dict) -> list[str]:
+        """The tasks whose failure ``deviation`` and the other open deviations of its unit record: what they still hold, its
+        recovery lets go first."""
+        return list(dict.fromkeys([deviation["task"], *(d["task"] for d in self.open_deviations()
+                                                        if d.get("unit") and d.get("unit") == deviation.get("unit"))]))
+
     def deviation(self, deviation_id: str) -> dict:
         found = next((d for d in self.deviations if d["id"] == deviation_id), None)
         if found is None:

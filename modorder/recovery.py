@@ -2,8 +2,9 @@
 
 ``unresolved`` says from the state store what of a deviation still is not in order: the unit it concerns, if a carrier
 still holds it, and the resources it concerns that the line can command and that do not run in Production. ``plan``
-has pddl-planner plan a task to that goal (aas-model's ``recovery_task``) from the store's state; which steps it takes
-follows from what the resources and the operator offer. Nothing unresolved, there is nothing to plan: a person's approval
+has pddl-planner plan a task to that goal (aas-model's ``recovery_task``) from the store's state, as the tasks that failed
+leave it once they let go what they still hold (``freed``: bt-controller has them do so before the recovery's first step, a
+device takes commands from its occupant only); which steps it takes follows from what the resources and the operator offer. Nothing unresolved, there is nothing to plan: a person's approval
 closes the deviation. ``in_words`` tells a person what is unresolved before they close one without a recovery. The
 manager keeps the plan, its approval and its end with the deviation (``modorder.manager``)."""
 from __future__ import annotations
@@ -19,6 +20,8 @@ from .planning import (EXECUTE, LAB, MAINTENANCE, RESETTING, RESOURCE_TYPE, STAT
 
 PRODUCTION = f"{LAB}ProductionMode"
 OCCUPANCY, HELD_BY = f"{LAB}Occupancy", f"{LAB}HeldBy"
+OCCUPIED_BY, PACKML_STATE, UNIT_MODE = f"{LAB}OccupiedBy", f"{LAB}PackMLState", f"{LAB}UnitMode"
+STOPPED = f"{LAB}PackMLStopped"
 POINT, MOUNT = f"{LAB}ProcessingPoint", f"{LAB}Mount"
 CARRIER = 120.0                     # mm, a planar shuttle's side: two closer than this on both axes overlap
 # The two ways the operator takes a unit off a carrier: at the service point, or where it stands, when it cannot get there.
@@ -27,13 +30,19 @@ AT_SERVICE_POINT, IN_PLACE = "RemoveUnit", "RemoveUnitInPlace"
 
 @dataclass
 class Unresolved:
-    """What of a deviation is not in order: the carrier its unit is still on, the resources to bring back, and what the
-    line cannot put right itself."""
+    """What of a deviation is not in order: the carrier its unit is still on, the resources to bring back, what the line
+    cannot put right itself, and the resources the tasks that failed still occupy."""
     unit_on: str | None = None
     resources: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
+    claimed: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
+        return bool(self.planned or self.claimed)
+
+    @property
+    def planned(self) -> bool:
+        """Whether it takes a plan: what is only occupied is let go without one."""
         return bool(self.unit_on or self.resources or self.reasons)
 
 
@@ -80,7 +89,29 @@ def in_words(left: Unresolved, states: dict[str, dict]) -> list[str]:
         s = states.get(r) or {}
         state, mode = _name(s.get("state") or "").removeprefix("PackML"), _name(s.get("mode") or "").removesuffix("Mode")
         said.append(f"{_name(r)} is {state or 'in no known state'}" + (f", in {mode}" if mode else ""))
+    said += [f"{_name(r)} is still occupied by the task that failed" for r in left.claimed]
     return said + list(left.reasons)
+
+
+def claimed(states: dict[str, dict], tasks: list[str]) -> list[str]:
+    """The resources that ``tasks`` occupy, as the store shows them."""
+    return sorted(r for r, s in states.items() if (s.get("values") or {}).get(OCCUPIED_BY) in tasks)
+
+
+def freed(states: dict[str, dict], left: Unresolved) -> tuple[dict[str, dict], list[str]]:
+    """The states once the tasks that failed have let go what they hold, as bt-controller has them do it, and the steps that
+    takes: each resource released, but the unit's carrier, which is stopped where it runs and taken into Maintenance."""
+    steps = [f"{_name(r)}: Releasing" for r in left.claimed if r != left.unit_on]
+    states = {r: {**s, "values": {p: v for p, v in (s.get("values") or {}).items() if p != OCCUPIED_BY or r not in left.claimed}}
+              for r, s in states.items()}
+    carrier = states.get(left.unit_on or "")
+    if carrier and carrier.get("state") == EXECUTE:
+        steps.append(f"{_name(left.unit_on)}: Stopping")
+        carrier["state"] = carrier["values"][PACKML_STATE] = STOPPED
+    if carrier and carrier.get("mode") != MAINTENANCE:
+        steps.append(f"{_name(left.unit_on)}: ToMaintenance")
+        carrier["mode"] = carrier["values"][UNIT_MODE] = MAINTENANCE
+    return states, steps
 
 
 def concerned(envs: list[dict], left: Unresolved) -> list[dict]:
@@ -106,7 +137,8 @@ def concerned(envs: list[dict], left: Unresolved) -> list[dict]:
 
 def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit: dict[str, str], left: Unresolved,
          process_id: str, in_place: bool = False) -> Planned:
-    """The task that puts ``left`` right, planned: its Process and Task AAS and its steps; or the reasons there is none."""
+    """The task that puts ``left`` right, planned: its Process and Task AAS and its steps, those of the tasks that failed
+    before them (``freed``); or the reasons there is none."""
     from aas_model.task_template import recovery_task
     if left.reasons:
         return Planned(reasons=list(left.reasons))
@@ -114,6 +146,7 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit:
     if product is None:
         return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
     task_id = process_id.removesuffix("Process")
+    states, first = freed(states, left)
     envs = concerned(envs, left)
     there = {e["assetAdministrationShells"][0]["id"] for e in envs}
     try:
@@ -129,7 +162,7 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit:
     exported, task = found
     return Planned(process=process_id, environment=exported.environment, task=task,
                    warnings=[f"{f.code} {f.path}" for f in exported.findings],
-                   steps=[f"{_name(s.capability.aas)}: {s.capability.path.rsplit('/', 1)[-1]}" for s in exported.plan])
+                   steps=first + [f"{_name(s.capability.aas)}: {s.capability.path.rsplit('/', 1)[-1]}" for s in exported.plan])
 
 
 def _centre(x: float, y: float, yaw: float, mount: dict[str, float]) -> tuple[float, float]:

@@ -50,8 +50,9 @@ class Backend(Protocol):
 
     def check(self, order: Order) -> Checked: ...
     def submit(self, order: Order, units: list[dict]) -> None: ...
-    def run_task(self, process: str, unit: str | None = None) -> None: ...   # a task that makes no unit (D64 (4));
-    #                                                                          unit: the one it is about (D66 (5))
+    def run_task(self, process: str, unit: str | None = None, frees: list[str] | None = None,
+                 only_frees: bool = False) -> None: ...  # a task that makes no unit (D64 (4)); unit: the one it is about
+    #                                                      (D66 (5)); frees: failed tasks that let go what they hold first
     def task_state(self) -> str: ...                             # the task's: running, done or failed
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]: ...   # of each batch that has any (D66)
     def set_deviation(self, deviation: str, state: str) -> None: ...         # Open, Approved or Closed (D66 (5))
@@ -237,10 +238,11 @@ class BtController:
     def submit(self, order: Order, units: list[dict]) -> None:
         self._start(order.process, order.quantity, order.instances or order.quantity, "production", order.id)
 
-    def run_task(self, process: str, unit: str | None = None) -> None:
+    def run_task(self, process: str, unit: str | None = None, frees: list[str] | None = None, only_frees: bool = False) -> None:
         """Run the task of ``process`` once (its graph makes no unit: the readiness task, D64 (4)), as maintenance;
-        ``unit``: the one it is about, where there is one (a recovery's, D66 (5))."""
-        self._start(process, 1, 1, "maintenance", process, unit)
+        ``unit``: the one it is about, where there is one (a recovery's, D66 (5)); ``frees``: the tasks that failed on it
+        before, which let go what they still hold first, with ``only_frees`` nothing more."""
+        self._start(process, 0 if only_frees else 1, 1, "maintenance", process, unit, frees)
 
     def task_state(self) -> str:
         """Where the task ``run_task`` started stands: running, done (it succeeded) or failed."""
@@ -251,7 +253,7 @@ class BtController:
         return "done" if state == "COMPLETE" else "running"
 
     def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str,
-               unit: str | None = None) -> None:
+               unit: str | None = None, frees: list[str] | None = None) -> None:
         state = self.health().get("state")
         if state in ("COMPLETE", "STOPPED"):
             self._call("POST", "operations/Reset")
@@ -265,7 +267,8 @@ class BtController:
         self._call("POST", "operations/Start", {"Process": process, "Quantity": quantity,
                                                 "Instances": instances,     # 0: all at once
                                                 "TaskKind": kind, "Batch": batch,
-                                                **({"Unit": unit} if unit else {})})
+                                                **({"Unit": unit} if unit else {}),
+                                                **({"Frees": frees} if frees else {})})
 
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
         return self.store.deviations(batches) if self.store is not None else {}

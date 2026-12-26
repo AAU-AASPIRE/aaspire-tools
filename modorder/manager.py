@@ -34,7 +34,7 @@ from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PL
                     SCHEDULED, Order, OrderError, instant, now, requested)
 from .backends import StoreUnits
 from .planning import CATALOG, line_environments, on_line, resource_states
-from .recovery import HELD_BY, OCCUPANCY, blocking, in_words, unit_values
+from .recovery import HELD_BY, OCCUPANCY, blocking, claimed, freed, in_words, unit_values
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
@@ -257,7 +257,9 @@ class Manager:
             raise OrderError(503, [f"the line's state is not read: {e}"]) from e
         basis = ({r: (s.get("state"), s.get("mode"), (s.get("values") or {}).get(OCCUPANCY)) for r, s in states.items()},
                  unit.get(HELD_BY))
-        return envs, states, unit, self.planner.unresolved(deviation, envs, states, unit), basis
+        left = self.planner.unresolved(deviation, envs, states, unit)
+        left.claimed = claimed(states, order.failed_tasks(deviation))
+        return envs, states, unit, left, basis
 
     def _recoverable(self, number: int, deviation_id: str) -> tuple[Order, dict]:
         order = self.get(number)
@@ -277,7 +279,9 @@ class Manager:
             order, deviation = self._recoverable(number, deviation_id)
             envs, states, unit, left, basis = self._question(order, deviation)
             recovery = {"inPlace": bool(in_place and left.unit_on), "steps": [], "plannedAt": now(), "result": "Planned"}
-            if left:
+            if left.claimed and not left.planned:         # nothing to plan: what is occupied is let go
+                recovery["steps"] = freed(states, left)[1]
+            elif left:
                 planned = self.planner.recovery(order, envs, states, unit, left, order.recovery_process(deviation), in_place)
                 if planned.reasons:
                     raise OrderError(409, planned.reasons)
@@ -293,21 +297,24 @@ class Manager:
             return order
 
     def approve(self, number: int, deviation_id: str, planned_at: str) -> Order:
-        """A person's approval of the recovery planned at ``planned_at``: it runs, or, where nothing is left to put right,
-        the deviation is closed. Where the line has changed since, it is planned again and has to be approved again."""
+        """A person's approval of the recovery planned at ``planned_at``: it runs, the tasks that failed letting go what they
+        still hold first (who approves it has looked at the resources), or, where nothing is left to put right, the deviation
+        is closed. Where the line has changed since, it is planned again and has to be approved again."""
         with self.lock:
             order, deviation = self._recoverable(number, deviation_id)
             recovery = deviation.get("recovery") or {}
             if recovery.get("result") != "Planned" or instant(recovery["plannedAt"]) != self._instant(planned_at):
                 raise OrderError(409, ["this is not the recovery planned last; look at it again"])
-            envs, states, unit, _, basis = self._question(order, deviation)
+            envs, states, unit, left, basis = self._question(order, deviation)
+            runs = bool(recovery.get("process") or left.claimed)
             if basis != self.basis.get(deviation_id):
                 self.recover(number, deviation_id, recovery["inPlace"])
                 raise OrderError(409, ["the line has changed since this was planned; it is planned again: approve the new plan"])
             try:
                 self.backend.set_deviation(deviation_id, "Approved")
-                if recovery.get("process"):
-                    self.backend.run_task(recovery["process"], deviation.get("unit"))
+                if runs:                              # without a plan, in the failed task's own process: only letting go
+                    self.backend.run_task(recovery.get("process") or deviation["task"].split("/tasks/")[0], deviation.get("unit"),
+                                          order.failed_tasks(deviation), only_frees=not recovery.get("process"))
                 else:
                     self.backend.set_deviation(deviation_id, "Closed")
             except RuntimeError as e:
@@ -315,7 +322,7 @@ class Manager:
                 self._keep(order)
                 raise OrderError(503, [f"the recovery is not started: {e}"]) from e
             recovery["approvedAt"] = now()
-            if recovery.get("process"):
+            if runs:
                 recovery |= {"startedAt": now(), "result": "Running"}
                 deviation["state"], self.recovering, self.settling = "Approved", (number, deviation_id), 0
             else:

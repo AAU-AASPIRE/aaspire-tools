@@ -18,8 +18,9 @@ class Backend(FakeBackend):
         super().__init__()
         self.set = []
 
-    def run_task(self, process, unit=None):
-        self.calls.append(("task", process, unit))
+    def run_task(self, process, unit=None, frees=None, only_frees=False):
+        self.calls.append(("free" if only_frees else "task", process, unit))
+        self.frees = frees
 
     def set_deviation(self, deviation, state):
         self.set.append(state)
@@ -126,6 +127,49 @@ def test_two_recoveries_planned_before_either_is_approved_are_two_processes(aas,
     assert o.deviations[0]["recovery"]["process"] == first["process"]
     m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
     assert backend.calls == [("task", f"{o.id}Recovery01Process", UNIT)]
+
+
+def test_a_recovery_starts_with_the_failed_tasks_letting_go_what_they_hold(aas, line):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
+    o.deviations += [again := another(o, 1), another(o, 2, unit="urn:uuid:b"), another(o, 3, state="Closed")]
+    m.recover(1, d)
+    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
+    assert backend.frees == [f"{o.process}/tasks/1", again["task"]]                   # its unit's, still open
+
+
+def test_what_is_only_still_occupied_is_let_go_without_a_plan(aas, line):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
+    module, task = f"{B}/FillingModule", f"{o.process}/tasks/1"
+    line[module] = {"state": f"{LAB}PackMLExecute", "mode": f"{LAB}ProductionMode", "values": {f"{LAB}OccupiedBy": task}}
+    assert m.unresolved(1, d) == ["FillingModule is still occupied by the task that failed"]
+    m.recover(1, d)
+    r = o.deviations[0]["recovery"]
+    assert r["steps"] == ["FillingModule: Releasing"] and "process" not in r and m.planner.asked_in_place == []
+    m.approve(1, d, r["plannedAt"])
+    assert backend.calls == [("free", o.process, UNIT)] and backend.frees == [task]
+    assert o.deviations[0]["recovery"]["result"] == "Running" and kept(aas, m).deviations == o.deviations
+    line[module]["values"], backend.task = {}, "done"
+    backend.raised[o.id][0]["state"] = "Closed"
+    m.poll()
+    assert o.deviations[0]["state"] == "Closed" and o.deviations[0]["recovery"]["result"] == "Succeeded"
+
+
+def test_the_plan_starts_from_what_the_failed_tasks_leave():
+    module, task = f"{B}/FillingModule", "urn:task"
+    def state(s, mode, **more):
+        return {"state": LAB + s, "mode": LAB + mode, "values": {f"{LAB}PackMLState": LAB + s, f"{LAB}UnitMode": LAB + mode,
+                                                                 f"{LAB}OccupiedBy": task, **more}}
+    states = {SHUTTLE: state("PackMLExecute", "ProductionMode"), module: state("PackMLExecute", "ProductionMode")}
+    left = recovery.Unresolved(SHUTTLE, claimed=recovery.claimed(states, [task]))
+    assert left.claimed == [module, SHUTTLE]
+    after, steps = recovery.freed(states, left)
+    assert steps == ["FillingModule: Releasing", "PlanarShuttle2: Stopping", "PlanarShuttle2: ToMaintenance"]
+    assert (after[SHUTTLE]["state"], after[SHUTTLE]["mode"]) == (f"{LAB}PackMLStopped", f"{LAB}MaintenanceMode")
+    assert after[SHUTTLE]["values"] == {f"{LAB}PackMLState": f"{LAB}PackMLStopped", f"{LAB}UnitMode": f"{LAB}MaintenanceMode"}
+    assert f"{LAB}OccupiedBy" not in after[module]["values"] and after[module]["state"] == f"{LAB}PackMLExecute"
+    assert states[SHUTTLE]["state"] == f"{LAB}PackMLExecute"                          # what the store shows is left as it is
+    out = {SHUTTLE: state("PackMLAborted", "MaintenanceMode")}
+    assert recovery.freed(out, recovery.Unresolved(SHUTTLE, claimed=[SHUTTLE]))[1] == []
 
 
 @pytest.mark.parametrize("task", ["failed", "done"])
@@ -320,10 +364,11 @@ def test_the_planner_plans_it_on_what_it_concerns(tmp_path):
     script.write_text(PLAN)
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
-    steps, kept = done.stdout.strip().splitlines()[-2:]
-    steps = steps.split(", ")
+    steps, running, kept = done.stdout.strip().splitlines()[-3:]
     order = ["MoveToServicePoint", "StoppingInMaintenance", "RemoveUnit", "ToProduction"]
-    assert [s for s in steps if s in order] == order and steps[::-1].index("Starting") < steps[::-1].index("ToProduction")
+    for found in (steps.split(", "), running.split(", ")):
+        assert [s for s in found if s in order] == order and found[::-1].index("Starting") < found[::-1].index("ToProduction")
+    assert running.startswith("Stopping, ToMaintenance, ")          # an aborted order's shuttle still in Execute, in Production
     assert "PlanarTable" in kept and "Operator1" in kept and "LoadingModule" not in kept and "PlanarShuttle1" not in kept
 
 
@@ -351,8 +396,11 @@ states = {S: state("PackMLStopped", "MaintenanceMode", Occupancy="1"), T: state(
 unit = {LAB + "HeldBy": S}
 order = requested(1, f"{B}/Order0001", {"product": f"{B}/Vial2mL", "quantity": 1})
 left = r.unresolved({"concerns": [S, "urn:u"]}, envs, states, unit)
-found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
-assert not found.reasons, found.reasons
-print(", ".join(s.split(": ")[1] for s in found.steps))
+for shuttle in (states[S], state("PackMLExecute", "ProductionMode", Occupancy="1", OccupiedBy="urn:task", Landed="false")):
+    states[S] = shuttle
+    left.claimed = r.claimed(states, ["urn:task"])
+    found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
+    assert not found.reasons, found.reasons
+    print(", ".join(s.split(": ")[1] for s in found.steps))
 print(" ".join(e["assetAdministrationShells"][0]["id"] for e in r.concerned(envs, left)))
 """
