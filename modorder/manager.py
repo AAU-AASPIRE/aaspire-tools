@@ -278,7 +278,7 @@ class Manager:
             envs, states, unit, left, basis = self._question(order, deviation)
             recovery = {"inPlace": bool(in_place and left.unit_on), "steps": [], "plannedAt": now(), "result": "Planned"}
             if left:
-                planned = self.planner.recovery(order, envs, states, unit, left, order.recovery_process(), in_place)
+                planned = self.planner.recovery(order, envs, states, unit, left, order.recovery_process(deviation), in_place)
                 if planned.reasons:
                     raise OrderError(409, planned.reasons)
                 try:

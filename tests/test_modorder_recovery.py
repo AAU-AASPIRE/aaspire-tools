@@ -111,6 +111,23 @@ def test_a_recovery_runs_only_once_approved_and_closes_the_deviation(aas, line):
         m.recover(1, d)
 
 
+def test_two_recoveries_planned_before_either_is_approved_are_two_processes(aas, line):  # noqa: F811
+    """Order0084: the second plan replaced the first on the server, and the first one's approval ran it on the other's shuttle."""
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
+    task, vial = f"{o.process}/tasks/2", "urn:uuid:b"
+    other = {"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:01:00+00:00", "task": task, "unit": vial,
+             "concerns": [SHUTTLE, vial]}
+    o.deviations.append(other)
+    m.recover(1, d)
+    m.recover(1, other["id"])
+    first, second = (v["recovery"] for v in o.deviations)
+    assert (first["process"], second["process"]) == (f"{o.id}Recovery01Process", f"{o.id}Recovery02Process")
+    m.recover(1, d)                                                                   # planned again before it ran: its own
+    assert o.deviations[0]["recovery"]["process"] == first["process"]
+    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
+    assert backend.calls == [("task", f"{o.id}Recovery01Process", UNIT)]
+
+
 @pytest.mark.parametrize("task", ["failed", "done"])
 def test_a_recovery_that_does_not_put_it_right_leaves_it_open_and_the_next_is_another(aas, line, task):  # noqa: F811
     m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
@@ -334,7 +351,7 @@ states = {S: state("PackMLStopped", "MaintenanceMode", Occupancy="1"), T: state(
 unit = {LAB + "HeldBy": S}
 order = requested(1, f"{B}/Order0001", {"product": f"{B}/Vial2mL", "quantity": 1})
 left = r.unresolved({"concerns": [S, "urn:u"]}, envs, states, unit)
-found = r.plan(Planner(), order, envs, states, unit, left, order.recovery_process())
+found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
 assert not found.reasons, found.reasons
 print(", ".join(s.split(": ")[1] for s in found.steps))
 print(" ".join(e["assetAdministrationShells"][0]["id"] for e in r.concerned(envs, left)))

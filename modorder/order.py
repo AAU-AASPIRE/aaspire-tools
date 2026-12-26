@@ -171,12 +171,15 @@ class Order:
         recoveries += [p for d in self.deviations if (p := d["task"].split("/tasks/")[0]).startswith(f"{self.id}Recovery")]
         return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries)]))
 
-    def recovery_process(self) -> str:
-        """The Process AAS of the next recovery planned: of the last one again, where that has not run."""
-        ran = [int(m[1]) for d in self.deviations for p, run in (
-            ((d.get("recovery") or {}).get("process"), (d.get("recovery") or {}).get("startedAt")), (d["task"].split("/tasks/")[0], True))
-            if p and run and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
-        return f"{self.id}Recovery{max(ran, default=0) + 1:02d}Process"
+    def recovery_process(self, deviation: dict) -> str:
+        """The Process AAS of the next recovery planned of ``deviation``: its last one's again, where that has not run; else
+        one no other has, planned or run (another's plan, approved later, is what its approver saw)."""
+        last = deviation.get("recovery") or {}
+        if last.get("process") and not last.get("startedAt"):
+            return last["process"]
+        taken = [int(m[1]) for d in self.deviations for p in ((d.get("recovery") or {}).get("process"), d["task"].split("/tasks/")[0])
+                 if p and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
+        return f"{self.id}Recovery{max(taken, default=0) + 1:02d}Process"
 
     def deviation(self, deviation_id: str) -> dict:
         found = next((d for d in self.deviations if d["id"] == deviation_id), None)
