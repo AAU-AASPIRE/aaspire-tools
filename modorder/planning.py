@@ -18,8 +18,10 @@ unified-planning and its engines: it depends on aaspire-tools, so aaspire-tools 
 from __future__ import annotations
 
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from functools import wraps
 from pathlib import Path
 
 from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
@@ -33,6 +35,17 @@ LAB = "https://smartproductionlab.aau.dk/semantics/"
 BESIDE = Path(__file__).resolve().parents[2] / "pddl-planner"
 LINE = f"{BASE_URL}/aas/AAUFillingLine"          # the lab's line, where an order names none
 READ_AT_ONCE = 4                                 # submodels asked of the AAS server at the same time
+PLANNING = threading.RLock()
+
+
+def alone(planning):
+    """One planning at a time: unified-planning keeps the names of a problem for the whole process, so two at once mix them up and
+    one of them is refused with a KeyError (Order0089, placed while Order0088 was planned)."""
+    @wraps(planning)
+    def one(*args, **more):
+        with PLANNING:
+            return planning(*args, **more)
+    return one
 
 
 @dataclass
@@ -262,6 +275,7 @@ class Planner:
             return Planned(reasons=[f"matching {process['assetAdministrationShells'][0]['id']}: {type(e).__name__}: {e}"])
         return found
 
+    @alone
     def plan(self, order: Order, envs: list[dict], process_id: str) -> Planned:
         found = Planned()
         product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
@@ -406,6 +420,7 @@ def _typed(value: str, kind: str | None):
     return value == "true" if kind == "boolean" else value
 
 
+@alone
 def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None,
               goal_by_goal: bool = False):
     """The plan of ``task`` (a Task AAS) from the store's ``states``, exported into ``skeleton``, with the task AAS's

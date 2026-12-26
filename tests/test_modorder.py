@@ -868,3 +868,25 @@ def test_the_line_s_durations_are_learned_once_when_an_order_ends(aas):
     assert learned.wait(5) and m.get(1).state == FINISHED
     m.poll()
     assert calls == [1]
+
+
+def test_one_order_is_planned_at_a_time():
+    import threading
+    import time
+
+    from modorder import planning
+    inside, most = [], []
+
+    @planning.alone
+    def plan():
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.01)
+        inside.pop()
+    threads = [threading.Thread(target=plan) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert most == [1] * 4
+    assert all(hasattr(f, "__wrapped__") for f in (planning.Planner.plan, planning.plan_task))
