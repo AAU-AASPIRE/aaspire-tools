@@ -16,6 +16,7 @@ import re
 from aas_model.constants import ORDER_ASSET_TYPE
 from aas_model.id_injector import inject_ids
 from aas_model.order_template import Order as OrderAas
+from aas_model.submodel_templates import changeover as c
 from aas_model.submodel_templates import deviations as d
 from aas_model.submodel_templates import order as t
 from aas_pydantic import Key, ModelReference, Property
@@ -140,6 +141,37 @@ def _read_eligibility(submodel: dict | None) -> dict:
             "roles": {f["Role"].get("value"): [_target(i) for i in f["Instances"].get("value") or []] for f in items("Roles")}}
 
 
+CHANGED = {"plannedAt": c.ChangeoverPlannedAt, "approvedAt": c.ChangeoverApprovedAt, "startedAt": c.ChangeoverStartedAt,
+           "endedAt": c.ChangeoverEndedAt}
+
+
+def _changeover(v: dict) -> c.Changeover:
+    return c.Changeover(
+        Configuration=c.ChangeoverConfiguration(value=_shell(v["configuration"])) if v.get("configuration") else None,
+        Process=c.ChangeoverProcess(value=_shell(v["process"])) if v.get("process") else None,
+        Steps=c.ChangeoverSteps(value=[Property(value=s) for s in v["steps"]]) if v.get("steps") else None,
+        Holds=c.ChangeoverHolds(value=[c.ModuleHolds(
+            Module=c.HoldsModule(value=_shell(h["module"])), Material=c.HoldsMaterial(value=h["material"]),
+            Amount=c.HoldsAmount(value=str(h["amount"])), Unit=c.HoldsUnit(value=h.get("unit") or "")) for h in v.get("holds") or []]),
+        Forecast=c.ChangeoverForecast(value=str(bool(v.get("forecast"))).lower()), Result=c.ChangeoverResult(value=v["result"]),
+        Reasons=c.ChangeoverReasons(value=[Property(value=r) for r in v["reasons"]]) if v.get("reasons") else None,
+        **{_capital(k): made(value=v[k]) for k, made in CHANGED.items() if v.get(k)})
+
+
+def _read_changeover(submodel: dict | None) -> dict:
+    if submodel is None:
+        return {}
+    fields = _by_name(submodel.get("submodelElements"))
+    text = lambda name: (fields.get(name) or {}).get("value")                                         # noqa: E731
+    said = lambda name: [e.get("value") for e in text(name) or []]                                    # noqa: E731
+    holds = [_by_name(i.get("value")) for i in text("Holds") or []]
+    found = {"configuration": _target(fields.get("Configuration")), "process": _target(fields.get("Process")),
+             "steps": said("Steps"), "reasons": said("Reasons"), **{k: text(_capital(k)) for k in CHANGED},
+             "holds": [{"module": _target(h.get("Module")), "material": h["Material"].get("value"), "amount": float(h["Amount"].get("value") or 0),
+                        "unit": (h.get("Unit") or {}).get("value") or ""} for h in holds]}
+    return {**{k: v for k, v in found.items() if v}, "forecast": text("Forecast") == "true", "result": text("Result") or "Planned"}
+
+
 PROGRESS = ("admitted", "running", "finished", "failed", "delivered", "rejected")
 
 
@@ -153,12 +185,14 @@ def order_aas(order: Order) -> OrderAas:
     information = t.OrderInformation(
         OrderNumber=t.OrderNumber(value=f"{order.number:04d}"),
         Line=t.OrderProductionLine(value=_shell(order.line)) if order.line else None,
+        Configuration=t.OrderConfiguration(value=_shell(order.configuration)) if order.configuration else None,
         DueDate=t.OrderDueDate(value=order.due) if order.due else None,
         Priority=t.OrderPriority(value=str(order.priority)), Instances=t.OrderInstances(value=str(order.instances)),
         OrderGoal=_goal(order.goal), OrderLines=t.OrderLines(value=[line]))
     p = order.progress
     status = t.OrderStatus(
         State=t.OrderState(value=order.state),
+        Position=t.OrderPosition(value=str(order.position)) if order.position is not None else None,
         Progress=t.OrderProgress(**{name.capitalize(): getattr(t, f"Progress{name.capitalize()}")(value=str(p.get(name, 0)))
                                     for name in PROGRESS if name in p or name not in ("delivered", "rejected")}),
         Outcome=t.OrderOutcome(value=order.outcome) if order.outcome else None,
@@ -182,6 +216,7 @@ def order_aas(order: Order) -> OrderAas:
     return OrderAas(id_short=order.id_short, id=order.id, display_name={"en": f"Order {order.number:04d}"},
                     order_information=information, order_status=status, control_recipe=recipe,
                     eligibility=_eligibility(order.eligibility) if order.eligibility else None,
+                    changeover=_changeover(order.changeover) if order.changeover else None,
                     deviations=d.Deviations(Records=d.DeviationRecords(value=[_deviation(v) for v in order.deviations]))
                     if order.deviations else None)
 
@@ -231,7 +266,8 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
         number=int(named.group(1)), id=shell["id"], product=_target(first.get("ProductType")),
         quantity=value(first.get("Quantity"), int, 0), line=_target(i.get("Line")), process=_target(first.get("Process")),
         revision=value(first.get("RecipeRevision")), due=value(i.get("DueDate")), priority=value(i.get("Priority"), int, 0),
-        instances=value(i.get("Instances"), int, 0),
+        instances=value(i.get("Instances"), int, 0), configuration=_target(i.get("Configuration")), position=value(m.get("Position"), int),
+        changeover=_read_changeover(by_name.get("Changeover")),
         sampling=Sampling(kind=sampling.get("Kind") or "All", every=int(sampling.get("Every") or 1),
                           offset=int(sampling.get("Offset") or 0), rate=float(sampling.get("Rate") or 1.0),
                           method=sampling.get("Method") or "Systematic", seed=int(sampling.get("Seed") or 0)),

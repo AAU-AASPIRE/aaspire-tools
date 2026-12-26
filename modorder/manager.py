@@ -13,13 +13,18 @@
               Finished; or Aborted. Then judged against its goal: Fulfilled or NotFulfilled, and late or not
     Held      on request, from Running, and back
 
+A Checked order may also be put into the queue (D85, ``queueing``): Queued until its turn comes, then ChangingOver while the
+line is made ready for it, and Scheduled as above. What a person does to the line meanwhile, a module moved, loaded or
+counted, they enter through ``modules``.
+
 A task of it that failed raised a deviation (D66), kept in the order's AAS. Its recovery is planned on request
 (``modorder.recovery``), runs once a person has approved it, and closes it once the store shows it is in order again;
 one at a time, and never beside an order. It closes the order's other deviations about the same unit with it, and a
 person may close one that no longer applies without a recovery, with a reason. No order is released while a shuttle in Maintenance stands at a module.
 
 The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
-the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)).
+the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)). The queue does not run
+after a start: a person starts it.
 """
 from __future__ import annotations
 
@@ -31,10 +36,13 @@ from modreg.service import b64
 
 from .aas import order_environment, read_order
 from .backends import Backend
-from .order import (ABORTED, ACTIVE, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, REFUSED, RELEASED, RUNNING,
-                    SCHEDULED, Order, OrderError, instant, now, requested)
+from .changeover import in_storage, on_the_line
+from .modules import Modules
+from .order import (ABORTED, ACTIVE, CHANGING, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, QUEUED, REFUSED, RELEASED,
+                    RUNNING, SCHEDULED, Order, OrderError, instant, now, readiness_process, requested)
 from .backends import StoreUnits
 from .planning import CATALOG, line_environments, on_line, resource_states
+from .queueing import Queueing
 from .recovery import HELD_BY, OCCUPANCY, blocking, claimed, freed, in_words, unit_values
 from .stock import Stocked
 
@@ -51,7 +59,7 @@ def instances(envs: list[dict]) -> list[str]:
             and ((s.get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE)]
 
 
-class Manager:
+class Manager(Queueing, Modules):
     def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None):
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
         self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
@@ -63,6 +71,7 @@ class Manager:
         # running, and those with one not closed yet.
         self.unread: set[int] = set()
         self.stopping: set[int] = set()             # orders aborted here whose backend has not come to rest since
+        self.unwritten: set[int] = set()            # orders the AAS server did not take after something had begun or ended for them
         submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
         for shell in aas.listing("shells"):
             held = [submodels[k] for ref in shell.get("submodels") or []
@@ -78,6 +87,29 @@ class Manager:
         self.settling = 0
         self.basis: dict[str, object] = {}          # what each recovery was planned from, by its deviation
         self.able: dict[int, dict] = {}             # who may fill an order's roles whatever they are loaded with, by its number
+        # The queue (D85, ``queueing``): whether it runs, why it stopped, what a person is asked, the order whose turn it is, and
+        # what was worked out: how the line is, how each order finds and leaves it, what its changeover answers, by its number.
+        self.queue_runs, self.queue_said, self.waits, self.version = False, "", None, 0
+        # An order that was released before the start is followed as well: how it ends decides whether the next may begin. A changeover
+        # that ran is followed to its end, but its order begins only once a person starts the queue.
+        self.turn: int | None = next((o.number for o in self.orders.values() if o.state in (SCHEDULED, *ACTIVE)), None)
+        self.by_hand = self.turn is not None and self.orders[self.turn].state != CHANGING      # released, not by the queue
+        self.goes_on = False
+        self.preparing = {o.number: readiness_process(o.id) for o in self.orders.values() if o.state == SCHEDULED}
+        self.settling_line, self.seen = 0, None
+        self.outlook: dict[int, dict] = {}
+        self.questions: dict[int, tuple] = {}
+        self.planned_for: dict[int, set[str]] = {}  # the modules on the line an order's process was planned on
+        self.look, self.planning = threading.Event(), threading.Lock()      # look: the forecast is to be made again
+        if self.queued():
+            self.look.set()
+
+    def _store(self) -> StoreUnits | None:
+        url = getattr(self.planner, "store", None)
+        return StoreUnits(url) if url else None
+
+    def _line_of(self, order: Order) -> str | None:
+        return order.line or getattr(self.planner, "line", None)
 
     def _keep(self, order: Order) -> None:
         """Write the order to its AAS; the AAS server is where it is kept."""
@@ -85,6 +117,15 @@ class Manager:
             self.aas.publish(order_environment(order))
         except RuntimeError as e:
             raise OrderError(503, [f"the AAS server did not take {order.id_short}: {e}"]) from e
+        self.unwritten.discard(order.number)
+
+    def _record(self, order: Order) -> None:
+        """Write down what has happened already to an order: where the AAS server does not take it, again at the next poll."""
+        try:
+            self._keep(order)
+        except OrderError as e:
+            self.unwritten.add(order.number)
+            print(f"modorder: {e}; written again later", flush=True)
 
     def get(self, number: int) -> Order:
         order = self.orders.get(number)
@@ -138,6 +179,8 @@ class Manager:
         reasons, warnings = [], []
         try:
             self._plan_or_match(order, reasons, warnings)
+        except OrderError as e:                      # the configuration it asks for is none of the line's
+            reasons += e.reasons
         except RuntimeError as e:                    # the AAS server did not answer: refused, not left in Planning
             reasons.append(str(e))
         if not reasons:
@@ -160,15 +203,18 @@ class Manager:
             self._keep(order)
             return order
 
-    def _plan_or_match(self, order: Order, reasons: list[str], warnings: list[str]) -> None:
-        """Its Process AAS, planned and published or the one it names, and who can run it (D76), into the order."""
-        if not order.process:
+    def _plan_or_match(self, order: Order, reasons: list[str], warnings: list[str], envs: list[dict] | None = None) -> None:
+        """Its Process AAS, planned and published or the one it names, and who can run it (D76), into the order. ``envs``: the line
+        it is made on; none: as its configuration has it, or as it stands."""
+        def line_for_it():
+            line = self._line_of(order)
+            whole = line_environments(self.aas)
+            return self._planned_line(order, on_line(whole, line) if line else whole, line)
+        if not order.process or order.process == self.process_id(order):
             if self.planner is None:
                 reasons.append("no planner, and the order names no Process AAS")
             else:
-                line = order.line or getattr(self.planner, "line", None)
-                envs = line_environments(self.aas)
-                planned = self.planner.plan(order, on_line(envs, line) if line else envs, self.process_id(order))
+                planned = self.planner.plan(order, envs or line_for_it(), self.process_id(order))
                 reasons += planned.reasons
                 warnings += planned.warnings
                 order.eligibility = planned.eligibility
@@ -179,29 +225,55 @@ class Manager:
                     except RuntimeError as e:
                         reasons.append(f"the AAS server did not take the Process AAS: {e}")
         elif hasattr(self.planner, "match") and (process := self._process(order.process)) is not None:
-            line = order.line or getattr(self.planner, "line", None)            # one it names: who can run it (D76)
-            envs = line_environments(self.aas)
-            matched = self.planner.match(order, on_line(envs, line) if line else envs, process)
+            matched = self.planner.match(order, envs or line_for_it(), process)           # one it names: who can run it (D76)
             reasons += matched.reasons
             warnings += matched.warnings
             order.eligibility = matched.eligibility
 
+    @staticmethod
+    def _stored_away(roles: dict[str, list[str]], envs: list[dict], line: str | None) -> list[str]:
+        """The roles of an order only modules in storage could fill: they make nothing there (D85)."""
+        away = in_storage(envs, line)
+        return [f"{', '.join(m.rsplit('/', 1)[-1] for m in able)} is in storage: queue the order, and the changeover is planned"
+                for able in roles.values() if able and not set(able) - away]
+
     def _stocked(self, order: Order) -> Stocked:
         """Whether the modules hold what the order uses up now (D84); nothing to say without a store or a planner."""
         roles = self.able.setdefault(order.number, dict(order.eligibility.get("roles") or {}))
-        store = getattr(self.planner, "store", None)
+        if self.planner is None:
+            return Stocked(roles=roles)
+        line, envs = self._line_of(order), line_environments(self.aas)
+        envs = on_line(envs, line) if line else envs
+        if missing := self._stored_away(roles, envs, line):
+            return Stocked(missing, roles=roles)
+        away = in_storage(envs, line)
+        roles = {r: [m for m in able if m not in away] for r, able in roles.items()}
+        store = self._store()
         if store is None or not hasattr(self.planner, "stocked") or (process := self._process(order.process)) is None:
             return Stocked(roles=roles)
-        line = order.line or getattr(self.planner, "line", None)
-        envs = line_environments(self.aas)
-        return self.planner.stocked(order, on_line(envs, line) if line else envs, process, roles, StoreUnits(store))
+        return self.planner.stocked(order, on_the_line(envs, line), process, roles, store)
 
     def release(self, number: int) -> Order:
         with self.lock:
             order = self.get(number)
             if order.state != CHECKED:
                 raise OrderError(409, [f"{order.id_short} is {order.state}; only a Checked order is released"])
-            busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE or o.number in self.preparing]
+            if why := self._not_as_asked(order):
+                raise OrderError(409, why)
+        self._refit(order)
+        with self.lock:
+            if order.state != CHECKED:
+                raise OrderError(409, [f"{order.id_short} is {order.state}; only a Checked order is released"])
+            self._release(order)
+            self.turn, self.by_hand = number, True
+            self._look_again()
+            return order
+
+    def _release(self, order: Order) -> Order:
+        """Release an order that is Checked, or whose turn in the queue has come."""
+        number = order.number
+        with self.lock:
+            busy = [o.id_short for o in self.orders.values() if (o.state in ACTIVE and o is not order) or o.number in self.preparing]
             if busy:
                 raise OrderError(409, [f"{', '.join(busy)} still runs; one order at a time"])
             if self.recovering:
@@ -219,11 +291,15 @@ class Manager:
                 self._keep(order)                 # the backend reads there who may fill a role
             order.reasons = []                    # why an earlier release came to nothing
             order.schedule()                      # the control recipe: a task per unit (4.16 gaps 4 and 9)
-            readiness = self._prepare(order)
+            try:
+                readiness = self._prepare(order)
+            except RuntimeError as e:             # the AAS server did not answer: nothing has begun
+                order.tasks = []
+                raise OrderError(503, [str(e)]) from e
             if readiness:
                 self.preparing[number] = readiness
                 order.move(SCHEDULED, f"the line's resources brought up first: {readiness}")
-                self._keep(order)
+                self._record(order)
                 return order
             self._go_on(order)
             return self._start(order)
@@ -234,9 +310,9 @@ class Manager:
         store = getattr(self.planner, "store", None)
         if store is None or not hasattr(self.planner, "readiness"):
             return None
-        line = order.line or getattr(self.planner, "line", None)
+        line = self._line_of(order)
         envs = line_environments(self.aas)
-        envs = on_line(envs, line) if line else envs
+        envs = on_the_line(on_line(envs, line), line) if line else envs
         try:
             states = resource_states(StoreUnits(store), instances(envs))
         except RuntimeError as e:
@@ -273,9 +349,9 @@ class Manager:
         if store is None or not hasattr(self.planner, "recovery"):
             raise OrderError(409, ["no state store or no planner: a recovery is planned from the store's state"])
         try:
-            line = order.line or getattr(self.planner, "line", None)
+            line = self._line_of(order)
             envs = line_environments(self.aas)
-            envs = on_line(envs, line) if line else envs
+            envs = on_the_line(on_line(envs, line), line) if line else envs
             states = resource_states(StoreUnits(store), instances(envs))
             unit = unit_values(StoreUnits(store), deviation.get("unit"))
         except RuntimeError as e:
@@ -466,7 +542,7 @@ class Manager:
             self._reopen(deviation)
         deviation["recovery"] |= {"endedAt": now(), "result": "Succeeded" if done else "Failed"}
         self.recovering = None
-        self._keep(order)
+        self._record(order)
         return order
 
     def _start(self, order: Order) -> Order:
@@ -477,18 +553,20 @@ class Manager:
         except RuntimeError as e:
             order.tasks = []
             order.move(CHECKED, f"not released: {e}")
-            self._keep(order)
+            self._record(order)
             raise OrderError(503, [str(e)]) from e
         order.mark("Released")
         order.move(RELEASED, f"{order.quantity} units to {self.backend.name}")
         order.move(RUNNING)
-        self._keep(order)
+        self._record(order)                         # its units are on their way, whether or not it can be written down now
         return order
 
     def poll(self) -> list[Order]:
         """Bring the active orders up to date from the backend; those that changed."""
         changed = []
         with self.lock:
+            for number in list(self.unwritten):
+                self._record(self.orders[number])
             for number, process in list(self.preparing.items()):
                 order = self.orders[number]
                 try:
@@ -509,7 +587,7 @@ class Manager:
                     order.tasks = []
                     order.reasons.append(f"the readiness task {process} failed: the line's resources are not all up")
                     order.move(CHECKED, "not released")
-                    self._keep(order)
+                    self._record(order)
                 changed.append(order)
             for order in [o for o in self.orders.values() if o.state in (RUNNING, HELD) and o not in changed]:
                 try:
@@ -518,7 +596,7 @@ class Manager:
                     note = f"progress: {e}"
                     if not order.warnings or order.warnings[-1] != note:
                         order.warnings.append(note)
-                        self._keep(order)
+                        self._record(order)
                         changed.append(order)
                     continue
                 before = (dict(order.progress), [dict(t) for t in order.tasks])
@@ -542,11 +620,13 @@ class Manager:
                     order.judge()
                     moved = True
                 if moved:
-                    self._keep(order)
+                    self._record(order)
                     changed.append(order)
                 if self.learn is not None and ended_now:
                     threading.Thread(target=self._learn, args=(order.number,), daemon=True).start()
             if self.recovering and (order := self._follow_recovery()) and order not in changed:
+                changed.append(order)
+            if (order := self._follow_changeover()) and order not in changed:
                 changed.append(order)
             changed += [o for o in self._read_deviations(changed) if o not in changed]
         return changed
@@ -573,7 +653,7 @@ class Manager:
             deviations = [d for d in order.deviations if d["id"] not in {n["id"] for n in deviations}] + deviations
             if deviations != order.deviations:
                 order.deviations = deviations
-                self._keep(order)
+                self._record(order)
                 moved.append(order)
             self.unread.discard(order.number)
         self.stopping = self.stopping - stopped
@@ -632,11 +712,16 @@ class Manager:
             if order.state in ACTIVE or preparing:
                 self.backend.abort(order)
                 self.stopping.add(number)                     # what it leaves on the line, it says once it has stopped
+            if order.changeover.get("result") == "Running":
+                order.changeover |= {"endedAt": now(), "result": "Failed", "reasons": ["aborted on request"]}
+            waited, order.position = order.state == QUEUED, None
             order.reasons.append("aborted on request")
             order.mark("Aborted", only=("Scheduled", "Released", "Running"))
             order.move(ABORTED, "on request")
             order.judge()
             self._keep(order)
+            if waited:
+                self._numbered(self.queued())
             return order
 
     def _command(self, number: int, before: str, after: str, call) -> Order:

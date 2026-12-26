@@ -7,12 +7,14 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-# The life of an order (D56 (1)); Refused and Aborted end it early.
+# The life of an order (D56 (1)); Refused and Aborted end it early. Queued and ChangingOver only where it waits for its turn
+# (D85): then the line is made ready for it, and it is released without being asked for again.
 CREATED, PLANNING, CHECKED = "Created", "Planning", "Checked"
+QUEUED, CHANGING = "Queued", "ChangingOver"
 SCHEDULED, RELEASED, RUNNING = "Scheduled", "Released", "Running"
 FINISHED, REFUSED, ABORTED, HELD = "Finished", "Refused", "Aborted", "Held"
 ENDED = (FINISHED, REFUSED, ABORTED)
-ACTIVE = (RELEASED, RUNNING, HELD)
+ACTIVE = (CHANGING, RELEASED, RUNNING, HELD)
 FULFILLED, NOT_FULFILLED = "Fulfilled", "NotFulfilled"
 
 
@@ -155,6 +157,13 @@ class Order:
     # steps, plannedAt, result (Planned, Declined, Running, Succeeded, Failed) and, as it goes, approvedAt, startedAt, endedAt;
     # closed without a recovery of its own its closure: at, and reason and stillOpen (by a person) or closedWith (a deviation).
     deviations: list[dict] = field(default_factory=list)
+    # The line it is made on (D85): the line configuration it asks for (its AAS id; none: the line as it stands), its place in
+    # the queue, and what makes the line ready for it (``queueing``): configuration, process, steps, holds (module, material,
+    # amount, unit), forecast (planned with orders still to run before it), plannedAt, result (NotNeeded, Planned, Impossible,
+    # Approved, Running, Succeeded, Failed), reasons and, as it goes, approvedAt, startedAt, endedAt.
+    configuration: str | None = None
+    position: int | None = None
+    changeover: dict = field(default_factory=dict)
 
     @property
     def id_short(self) -> str:
@@ -169,7 +178,21 @@ class Order:
         its deviations' recoveries (D66 (5)), the ones a recovery that failed raised a deviation under among them."""
         recoveries = [(d.get("recovery") or {}).get("process") for d in self.deviations]
         recoveries += [p for d in self.deviations if (p := d["task"].split("/tasks/")[0]).startswith(f"{self.id}Recovery")]
-        return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries)]))
+        changeovers = [self.changeover.get("process"), *(d["task"].split("/tasks/")[0] for d in self.of_a_changeover())]
+        return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries), *filter(None, changeovers)]))
+
+    def of_a_changeover(self) -> list[dict]:
+        """Its deviations raised while the line was made ready for it (D85)."""
+        return [d for d in self.deviations if d["task"].startswith(f"{self.id}Changeover")]
+
+    def changeover_process(self) -> str:
+        """The Process AAS of the next changeover planned for it: the last one's again where that has not run."""
+        last = self.changeover
+        if last.get("process") and not last.get("startedAt"):
+            return last["process"]
+        taken = [int(m[1]) for p in (last.get("process"), *(d["task"].split("/tasks/")[0] for d in self.of_a_changeover()))
+                 if p and (m := re.fullmatch(re.escape(self.id) + r"Changeover(\d+)Process", p))]
+        return f"{self.id}Changeover{max(taken, default=0) + 1:02d}Process"
 
     def recovery_process(self, deviation: dict) -> str:
         """The Process AAS of the next recovery planned of ``deviation``: its last one's again, where that has not run; else
@@ -275,7 +298,7 @@ class Order:
         return cls(**data)
 
 
-REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal"}   # no nests (D57)
+REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal", "configuration"}   # no nests (D57)
 
 
 def requested(number: int, order_id: str, request: dict) -> Order:
@@ -289,7 +312,7 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     quantity = request.get("quantity")
     if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
         problems.append("quantity: a whole number, at least 1")
-    for name in ("line", "process", "due"):
+    for name in ("line", "process", "due", "configuration"):
         if request.get(name) is not None and not isinstance(request[name], str):
             problems.append(f"{name}: a string")
     for name in ("priority", "instances"):
@@ -313,7 +336,7 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     if problems:
         raise OrderError(400, problems)
     order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling, goal=goal,
-                  **{k: request.get(k) for k in ("line", "process", "due")},
+                  **{k: request.get(k) or None for k in ("line", "process", "due", "configuration")},
                   priority=request.get("priority", 0), instances=request.get("instances", 0))
     order.move(CREATED)
     return order

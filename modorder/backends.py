@@ -140,6 +140,17 @@ DELETE WHERE {{ GRAPH <{STATE}/provenance> {{ <{record}> ?p ?v }} }} ;
 INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{deviation}> ; <{RECORD}property> <{prop}> ;
   <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
 
+    def set_amount(self, resource: str, prop: str, amount: float) -> None:
+        """Write a number the order manager states of a resource (D84, D85): how much of its material it has left, as a person
+        counted it, or how much the next order wants in it."""
+        record = f"urn:dmp:state:{hashlib.sha256(f'{resource}{chr(10)}{prop}'.encode()).hexdigest()}"
+        at, double = datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "http://www.w3.org/2001/XMLSchema#double"
+        self.update(f"""DELETE WHERE {{ GRAPH <{STATE}> {{ <{resource}> <{prop}> ?o }} }} ;
+INSERT DATA {{ GRAPH <{STATE}> {{ <{resource}> <{prop}> "{float(amount)}"^^<{double}> }} }} ;
+DELETE WHERE {{ GRAPH <{STATE}/provenance> {{ <{record}> ?p ?v }} }} ;
+INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{resource}> ; <{RECORD}property> <{prop}> ;
+  <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
+
     def units(self, process: str, since: str) -> list[dict]:
         """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status."""
         rows = self.select(f"""SELECT ?unit ?admitted ?result ?task ?delivered ?rejected WHERE {{
@@ -182,6 +193,7 @@ INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{devi
 
 
 RESET_POLLS = 50                    # 10 s for bt-controller to reset after a batch
+IDLE_POLLS = 5                      # a task begun, and bt-controller idle at so many polls in a row: it was started again and has lost it
 
 
 class BtController:
@@ -190,6 +202,7 @@ class BtController:
 
     def __init__(self, url: str, aas: AasServer, timeout: float = 10, store: StoreUnits | None = None):
         self.url, self.aas, self.timeout, self.store = url.rstrip("/"), aas, timeout, store
+        self.idle = 0                                # polls of a task that found the controller idle, in a row
 
     # The controller's REST API.
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -246,16 +259,17 @@ class BtController:
         self._start(process, 0 if only_frees else 1, 1, "maintenance", process, unit, frees)
 
     def task_state(self) -> str:
-        """Where the task ``run_task`` started stands: running, done (it succeeded) or failed."""
+        """Where the task ``run_task`` started stands: running, done (it succeeded) or failed, also where the controller lost it."""
         health = self.health()
         state, batch = health.get("state"), health.get("batch") or {}
-        if state in ("ABORTED", "STOPPED") or batch.get("failed", 0):
+        self.idle = self.idle + 1 if state == "IDLE" else 0
+        if state in ("ABORTED", "STOPPED") or batch.get("failed", 0) or self.idle >= IDLE_POLLS:
             return "failed"
         return "done" if state == "COMPLETE" else "running"
 
     def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str,
                unit: str | None = None, frees: list[str] | None = None) -> None:
-        state = self.health().get("state")
+        state, self.idle = self.health().get("state"), 0
         if state in ("COMPLETE", "STOPPED"):
             self._call("POST", "operations/Reset")
             for _ in range(RESET_POLLS):             # it resets in a moment: until it is IDLE

@@ -288,6 +288,14 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
         backend.submit(o, o.units())
 
 
+def test_a_task_the_controller_lost_has_failed(aas, controller):
+    backend = BtController(controller, aas)
+    backend.run_task(PROCESS)
+    assert backend.task_state() == "running"
+    FakeController.state.update(state="IDLE", batch={})             # started again: it knows of no batch
+    assert [backend.task_state() for _ in range(5)] == ["running"] * 4 + ["failed"]
+
+
 # What each unit became, from the state store (4.16 gap 8): the journal and the state, faked here.
 class FakeStore(BaseHTTPRequestHandler):
     asked: list = []

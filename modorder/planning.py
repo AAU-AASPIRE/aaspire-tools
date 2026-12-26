@@ -24,7 +24,8 @@ from dataclasses import asdict, dataclass, field
 from functools import wraps
 from pathlib import Path
 
-from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
+from aas_model.constants import (BASE_URL, BATCH_ASSET_TYPE, LINE_CONFIGURATION_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE,
+                                 TASK_ASSET_TYPE)
 from modreg.service import b64
 
 from . import eligibility
@@ -59,12 +60,16 @@ class Planned:
     steps: list[str] = field(default_factory=list)      # a recovery's (D66 (5)), for the person who approves it
 
 
+# What an order, a task or a configuration says is no part of the line it is about.
+NOT_THE_LINE = (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, TASK_ASSET_TYPE, LINE_CONFIGURATION_TYPE)
+
+
 def line_environments(aas) -> list[dict]:
     """One AAS environment per shell on the server, without the orders and the Process AASs (what is planned on is the
     line, its products and nests). Only the submodels of these are read, each by its id: the server's listing has the
     orders' and their processes' too, more with every order (26 Dec: 10 to 16 s on the lab, this 1 to 2 s)."""
     shells = [shell for shell in aas.listing("shells")
-              if (shell.get("assetInformation") or {}).get("assetType") not in (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE)]
+              if (shell.get("assetInformation") or {}).get("assetType") not in NOT_THE_LINE]
     names = [[k for ref in shell.get("submodels") or [] if (k := (ref.get("keys") or [{}])[0].get("value"))] for shell in shells]
     ids = list(dict.fromkeys(k for held in names for k in held))
     with ThreadPoolExecutor(READ_AT_ONCE) as pool:
@@ -197,6 +202,16 @@ class Planner:
         except Exception as e:  # noqa: BLE001 - as in plan: what cannot be read stops the order, and why is said
             return stock.Stocked(reasons=[f"what the order uses up: {type(e).__name__}: {e}"], roles=roles)
         return stock.check(order.quantity, needed, roles, envs, named, store)
+
+    def wanted(self, order: Order, envs: list[dict], process: dict, roles: dict[str, list[str]], now):
+        """What the modules are to hold for the order (D85): ``changeover.wanted_by``."""
+        from . import changeover
+        return changeover.wanted_by(self, order, envs, process, roles, now)
+
+    def changeover(self, order: Order, envs, states, lot_states, now, layout, holds, process_id: str) -> "Planned":
+        """The task that makes the line ready for the order (D85): ``changeover.plan``."""
+        from . import changeover
+        return changeover.plan(self, order, envs, states, lot_states, now, layout, holds, process_id)
 
     def unresolved(self, deviation: dict, envs: list[dict], states: dict[str, dict], unit: dict[str, str]):
         """What of a deviation is not in order (D66 (5)): ``recovery.unresolved``."""
@@ -422,11 +437,11 @@ def _typed(value: str, kind: str | None):
 
 @alone
 def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None,
-              goal_by_goal: bool = False):
+              goal_by_goal: bool = False, changeover: bool = False):
     """The plan of ``task`` (a Task AAS) from the store's ``states``, exported into ``skeleton``, with the task AAS's
     environment; None where the planner finds none. ``unit``: what the store has of the unit the task is about, where
     it is about one; ``without``: names of capabilities it is not to use; ``goal_by_goal``: its goals reached one after
-    another, not all in one search."""
+    another, not all in one search; ``changeover``: planned with what sets the line up between orders (D85), and nothing else."""
     from aas_model.id_injector import inject_ids
     from modplan.execution import read
     from modreg.model import environment
@@ -455,7 +470,8 @@ def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | No
         for p, k in (("PackMLState", "state"), ("UnitMode", "mode")):
             if s.get(k):
                 initial.setdefault((r, f"{LAB}{p}"), s[k])
-    offered = [c for c in reading.capabilities if problem.planned_with(c) and c.path.rsplit("/", 1)[-1] not in (without or ())]
+    offered = problem.sets_up(reading.capabilities) if changeover else [
+        c for c in reading.capabilities if problem.planned_with(c) and c.path.rsplit("/", 1)[-1] not in (without or ())]
     compiled = problem.compile_problem(reading, line, product, initial, capabilities=offered, batch=task_id)
     try:
         plan = (export.solve_goal_by_goal if goal_by_goal else export.solve_plan)(problem.cheapest(compiled), self.engine)
