@@ -18,10 +18,12 @@ unified-planning and its engines: it depends on aaspire-tools, so aaspire-tools 
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
+from modreg.service import b64
 
 from . import eligibility
 from .aas import order_environment
@@ -30,6 +32,7 @@ from .order import Order, readiness_process
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 BESIDE = Path(__file__).resolve().parents[2] / "pddl-planner"
 LINE = f"{BASE_URL}/aas/AAUFillingLine"          # the lab's line, where an order names none
+READ_AT_ONCE = 4                                 # submodels asked of the AAS server at the same time
 
 
 @dataclass
@@ -45,16 +48,16 @@ class Planned:
 
 def line_environments(aas) -> list[dict]:
     """One AAS environment per shell on the server, without the orders and the Process AASs (what is planned on is the
-    line, its products and nests)."""
-    submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
-    envs = []
-    for shell in aas.listing("shells"):
-        if (shell.get("assetInformation") or {}).get("assetType") in (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE):
-            continue
-        held = [submodels[k] for ref in shell.get("submodels") or []
-                if (k := (ref.get("keys") or [{}])[0].get("value")) in submodels]
-        envs.append({"assetAdministrationShells": [shell], "submodels": held, "conceptDescriptions": []})
-    return envs
+    line, its products and nests). Only the submodels of these are read, each by its id: the server's listing has the
+    orders' and their processes' too, more with every order (26 Dec: 10 to 16 s on the lab, this 1 to 2 s)."""
+    shells = [shell for shell in aas.listing("shells")
+              if (shell.get("assetInformation") or {}).get("assetType") not in (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE)]
+    names = [[k for ref in shell.get("submodels") or [] if (k := (ref.get("keys") or [{}])[0].get("value"))] for shell in shells]
+    ids = list(dict.fromkeys(k for held in names for k in held))
+    with ThreadPoolExecutor(READ_AT_ONCE) as pool:
+        found = dict(zip(ids, pool.map(lambda k: aas.get(f"submodels/{b64(k)}"), ids)))
+    return [{"assetAdministrationShells": [shell], "submodels": [found[k] for k in held if found[k]], "conceptDescriptions": []}
+            for shell, held in zip(shells, names)]
 
 
 CATALOG = f"{BASE_URL}/aas/types/"          # the type AASs (D39)

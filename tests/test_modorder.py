@@ -123,6 +123,23 @@ def order(**given):
     return requested(1, "https://smartproductionlab.aau.dk/aas/Order0001", {"product": PRODUCT, "quantity": 3, **given})
 
 
+def test_the_line_is_read_without_the_orders_submodels():
+    """What reading the line costs grows with the line, not with the orders ever made: a submodel is asked for by its id,
+    once, and none of a Process AAS; one the server no longer has is left out."""
+    from modorder.planning import line_environments
+    aas = FakeAas()
+    aas.add(PRODUCT, {"id": "urn:shared"}, {"id": "urn:of-the-product"})
+    aas.add(LINE, {"id": "urn:shared"}, {"id": "urn:gone"})
+    process(aas)
+    del aas.submodels["urn:gone"]
+    asked, get, listing = [], aas.get, aas.listing
+    aas.get = lambda path, query=None: asked.append(path) or get(path, query)
+    aas.listing = lambda kind, query=None: listing(kind, query) if kind == "shells" else pytest.fail("every submodel is read")
+    assert {e["assetAdministrationShells"][0]["id"]: [sm["id"] for sm in e["submodels"]] for e in line_environments(aas)} == {
+        PRODUCT: ["urn:shared", "urn:of-the-product"], LINE: ["urn:shared"]}
+    assert sorted(asked) == sorted(f"submodels/{b64(k)}" for k in ("urn:shared", "urn:of-the-product", "urn:gone"))
+
+
 # The order's goal and its judgement (4.16 gap 6).
 def test_an_orders_goal_is_every_unit_ended_unless_it_says_otherwise():
     assert order().goal == Goal("AllUnitsEnded", None, None)
