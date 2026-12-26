@@ -344,6 +344,9 @@ class FakeBackend:
     def abort(self, order):
         self.calls.append("abort")
 
+    def at_rest(self):
+        return self.now["state"] != "EXECUTE"
+
     def deviations(self, batches):
         self.asked.append(batches)
         if isinstance(self.raised, Exception):

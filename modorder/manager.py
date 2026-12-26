@@ -60,6 +60,7 @@ class Manager:
         # The orders whose deviations are to be read (D66): all at the start (raised while no manager ran), then those
         # running, and those with one not closed yet.
         self.unread: set[int] = set()
+        self.stopping: set[int] = set()             # orders aborted here whose backend has not come to rest since
         submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
         for shell in aas.listing("shells"):
             held = [submodels[k] for ref in shell.get("submodels") or []
@@ -528,8 +529,10 @@ class Manager:
 
     def _read_deviations(self, changed: list[Order]) -> list[Order]:
         """Bring the orders' deviations up to date from the backend, each kept in its order's AAS (D66); those that
-        changed. A store that does not answer is asked again at the next poll."""
-        self.unread |= {o.number for o in changed} | {o.number for o in self.orders.values() if o.state in ACTIVE}
+        changed. A store that does not answer is asked again at the next poll. The units an abort halts are deviations too,
+        raised before the backend comes to rest: an aborted order's are read until after that."""
+        stopped = set(self.stopping) if self.stopping and self._at_rest() else set()     # asked before the store is
+        self.unread |= {o.number for o in changed} | {o.number for o in self.orders.values() if o.state in ACTIVE} | self.stopping
         asked = [o for o in self.orders.values() if o.number in self.unread or o.open_deviations()]
         if not asked:
             return []
@@ -549,7 +552,14 @@ class Manager:
                 self._keep(order)
                 moved.append(order)
             self.unread.discard(order.number)
+        self.stopping = self.stopping - stopped
         return moved
+
+    def _at_rest(self) -> bool:
+        try:
+            return self.backend.at_rest()
+        except RuntimeError:                                  # it may be starting again after the abort
+            return False
 
     def _learn(self, number: int) -> None:
         """What the order's runs say of the line's durations, into its resources' LearnedDurations (D65); a failure
@@ -597,6 +607,7 @@ class Manager:
             preparing = self.preparing.pop(number, None)      # its resources being brought up: it is not begun after that
             if order.state in ACTIVE or preparing:
                 self.backend.abort(order)
+                self.stopping.add(number)                     # what it leaves on the line, it says once it has stopped
             order.reasons.append("aborted on request")
             order.mark("Aborted", only=("Scheduled", "Released", "Running"))
             order.move(ABORTED, "on request")

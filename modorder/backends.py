@@ -60,6 +60,7 @@ class Backend(Protocol):
     def hold(self, order: Order) -> None: ...
     def unhold(self, order: Order) -> None: ...
     def abort(self, order: Order) -> None: ...
+    def at_rest(self) -> bool: ...                          # it runs nothing: an abort has taken effect
 
 
 def reference_value(element: dict | None) -> str | None:
@@ -302,3 +303,6 @@ class BtController:
 
     def abort(self, order: Order) -> None:
         self._call("POST", "operations/Abort")
+
+    def at_rest(self) -> bool:
+        return self.health().get("state") in ("ABORTED", "STOPPED", "IDLE", "COMPLETE")

@@ -112,6 +112,31 @@ def test_a_recovery_runs_only_once_approved_and_closes_the_deviation(aas, line):
         m.recover(1, d)
 
 
+def test_what_an_abort_leaves_on_the_line_is_read_once_the_backend_has_stopped(aas):  # noqa: F811
+    """The units it halts are deviations, raised after the abort is answered and before the backend is at rest."""
+    backend = Backend()
+    m = Manager(aas, backend, FakePlanner(aas))
+    o = m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    m.release(1)
+    m.poll()
+    m.abort(1)
+    assert m.poll() == [] and o.deviations == []                                      # its last step still runs
+    backend.at_rest = lambda: (_ for _ in ()).throw(RuntimeError("bt-controller does not answer"))
+    assert m.poll() == []                                                             # it starts again
+    task = f"{o.process}/tasks/1"
+    backend.raised = {o.id: [{"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-26T01:00:00+00:00", "task": task,
+                              "unit": UNIT, "concerns": [SHUTTLE, UNIT], "callStatus": "Cancelled",
+                              "message": "the run was aborted between two of its steps"}]}
+    backend.at_rest = lambda: True
+    assert m.poll() == [o] and [d["callStatus"] for d in o.open_deviations()] == ["Cancelled"]
+    assert kept(aas, m) == o
+    backend.raised[o.id][0]["state"] = "Closed"
+    m.poll()
+    asked = len(backend.asked)
+    assert m.poll() == [] and len(backend.asked) == asked                             # and not for ever
+
+
 def test_two_recoveries_planned_before_either_is_approved_are_two_processes(aas, line):  # noqa: F811
     """Order0084: the second plan replaced the first on the server, and the first one's approval ran it on the other's shuttle."""
     m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
