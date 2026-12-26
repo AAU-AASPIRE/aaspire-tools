@@ -5,18 +5,19 @@ still holds it, and the resources it concerns that the line can command and that
 has pddl-planner plan a task to that goal (aas-model's ``recovery_task``) from the store's state, as the tasks that failed
 leave it once they let go what they still hold (``freed``: bt-controller has them do so before the recovery's first step, a
 device takes commands from its occupant only); which steps it takes follows from what the resources and the operator offer. Nothing unresolved, there is nothing to plan: a person's approval
-closes the deviation. ``in_words`` tells a person what is unresolved before they close one without a recovery. The
+closes the deviation. What else of the line stands still and comes back without a person at it (``standing``) the plan
+brings back too (D87): it may be what the recovery's own carrier has to pass. ``in_words`` tells a person what is unresolved before they close one without a recovery. The
 manager keeps the plan, its approval and its end with the deviation (``modorder.manager``)."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from aas_model.constants import OPERATOR_TYPE
 
 from .order import Order
 from .planning import (EXECUTE, LAB, MAINTENANCE, RESETTING, RESOURCE_TYPE, STATE_GRAPH, Planned, merged, plan_task,
-                       task_skeleton)
+                       task_skeleton, to_bring_up)
 
 PRODUCTION = f"{LAB}ProductionMode"
 OCCUPANCY, HELD_BY = f"{LAB}Occupancy", f"{LAB}HeldBy"
@@ -31,11 +32,13 @@ AT_SERVICE_POINT, IN_PLACE = "RemoveUnit", "RemoveUnitInPlace"
 @dataclass
 class Unresolved:
     """What of a deviation is not in order: the carrier its unit is still on, the resources to bring back, what the line
-    cannot put right itself, and the resources the tasks that failed still occupy."""
+    cannot put right itself, and the resources the tasks that failed still occupy. ``also``: what the deviation does not
+    concern and its recovery brings back beside it (``standing``); that alone leaves nothing unresolved."""
     unit_on: str | None = None
     resources: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     claimed: list[str] = field(default_factory=list)
+    also: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.planned or self.claimed)
@@ -82,6 +85,20 @@ def unresolved(deviation: dict, envs: list[dict], states: dict[str, dict], unit:
     return found
 
 
+def standing(envs: list[dict], states: dict[str, dict], left: Unresolved, tried: set[str] | frozenset = frozenset()) -> list[str]:
+    """What else of the line stands still and may be brought back beside the recovery (D87), as an order's readiness would:
+    what the line can command, out of its production cycle, in Production, that nothing occupies and no unit is on. Not what
+    an earlier recovery failed on (``tried``)."""
+    from modplan.execution import read
+    named = {*left.resources, left.unit_on, *tried}
+
+    def free(s: dict) -> bool:
+        values = s.get("values") or {}
+        return not values.get(OCCUPIED_BY) and float(values.get(OCCUPANCY) or 0) == 0
+    return [r for r in to_bring_up(read(merged(envs)), states) if r not in named and states[r].get("mode") == PRODUCTION
+            and free(states[r])]
+
+
 def in_words(left: Unresolved, states: dict[str, dict]) -> list[str]:
     """What is unresolved, for a person: one line for each."""
     said = [f"the unit is still on {_name(left.unit_on)}"] if left.unit_on else []
@@ -121,7 +138,7 @@ def concerned(envs: list[dict], left: Unresolved) -> list[dict]:
     from modplan.execution import read
     capabilities = read(merged(envs)).capabilities
     offering, commandable = {c.aas for c in capabilities}, {c.aas for c in capabilities if c.meaning == RESETTING}
-    named = {*left.resources, *([left.unit_on] if left.unit_on else [])}
+    named = {*left.resources, *left.also, *([left.unit_on] if left.unit_on else [])}
     shells = {e["assetAdministrationShells"][0]["id"]: e["assetAdministrationShells"][0] for e in envs}
 
     def kind(aas: str) -> str:
@@ -147,12 +164,20 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit:
         return Planned(reasons=[f"the AAS server has no product AAS {order.product}"])
     task_id = process_id.removesuffix("Process")
     states, first = freed(states, left)
-    envs = concerned(envs, left)
-    there = {e["assetAdministrationShells"][0]["id"] for e in envs}
+
+    def planned(left: Unresolved):
+        """One after another where there is more than what the deviation concerns: the search over all of it at once does not end."""
+        used = concerned(envs, left)
+        there = {e["assetAdministrationShells"][0]["id"] for e in used}
+        return plan_task(planner, product, used, {r: s for r, s in states.items() if r in there},
+                         recovery_task(task_id, _name(task_id), [*left.resources, *left.also], left.unit_on),
+                         task_skeleton(process_id, task_id, order.line or planner.line, "Recover from a deviation"),
+                         unit=unit if left.unit_on else None, without={AT_SERVICE_POINT if in_place else IN_PLACE},
+                         goal_by_goal=bool(left.also))
     try:
-        found = plan_task(planner, product, envs, {r: s for r, s in states.items() if r in there}, recovery_task(task_id, _name(task_id), left.resources, left.unit_on),
-                          task_skeleton(process_id, task_id, order.line or planner.line, "Recover from a deviation"),
-                          unit=unit if left.unit_on else None, without={AT_SERVICE_POINT if in_place else IN_PLACE})
+        found = planned(left)
+        if found is None and left.also:             # what it concerns matters, the rest only helps
+            found = planned(replace(left, also=[]))
     except Exception as e:  # noqa: BLE001 - the planner's refusals: no recovery is planned, and why is said
         return Planned(reasons=[f"the recovery: {planner.name}: {type(e).__name__}: {e}"])
     if found is None:

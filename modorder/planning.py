@@ -347,6 +347,13 @@ def resource_states(store, resources: list[str]) -> dict[str, dict]:
     return found
 
 
+def to_bring_up(reading, states: dict[str, dict]) -> list[str]:
+    """What the line can command (it offers the PackML commands: its Resetting) and that stands still by the store's
+    ``states``: not in Execute, and not in Maintenance, where it was taken on purpose (D64 (7))."""
+    return sorted(r for r in {c.aas for c in reading.capabilities if c.meaning == RESETTING}
+                  if (states.get(r) or {}).get("mode") != MAINTENANCE and (states.get(r) or {}).get("state") not in (EXECUTE, None))
+
+
 def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) -> Planned | None:
     """The readiness task of ``order`` on the line ``envs`` (its instances, as ``on_line`` keeps them), given the store's
     ``states``: None where every resource the line can command is running; a Planned with reasons where one it cannot
@@ -373,8 +380,8 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
         return Planned(reasons=[f"{', '.join(stuck)}: the line cannot start it (it offers no PackML commands); "
                                 f"start it at the machine"])
     assumed = _not_as_assumed(reading, states)
-    goal = [r for r in commandable if (states.get(r) or {}).get("mode") != MAINTENANCE
-            and ((states.get(r) or {}).get("state") not in (EXECUTE, None) or r in assumed)]
+    goal = sorted({*to_bring_up(reading, states), *(r for r in commandable if r in assumed
+                                                    and (states.get(r) or {}).get("mode") != MAINTENANCE)})
     if not goal:
         return None
     task_id = f"{order.id}Readiness"

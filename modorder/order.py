@@ -204,6 +204,12 @@ class Order:
                  if p and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
         return f"{self.id}Recovery{max(taken, default=0) + 1:02d}Process"
 
+    def recovery_failed_on(self) -> set[str]:
+        """What the recoveries of this order that failed concern, as their own open deviations say: the next one leaves it
+        alone where its deviation does not concern it."""
+        return {r for d in self.open_deviations() for r in d["concerns"]
+                if re.fullmatch(re.escape(self.id) + r"Recovery\d+Process", d["task"].split("/tasks/")[0])}
+
     def failed_tasks(self, deviation: dict) -> list[str]:
         """The tasks whose failure ``deviation`` and the other open deviations of its unit record: what they still hold, its
         recovery lets go first."""

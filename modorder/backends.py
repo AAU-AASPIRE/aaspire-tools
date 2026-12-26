@@ -300,7 +300,8 @@ class BtController:
         finished, failed = batch.get("succeeded", 0), batch.get("failed", 0)
         found = {"state": state, "admitted": batch.get("admitted", 0), "running": batch.get("running", 0),
                  "finished": finished, "failed": failed,
-                 "done": state == "COMPLETE", "aborted": state in ("ABORTED", "STOPPED")}
+                 "done": state == "COMPLETE", "aborted": state in ("ABORTED", "STOPPED"),
+                 "why_closed": batch.get("why_closed")}             # it makes no more units: what it saw (D87)
         since = next((h["at"] for h in order.history if h["state"] == "Scheduled"), None)
         if self.store is not None and order.process and since:
             try:

@@ -43,7 +43,7 @@ from .order import (ABORTED, ACTIVE, CHANGING, CHECKED, CREATED, ENDED, FINISHED
 from .backends import StoreUnits
 from .planning import CATALOG, line_environments, on_line, resource_states
 from .queueing import Queueing
-from .recovery import HELD_BY, OCCUPANCY, blocking, claimed, freed, in_words, unit_values
+from .recovery import HELD_BY, OCCUPANCY, blocking, claimed, freed, in_words, standing, unit_values
 from .stock import Stocked
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
@@ -360,6 +360,8 @@ class Manager(Queueing, Modules):
                  unit.get(HELD_BY))
         left = self.planner.unresolved(deviation, envs, states, unit)
         left.claimed = claimed(states, order.failed_tasks(deviation))
+        if left.planned:
+            left.also = standing(envs, states, left, order.recovery_failed_on())
         return envs, states, unit, left, basis
 
     def _recoverable(self, number: int, deviation_id: str) -> tuple[Order, dict]:
@@ -611,7 +613,7 @@ class Manager(Queueing, Modules):
                     order.unstarted(order.progress["admitted"])
                     if not order.progress["failed"]:      # where the store did not say how each ended: all did well
                         order.mark("Finished", only=("Released", "Running"))
-                    order.move(FINISHED, self._ended(order))
+                    order.move(FINISHED, ". ".join(filter(None, [self._ended(order), found.get("why_closed")])))
                     moved = True
                 elif found.get("aborted"):
                     order.reasons.append(f"{self.backend.name} is {found.get('state')}")

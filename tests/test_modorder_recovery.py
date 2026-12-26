@@ -372,6 +372,32 @@ def test_a_carrier_that_holds_the_unit_off_its_centre_is_in_the_way_by_where_its
     assert in_the_way((120, 600), (150, 600), 0) and in_the_way((60, 690), (60, 720), 90)
 
 
+def test_what_else_stands_still_is_brought_back_where_nobody_needs_to_look(monkeypatch):
+    """D87: by the rule of an order's readiness: what the line can command, in Production, free and empty."""
+    from modplan import execution
+    offers = [type("C", (), {"aas": f"{B}/{n}", "meaning": f"{LAB}Resetting"}) for n in "ABCDEFGH"]
+    monkeypatch.setattr(execution, "read", lambda env: type("R", (), {"capabilities": offers}))
+
+    def at(state, mode="Production", **values):
+        return {"state": f"{LAB}PackML{state}", "mode": f"{LAB}{mode}Mode", "values": {f"{LAB}{k}": v for k, v in values.items()}}
+    states = {f"{B}/A": at("Aborted", Occupancy="0"), f"{B}/B": at("Execute"), f"{B}/C": at("Aborted", "Maintenance"),
+              f"{B}/D": at("Aborted", Occupancy="1"), f"{B}/E": at("Stopped", OccupiedBy="urn:task"), f"{B}/F": at("Stopped"),
+              f"{B}/G": at("Aborted"), f"{B}/H": at("Aborted"), f"{B}/Filling": at("Aborted")}
+    left = recovery.Unresolved(f"{B}/C", [f"{B}/C", f"{B}/G"])
+    assert recovery.standing([], states, left, {f"{B}/H"}) == [f"{B}/A", f"{B}/F"]
+    assert not recovery.Unresolved(also=[f"{B}/A"])                                   # alone it leaves nothing in question
+
+
+def test_a_recovery_leaves_alone_what_the_one_before_it_failed_on(aas, line, monkeypatch):  # noqa: F811
+    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
+    asked = []
+    monkeypatch.setattr(manager, "standing", lambda envs, states, left, tried: asked.append(tried) or [])
+    m.recover(1, d)
+    o.deviations.append(another(o, 2, concerns=[f"{B}/PlanarShuttle1"], task=f"{o.id}Recovery01Process/tasks/1"))
+    m.recover(1, d)
+    assert asked == [set(), {f"{B}/PlanarShuttle1"}]
+
+
 def test_the_stores_text_is_read_by_its_type():
     assert _typed("false", "boolean") is False and _typed("true", "xs:boolean") is True
     assert _typed("1", "xs:double") == 1.0 and _typed(f"{LAB}X", None) == f"{LAB}X"
@@ -389,12 +415,19 @@ def test_the_planner_plans_it_on_what_it_concerns(tmp_path):
     script.write_text(PLAN)
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
-    steps, running, kept = done.stdout.strip().splitlines()[-3:]
+    steps, running, kept, beside, alone = done.stdout.strip().splitlines()[-5:]
     order = ["MoveToServicePoint", "StoppingInMaintenance", "RemoveUnit", "ToProduction"]
     for found in (steps.split(", "), running.split(", ")):
         assert [s for s in found if s in order] == order and found[::-1].index("Starting") < found[::-1].index("ToProduction")
     assert running.startswith("Stopping, ToMaintenance, ")          # an aborted order's shuttle still in Execute, in Production
     assert "PlanarTable" in kept and "Operator1" in kept and "LoadingModule" not in kept and "PlanarShuttle1" not in kept
+    # D87: a shuttle that the deviation does not concern stands Aborted, maybe in the way: the recovery brings it back too
+    beside = beside.split(", ")
+    assert [s for s in beside if s.startswith("PlanarShuttle1")] == [
+        f"PlanarShuttle1: {s}" for s in ("OccupyingInMaintenance", "Clearing", "Resetting", "Starting", "Releasing")
+        if f"PlanarShuttle1: {s}" in beside] and "PlanarShuttle1: Starting" in beside
+    assert [s.split(": ")[1] for s in beside if s.split(": ")[1] in order] == order and len(beside) == len(alone.split(", ")) + 3
+    assert "PlanarShuttle1" not in alone and "RemoveUnit" in alone  # it cannot be brought back: the rest is planned without
 
 
 PLAN = """
@@ -428,4 +461,14 @@ for shuttle in (states[S], state("PackMLExecute", "ProductionMode", Occupancy="1
     assert not found.reasons, found.reasons
     print(", ".join(s.split(": ")[1] for s in found.steps))
 print(" ".join(e["assetAdministrationShells"][0]["id"] for e in r.concerned(envs, left)))
+other = f"{B}/PlanarShuttle1"
+states[S] = state("PackMLStopped", "MaintenanceMode", Occupancy="1")
+left.claimed = []
+for stands in (state("PackMLAborted", "ProductionMode", Occupancy="0"), state("PackMLHeld", "ProductionMode", Occupancy="0")):
+    states[other] = stands
+    left.also = r.standing(envs, states, left)
+    assert left.also == [other], left.also
+    found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
+    assert not found.reasons, found.reasons
+    print(", ".join(found.steps))
 """
