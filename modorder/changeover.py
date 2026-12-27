@@ -21,13 +21,12 @@ from modsync.aasjson import at, submodel
 
 from .order import Order
 from .planning import LAB, Planned, merged, plan_task, task_skeleton
-from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, PIECE, SPARE_PIECES, UNDRAWN, Need, _lot_unfit, _name, _said
+from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, Need, _lot_unfit, _meanings, _name, _said
 
 INSTALLED_AT, AMOUNT_WANTED = f"{LAB}InstalledAt", f"{LAB}AmountWanted"
 OCCUPIED_BY, AVAILABLE = f"{LAB}OccupiedBy", f"{LAB}Available"
 MODULE_PLACE, STORAGE_PLACE = f"{LAB}ModulePlace", f"{LAB}StoragePlace"
 CHANGEOVER_SET = "ChangeoverCapabilities"
-INCORPORATED = "incorporated"
 
 
 @dataclass
@@ -48,10 +47,6 @@ class Wanted:
 
 def _id(env: dict) -> str:
     return env["assetAdministrationShells"][0]["id"]
-
-
-def _meanings(element: dict | None) -> list[str]:
-    return [k["value"] for r in (element or {}).get("supplementalSemanticIds") or [] for k in r.get("keys", [])]
 
 
 def _env(envs: list[dict], aas: str | None) -> dict | None:
@@ -214,50 +209,17 @@ def lots(now: Line) -> list[str]:
     return sorted({h["lot"] for h in now.holds.values() if h.get("lot")})
 
 
-def material_of(product: dict, capability: str) -> str | None:
-    """The part a product's process takes in the step that requires ``capability`` (its ProcessParameters' bill of process), as
-    its bill of material names it: its asset."""
-    required, uses = {}, []
-    for sm in product.get("submodels", []):
-        def walk(elements, path=()):
-            for e in elements or []:
-                here = (*path, e.get("idShort"))
-                yield here, e
-                if e.get("modelType") == "Entity":
-                    yield from walk(e.get("statements"), here)
-                elif isinstance(e.get("value"), list):
-                    yield from walk(e["value"], here)
-        elements = {path: e for path, e in walk(sm.get("submodelElements"))}
-        for path, e in elements.items():
-            required[(sm["id"], *path)] = e
-            if e.get("idShort") == "RequiredCapability" and isinstance(e.get("value"), dict):
-                uses.append((sm["id"], elements, path[:-1], e["value"]))
-    resolve = lambda reference: required.get(tuple(k["value"] for k in (reference or {}).get("keys") or []))   # noqa: E731
-    for _, elements, step, reference in uses:
-        if capability not in _meanings(resolve(reference)):
-            continue
-        for path, e in elements.items():
-            if path[:len(step)] == step and e.get("idShort") == "MaterialReference":
-                role = elements.get((*path[:-1], "Role")) or {}
-                part = resolve(e.get("value"))
-                if role.get("value") == INCORPORATED and part is not None and part.get("globalAssetId"):
-                    return part["globalAssetId"]
-    return None
-
-
-def wanted(quantity: int, needed: list[Need], meanings: dict[str, list[str]], product: dict, now: Line,
-           envs: list[dict]) -> tuple[dict[str, Wanted], list[str]]:
+def wanted(quantity: int, needed: list[Need], envs: list[dict]) -> tuple[dict[str, Wanted], list[str]]:
     """What each module that may fill a role is to hold for ``quantity`` units, and why one cannot. Which of several does how many
-    the schedule decides when the order runs, so each is to hold enough for all; what is left over stays in it for the next.
-    ``meanings``: a role -> the capabilities its processes need."""
+    the schedule decides when the order runs, so each is to hold enough for all; what is left over stays in it for the next."""
     found, reasons = {}, []
     sharing = {n.role: sum(1 for o in needed if o.role == n.role) for n in needed}
     for n in needed:
-        material = next((m for c in meanings.get(n.role, []) if (m := material_of(product, c))), None)
+        material = n.material
         if material is None:
             reasons.append(f"the product's process does not say what {_name(n.module)} uses for it")
             continue
-        total = round(quantity * (n.amount + n.error) + (SPARE_PIECES if n.unit == PIECE else UNDRAWN), 6)
+        total = round(quantity * (n.amount + n.error) + n.reserve, 6)
         takes = _value(_env(envs, n.module), "MaterialLoad", "Capacity")
         if takes is not None and total > float(takes):
             reasons.append(f"{_name(n.module)} takes {_said(float(takes), n.unit)} of {_name(material)} at most; the order needs "
@@ -436,10 +398,7 @@ def wanted_by(planner, order: Order, envs: list[dict], process: dict, roles: dic
         return {}, [f"the AAS server has no product AAS {order.product}"]
     try:
         _, _, problem = planner._load()
-        graphs, meanings = read_graph(process).graphs, {}
-        for p in (p for g in graphs for p in g.processes.values() if p.binding is not None and p.capability):
-            meanings.setdefault(p.binding.role, []).append(p.capability)
-        needed = needs(graphs, read(merged(envs)), envs, roles, product, problem.requirement)
-        return wanted(order.quantity, needed, meanings, product, now, envs)
+        needed = needs(read_graph(process).graphs, read(merged(envs)), envs, roles, product, problem.requirement)
+        return wanted(order.quantity, needed, envs)
     except Exception as e:  # noqa: BLE001 - as in Planner.plan: what cannot be read stops the order, and why is said
         return {}, [f"what the order uses up: {type(e).__name__}: {e}"]

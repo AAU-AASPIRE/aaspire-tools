@@ -3,9 +3,10 @@ it is checked, where it is a warning: what is loaded can change until then.
 
 What one unit takes is what the capabilities say that fill the roles of its planned graph (``needs``): the
 ``lab:MaterialAmount`` a call uses up when it starts. ``check`` compares it with what the state store has of the modules: a
-material of the product's bill of material, from a lot that is released and not expired, and enough of it for the whole
-order at the worst: quantity x (amount + the error the capability states) and a reserve. A module loaded with anything
-else does not make this order (its role goes to the others). A line whose capabilities use nothing up needs nothing.
+material of the product's bill of material (the one its process uses there, where it says so), from a lot that is released and
+not expired, and enough of it for the whole order at the worst: quantity x (amount + the error the capability states) and the
+reserve the module states of its load. A module loaded with anything else does not make this order (its role goes to the others). A line whose capabilities use nothing
+up needs nothing. The empty containers are such a material too, the loading module's (D89).
 """
 from __future__ import annotations
 
@@ -20,9 +21,8 @@ MATERIAL, LOT, AMOUNT = f"{LAB}Material", f"{LAB}MaterialLot", f"{LAB}MaterialAm
 LOT_STATUS, LOT_RELEASED = f"{LAB}LotStatus", f"{LAB}LotReleased"
 FILL_ERROR = f"{LAB}AbsoluteFillError"          # how far a fill may be off, as the capability states it
 PIECE = "piece"
-# What an order needs beyond its units. Both are guesses until measured; then they are the module's, in its AAS.
-SPARE_PIECES = 2                                # stoppers, caps: some drop or jam
-UNDRAWN = 0.0                                   # of a liquid: what the pump cannot draw from container and tubing
+# What a step of a product's process does with a material (ProcessParameters' Role): puts it into the unit, or works on it.
+INCORPORATED, WORKPIECE = "incorporated", "workpiece"
 
 
 @dataclass
@@ -33,6 +33,8 @@ class Need:
     amount: float
     error: float = 0.0                          # how much more it may take
     unit: str = ""
+    reserve: float = 0.0                        # what is to be in it beyond that before an order (its load's Reserve): what drops or jams
+    material: str | None = None                 # the part the product's process uses here; None where it does not say
 
 
 @dataclass
@@ -81,23 +83,62 @@ def _taken(capability, product: dict, requirement) -> float:
                if e.property == AMOUNT and e.op == "decrease")
 
 
+def _meanings(element: dict | None) -> list[str]:
+    return [k["value"] for r in (element or {}).get("supplementalSemanticIds") or [] for k in r.get("keys", [])]
+
+
+def material_of(product: dict, capability: str | None, uses_as: str = INCORPORATED) -> str | None:
+    """The part a product's process takes in the step that requires ``capability`` (its ProcessParameters' bill of process), as
+    its bill of material names it: its asset. ``uses_as``: what the step does with it, puts it into the unit or works on it (the
+    empty container the unit is made from, which no step brings; ``capability`` None: any step)."""
+    required, uses = {}, []
+    for sm in product.get("submodels", []):
+        def walk(elements, path=()):
+            for e in elements or []:
+                here = (*path, e.get("idShort"))
+                yield here, e
+                if e.get("modelType") == "Entity":
+                    yield from walk(e.get("statements"), here)
+                elif isinstance(e.get("value"), list):
+                    yield from walk(e["value"], here)
+        elements = {path: e for path, e in walk(sm.get("submodelElements"))}
+        for path, e in elements.items():
+            required[(sm["id"], *path)] = e
+            if e.get("idShort") == "RequiredCapability" and isinstance(e.get("value"), dict):
+                uses.append((sm["id"], elements, path[:-1], e["value"]))
+    resolve = lambda reference: required.get(tuple(k["value"] for k in (reference or {}).get("keys") or []))   # noqa: E731
+    for _, elements, step, reference in uses:
+        if capability is not None and capability not in _meanings(resolve(reference)):
+            continue
+        for path, e in elements.items():
+            if path[:len(step)] == step and e.get("idShort") == "MaterialReference":
+                role = elements.get((*path[:-1], "Role")) or {}
+                part = resolve(e.get("value"))
+                if role.get("value") == uses_as and part is not None and part.get("globalAssetId"):
+                    return part["globalAssetId"]
+    return None
+
+
 def needs(graphs, reading, envs: list[dict], roles: dict[str, list[str]], product: dict, requirement) -> list[Need]:
     """What each module that may fill a role takes for one unit. Every process of the graph counts, one a rejected unit
     skips too: rather too much than too little. ``requirement``: pddl-planner's reading of what the product requires."""
+    from modplan.execution import takes_in
     by_id = {e["assetAdministrationShells"][0]["id"]: e for e in envs}
     found = []
     for graph in graphs:
         for role, modules in roles.items():
             wanted = [p.capability for p in graph.processes.values() if p.binding is not None and p.binding.role == role]
             for module in modules:
-                amount = error = 0.0
+                amount, error, itself = 0.0, 0.0, False
                 for c in (c for w in wanted for c in reading.capabilities if c.aas == module and c.meaning == w):
                     if taken := _taken(c, product, requirement):
-                        amount += taken
+                        amount, itself = amount + taken, itself or takes_in(c) is not None
                         error += sum(float(p.value.value) for p in c.properties if p.meaning == FILL_ERROR and p.value is not None)
                 if amount:
-                    unit = at(submodel(by_id[module], "Parameters"), "MaterialLoad", "Unit") or {}
-                    found.append(Need(role, module, amount, error, unit.get("value") or ""))
+                    load = lambda name: (at(submodel(by_id[module], "Parameters"), "MaterialLoad", name) or {}).get("value") or ""  # noqa: E731, B023
+                    part = (material_of(product, None, WORKPIECE) if itself                 # what the unit is made from: no step brings it
+                            else next((m for w in wanted if (m := material_of(product, w))), None))
+                    found.append(Need(role, module, amount, error, load("Unit"), float(load("Reserve") or 0), part))
     return found
 
 
@@ -121,9 +162,10 @@ def _lot_unfit(lot: str | None, status: str | None, env: dict | None, material: 
 
 
 def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: list[dict], materials: set[str], store,
-          today: date | None = None) -> Stocked:
+          today: date | None = None, goes_on: bool = False) -> Stocked:
     """Whether the modules hold what ``quantity`` units take, as the store has it now. ``materials``: the parts the product's
-    bill of material names. RuntimeError where the store does not answer."""
+    bill of material names. ``goes_on``: these are what is left of an order that was begun, so the reserve is not asked again:
+    it is there for what goes wrong in it. RuntimeError where the store does not answer."""
     found = Stocked(roles=dict(roles))
     if not needed:
         return found
@@ -139,6 +181,8 @@ def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: 
                 why = "is loaded with nothing"
             elif material not in materials:
                 why = f"is loaded with {_name(material)}, which the product's bill of material does not name"
+            elif n.material and material != n.material:
+                why = f"is loaded with {_name(material)}, not with {_name(n.material)}, which the product's process uses there"
             elif AMOUNT not in has:
                 why = "does not say how much it has left"
             else:
@@ -152,7 +196,7 @@ def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: 
             found.reasons += unfit
             continue
         most = max(fit, key=lambda n: n.amount + n.error)
-        reserve = SPARE_PIECES if most.unit == PIECE else UNDRAWN
+        reserve = 0.0 if goes_on else max(n.reserve for n in fit)
         total, has = quantity * (most.amount + most.error) + reserve, sum(left.values())
         able = [n for n in fit if left[n.module] >= n.amount + n.error]
         if has < total or not able:

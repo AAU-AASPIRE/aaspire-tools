@@ -4,10 +4,10 @@ The product's Bill of Process and the order's high-level inputs are all it start
 one process per step, refining it (the Process AAS before planning, as aas-model's ``process_from_product`` makes it);
 pddl-planner plans one unit on the line's types to the goal the steps give (D58: PDDL 2.1, the cheapest plan by the
 capabilities' nominal durations, ENHSP's optimal search; the instances of a class as one, and only what can meet the product
-(``modorder.eligibility``, D76), which instance runs a role being the scheduler's; the line at rest, not the store's state), the unit starting in the
-supply nest that holds the material the product's bill of material names and ending delivered, or rejected after an
-outcome the cheapest plan did not assume, each such continuation planned where it may happen (D57: the
-modules own their nests, the order names none; no such supply nest, and the order is refused); its exporter writes the
+(``modorder.eligibility``, D76), which instance runs a role being the scheduler's; the line at rest, not the store's state), the unit starting
+where the line takes the empty containers from that a module is loaded with (D89; a line where nothing does is refused) and ending
+delivered, or rejected after an outcome the cheapest plan did not assume, each such continuation planned where it may happen (D57: the
+modules own their nests, the order names none); its exporter writes the
 plan as the flat precedence graph (D54) into that Process AAS: the processes that carry out the steps keep their
 ``Refines``, the others (loads, moves, Occupying, Releasing) are the line's. That graph is what the scheduler and the
 controller work from; a task's behaviour tree is compiled from it, not stored in the Process AAS.
@@ -201,7 +201,7 @@ class Planner:
             named = goal.materials(product)
         except Exception as e:  # noqa: BLE001 - as in plan: what cannot be read stops the order, and why is said
             return stock.Stocked(reasons=[f"what the order uses up: {type(e).__name__}: {e}"], roles=roles)
-        return stock.check(order.quantity, needed, roles, envs, named, store)
+        return stock.check(order.quantity, needed, roles, envs, named, store, goes_on=order.begun() > 0)
 
     def wanted(self, order: Order, envs: list[dict], process: dict, roles: dict[str, list[str]], now):
         """What the modules are to hold for the order (D85): ``changeover.wanted_by``."""
@@ -301,7 +301,7 @@ class Planner:
             out = eligibility.barred(judged)
             line = [*eligibility.planned_on(envs, whole, out), order_environment(order)]
             reading = eligibility.allowed(read(merged(line)), out)
-            source = goal.supply_nest(reading, product)          # the material check (D57)
+            source = goal.start(reading)                         # (what is there is asked at the release: ``stock``)
             steps = goal.product_steps(reading, product, delivered=True)
             initial = {(problem.UNIT_KEY, LAB + "HeldBy"): source}
             segments = export.plan_branches(lambda assume: problem.compile_problem(

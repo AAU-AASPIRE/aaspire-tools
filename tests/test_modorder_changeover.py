@@ -33,8 +33,8 @@ if not (BESIDE / "pddl_planner").is_dir():
 
 AAS = "https://smartproductionlab.aau.dk/aas/"
 LINE, VIAL = f"{AAS}AAUFillingLine", f"{AAS}Vial2mL"
-FILLING, STOPPERING, CAPPING, INSPECTION = (f"{AAS}{m}Module" for m in ("Filling", "Stoppering", "Capping", "Inspection"))
-PARTS = {FILLING: "DemoLiquid", STOPPERING: "RubberStopper13", CAPPING: "CrimpCap13"}
+FILLING, STOPPERING, CAPPING, INSPECTION, LOADING = (f"{AAS}{m}Module" for m in ("Filling", "Stoppering", "Capping", "Inspection", "Loading"))
+PARTS = {LOADING: "Vial2R", FILLING: "DemoLiquid", STOPPERING: "RubberStopper13", CAPPING: "CrimpCap13"}
 
 
 class Store(Facts):
@@ -93,7 +93,7 @@ class Executor(FakeBackend):
         self.now = {**self.now, "state": "EXECUTE", "done": False, "aborted": False, "finished": 0, "admitted": 0, "failed": 0}
 
 
-STEPS = {"FillingModule": "Filling", "StopperingModule": "Stoppering", "CappingModule": "Capping", "InspectionModule": "Inspection"}
+STEPS = {"LoadingModule": "Loading", "FillingModule": "Filling", "StopperingModule": "Stoppering", "CappingModule": "Capping", "InspectionModule": "Inspection"}
 
 
 def vials_process(process_id: str, modules: list[str]) -> dict:
@@ -165,7 +165,7 @@ def built():
 @pytest.fixture
 def store():
     facts = {}
-    for module, amount in ((FILLING, 250.0), (STOPPERING, 100.0), (CAPPING, 100.0)):
+    for module, amount in ((LOADING, 1000.0), (FILLING, 250.0), (STOPPERING, 100.0), (CAPPING, 100.0)):
         lot = f"{AAS}{PARTS[module]}LotA"
         facts |= {(module, stock.MATERIAL): AAS + PARTS[module], (module, stock.LOT): lot, (module, stock.AMOUNT): amount,
                   (lot, stock.LOT_STATUS): stock.LOT_RELEASED}
@@ -197,7 +197,7 @@ def ordered(m: Manager, quantity: int, **more):
 def finish(m: Manager, order, store, took: int | None = None):
     """The order's units made, the store's amounts down by what they took."""
     took = order.quantity if took is None else took
-    for module, each in ((FILLING, 2.0), (STOPPERING, 1.0), (CAPPING, 1.0)):
+    for module, each in ((LOADING, 1.0), (FILLING, 2.0), (STOPPERING, 1.0), (CAPPING, 1.0)):
         store.facts[module, AMOUNT] -= took * each
     m.backend.ends(admitted=took, finished=took)
     m.poll()
@@ -216,8 +216,9 @@ def test_the_line_is_as_the_store_says_and_as_its_aass_say_where_it_does_not(bui
 
 
 def test_the_products_process_says_what_a_module_uses(built):
-    assert {k: changeover.material_of(built[0], LAB + k) for k in STEPS.values()} == {
-        "Filling": AAS + "DemoLiquid", "Stoppering": AAS + "RubberStopper13", "Capping": AAS + "CrimpCap13", "Inspection": None}
+    assert {k: stock.material_of(built[0], LAB + k) for k in STEPS.values()} == {
+        "Loading": None, "Filling": AAS + "DemoLiquid", "Stoppering": AAS + "RubberStopper13", "Capping": AAS + "CrimpCap13", "Inspection": None}
+    assert stock.material_of(built[0], None, stock.WORKPIECE) == AAS + "Vial2R"       # no step brings it: they work on it
 
 
 def test_a_line_laid_out_otherwise_is_a_copy_without_what_is_in_storage(built):
@@ -290,10 +291,20 @@ def test_what_the_orders_before_leave_is_what_a_changeover_starts_from(manager, 
     assert second["changeover"]["steps"] == ["CappingModule: 62 CrimpCap13", "StopperingModule: 62 RubberStopper13"]
     assert second["end"]["holds"][STOPPERING] == {"material": AAS + "RubberStopper13", "lot": None, "amount": 2.0}
     assert {h["module"]: (h["amount"], h["unit"]) for h in second["changeover"]["holds"]} == {
-        FILLING: (123.0, "mL"), STOPPERING: (62.0, "piece"), CAPPING: (62.0, "piece")}
+        LOADING: (62.0, "piece"), FILLING: (123.0, "mL"), STOPPERING: (62.0, "piece"), CAPPING: (62.0, "piece")}
     planned = manager.planner.changeovers
     manager.forecast()
     assert manager.planner.changeovers == planned           # the same question has the same plan
+
+
+def test_the_empty_vials_are_brought_as_every_other_material(manager, store):
+    """What the units are made from is what the loading module is loaded with (D89): the order says how many, its product which."""
+    store.facts[LOADING, stock.AMOUNT] = 4.0
+    manager.queue(ordered(manager, 10).number)
+    manager.forecast()
+    first, = manager.queue_body()["orders"]
+    assert first["changeover"]["steps"] == ["LoadingModule: 12 Vial2R"]                 # and two more, as its load says
+    assert first["end"]["holds"][LOADING]["amount"] == 2.0
 
 
 def test_a_changeover_is_approved_runs_and_then_the_order_is_released(manager, store):
@@ -587,7 +598,7 @@ def test_an_order_is_planned_on_the_configuration_it_asks_for(manager):
     assert made["id"] == f"{AAS}LineConfiguration01" and made["modules"] == {FILLING: "Place_W3", STOPPERING: "Place_N2", CAPPING: "Place_E3"}
     assert manager.configurations() == [made]
     ordered(manager, 10, configuration=made["id"]), ordered(manager, 10)
-    assert manager.planner.vials == [(1, ["FillingModule", "StopperingModule", "CappingModule"]), (2, list(STEPS))]
+    assert manager.planner.vials == [(1, ["LoadingModule", "FillingModule", "StopperingModule", "CappingModule"]), (2, list(STEPS))]
     with pytest.raises(OrderError) as refused:
         manager.release(1)
     assert refused.value.reasons == ["the line is not set up as Without inspection: queue the order, and the changeover is planned"]
@@ -606,7 +617,7 @@ def test_the_configuration_goes_on_to_the_orders_behind(manager, store):
         "CappingModule to Place_E3", "InspectionModule to Storage", "StopperingModule to Place_N2"]
     # The third is made on it as well, so its own process is planned again, without the inspection.
     assert three.changeover["result"] == "NotNeeded" and three.changeover["configuration"] == made["id"]
-    assert manager.planner.vials[-1] == (3, ["FillingModule", "StopperingModule", "CappingModule"])
+    assert manager.planner.vials[-1] == (3, ["LoadingModule", "FillingModule", "StopperingModule", "CappingModule"])
     manager.approve_changeover(2, two.changeover["plannedAt"])
     manager.start_queue()
     manager.advance()
@@ -653,7 +664,7 @@ def test_the_modules_say_where_they_are_and_what_is_left(manager, store):
     assert set(by_name) == set(STEPS) and by_name["InspectionModule"]["place"] == "Place_E2" and "left" not in by_name["InspectionModule"]
     stoppering = by_name["StopperingModule"]
     assert (stoppering["material"], stoppering["left"], stoppering["unit"], stoppering["place"]) == (AAS + "RubberStopper13", 100.0, "piece", "Place_N1")
-    assert [(x["idShort"], x["unfit"]) for x in found["lots"]] == [(f"{p}LotA", None) for p in ("CrimpCap13", "DemoLiquid", "RubberStopper13")]
+    assert [(x["idShort"], x["unfit"]) for x in found["lots"]] == [(f"{p}LotA", None) for p in ("CrimpCap13", "DemoLiquid", "RubberStopper13", "Vial2R")]
     store.facts[AAS + "CrimpCap13LotA", stock.LOT_STATUS] = f"{LAB}LotRejected"
     assert manager.modules()["lots"][0]["unfit"] == "CrimpCap13LotA, which is rejected"
 
@@ -714,7 +725,7 @@ def test_a_changeover_is_planned_with_what_does_not_wait_side_by_side(built, sto
     from modplan.execution import read_graph
     from modorder.order import requested
     now = changeover.present(built, {}, LINE)
-    now.holds = {m: {"material": AAS + p, "lot": f"{AAS}{p}LotA", "amount": a} for (m, p), a in zip(PARTS.items(), (200.0, 10.0, 100.0))}
+    now.holds = {m: {"material": AAS + p, "lot": f"{AAS}{p}LotA", "amount": a} for (m, p), a in zip(PARTS.items(), (1000.0, 200.0, 10.0, 100.0))}
     lots = {f"{AAS}{p}LotA": {"values": {stock.LOT_STATUS: stock.LOT_RELEASED}} for p in PARTS.values()}
     wants = {STOPPERING: changeover.Wanted(AAS + "RubberStopper13", 52, "piece", 50), CAPPING: changeover.Wanted(AAS + "CrimpCap13", 52, "piece", 50)}
     layout = {FILLING: "Place_W3", STOPPERING: "Place_N2", CAPPING: "Place_N1", INSPECTION: "Storage"}

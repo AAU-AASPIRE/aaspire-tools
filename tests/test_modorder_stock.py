@@ -18,6 +18,7 @@ from aas_model.product_instances.vial_2ml import vial_2ml
 from aas_model.resource_instances.modules.capping_module import capping_module
 from aas_model.resource_instances.modules.filling_module import filling_module
 from aas_model.resource_instances.modules.inspection_module import inspection_module
+from aas_model.resource_instances.modules.loading_module import loading_module
 from aas_model.resource_instances.modules.stoppering_module import stoppering_module
 from modorder import stock
 from modorder.manager import Manager
@@ -34,7 +35,7 @@ if not (BESIDE / "pddl_planner").is_dir():
 
 AAS = "https://smartproductionlab.aau.dk/aas/"
 TODAY = date(2026, 12, 26)
-MODULES = {"FillingModule": ("Filling", "DemoLiquid", 250.0), "StopperingModule": ("Stoppering", "RubberStopper13", 100.0),
+MODULES = {"LoadingModule": ("Loading", "Vial2R", 100.0), "FillingModule": ("Filling", "DemoLiquid", 250.0), "StopperingModule": ("Stoppering", "RubberStopper13", 100.0),
            "CappingModule": ("Capping", "CrimpCap13", 100.0)}
 
 
@@ -56,7 +57,7 @@ class Store:
 @pytest.fixture(scope="module")
 def built():
     found = []
-    for make in (vial_2ml, filling_module, stoppering_module, capping_module, inspection_module, *part_instances.LOT_FACTORIES.values()):
+    for make in (vial_2ml, loading_module, filling_module, stoppering_module, capping_module, inspection_module, *part_instances.LOT_FACTORIES.values()):
         asset = make()
         inject_ids(asset)
         found.append(model.environment(asset))
@@ -91,14 +92,14 @@ def pddl_planner():
     return goal, problem
 
 
-def asked(line, facts, quantity=1, roles=ROLES, today=TODAY):
-    """The check of an order of ``quantity`` vials, each filled, stoppered, inspected and capped once."""
+def asked(line, facts, quantity=1, roles=ROLES, today=TODAY, **more):
+    """The check of an order of ``quantity`` vials, each loaded, filled, stoppered, inspected and capped once."""
     goal, problem = pddl_planner()
     kinds = {**{m: kind for m, (kind, *_) in MODULES.items()}, "InspectionModule": "Inspection"}
     graph = SimpleNamespace(processes={role: SimpleNamespace(capability=LAB + kind, binding=SimpleNamespace(role=role))
                                        for role, kind in kinds.items()})
     needed = stock.needs([graph], read(merged(line)), line, roles, line[0], problem.requirement)
-    return stock.check(quantity, needed, roles, line, goal.materials(line[0]), Store(facts), today)
+    return stock.check(quantity, needed, roles, line, goal.materials(line[0]), Store(facts), today, **more)
 
 
 def twin(env: dict, old: str, new: str) -> dict:
@@ -108,11 +109,13 @@ def twin(env: dict, old: str, new: str) -> dict:
 def test_what_a_unit_takes_is_what_the_capabilities_say(line):
     _, problem = pddl_planner()
     graph = SimpleNamespace(processes={r: SimpleNamespace(capability=LAB + k, binding=SimpleNamespace(role=r)) for r, k in (
-        ("FillingModule", "Filling"), ("StopperingModule", "Stoppering"), ("InspectionModule", "Inspection"))})
+        ("LoadingModule", "Loading"), ("FillingModule", "Filling"), ("StopperingModule", "Stoppering"), ("InspectionModule", "Inspection"))})
     needed = stock.needs([graph], read(merged(line)), line, ROLES, line[0], problem.requirement)
-    # The volume the vial requires and how far the module's fill may be off; an inspection takes nothing.
-    assert needed == [stock.Need("FillingModule", f"{AAS}FillingModule", 2.0, 0.05, "mL"),
-                      stock.Need("StopperingModule", f"{AAS}StopperingModule", 1.0, 0.0, "piece")]
+    # The empty vial the unit is made from, the volume the vial requires and how far the module's fill may be off, a stopper; what the
+    # module says has to be there beyond that, and the part the product's process uses there. An inspection takes nothing.
+    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 2.0, f"{AAS}Vial2R"),
+                      stock.Need("FillingModule", f"{AAS}FillingModule", 2.0, 0.05, "mL", 0.0, f"{AAS}DemoLiquid"),
+                      stock.Need("StopperingModule", f"{AAS}StopperingModule", 1.0, 0.0, "piece", 2.0, f"{AAS}RubberStopper13")]
 
 
 def test_an_order_the_modules_hold_enough_for_is_not_stopped(line, facts):
@@ -122,11 +125,15 @@ def test_an_order_the_modules_hold_enough_for_is_not_stopped(line, facts):
 
 def test_an_order_they_hold_too_little_for_says_how_much(line, facts):
     assert asked(line, facts, 99).reasons == [
+        "Vial2R: 101 pieces needed (99 x 1 piece, 2 pieces in reserve), 100 pieces left in LoadingModule",
         "RubberStopper13: 101 pieces needed (99 x 1 piece, 2 pieces in reserve), 100 pieces left in StopperingModule",
         "CrimpCap13: 101 pieces needed (99 x 1 piece, 2 pieces in reserve), 100 pieces left in CappingModule"]
+    # What is left of an order that was begun may use the reserve up: a vial whose loading failed is taken anew, and was counted.
+    assert asked(line, facts, 100, goes_on=True).reasons == []
+    assert "Vial2R: 101 pieces needed (101 x 1 piece), 100 pieces left in LoadingModule" in asked(line, facts, 101, goes_on=True).reasons
     # Every fill may be off the same way: 100 x 2 mL would be there, 100 x 2.05 mL are not.
     facts[AAS + "FillingModule", stock.AMOUNT] = 204.9
-    assert asked(line, facts, 100).reasons[0] == \
+    assert next(r for r in asked(line, facts, 100).reasons if "DemoLiquid" in r) == \
         "DemoLiquid: 205 mL needed (100 x 2 mL, each up to 0.05 mL more), 204.9 mL left in FillingModule"
     facts[AAS + "FillingModule", stock.AMOUNT] = 205.0
     assert not [r for r in asked(line, facts, 100).reasons if "DemoLiquid" in r]
@@ -135,6 +142,7 @@ def test_an_order_they_hold_too_little_for_says_how_much(line, facts):
 @pytest.mark.parametrize("prop, value, why", [
     (stock.MATERIAL, None, "is loaded with nothing"),
     (stock.MATERIAL, AAS + "RubberStopper20", "is loaded with RubberStopper20, which the product's bill of material does not name"),
+    (stock.MATERIAL, AAS + "CrimpCap13", "is loaded with CrimpCap13, not with RubberStopper13, which the product's process uses there"),
     (stock.AMOUNT, None, "does not say how much it has left"),
     (stock.LOT, None, "is loaded from a lot that is not known"),
     (stock.LOT, AAS + "RubberStopper13LotZ", "is loaded from RubberStopper13LotZ, which is not on the AAS server"),
@@ -166,7 +174,7 @@ def test_of_two_modules_the_one_loaded_for_the_order_makes_it(line, facts):
     roles = {**ROLES, "StopperingModule": [AAS + "StopperingModule", second]}
     facts |= {(second, p): facts[AAS + "StopperingModule", p] for p in (stock.MATERIAL, stock.LOT)}
     facts[second, stock.AMOUNT] = 30.0
-    facts[AAS + "CappingModule", stock.AMOUNT] = 1000.0
+    facts |= {(AAS + m, stock.AMOUNT): 1000.0 for m in ("CappingModule", "LoadingModule")}
     both = asked(line, facts, 110, roles)
     assert both.reasons == [] and both.roles == roles
     assert both.warnings == [f"{m} has {n} pieces left, not enough for the whole order: the schedule does not count it, so it may run out"

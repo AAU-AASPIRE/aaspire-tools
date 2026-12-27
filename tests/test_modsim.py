@@ -247,15 +247,15 @@ def test_the_newest_order_with_the_whole_process(monkeypatch):
 
 
 def test_what_a_module_uses_up_never_runs_out(monkeypatch):
-    """A capability that takes a stopper waits until the store says there is one (D84); an inspection uses nothing up."""
+    """A capability that takes a stopper or an empty vial waits until the store says there is one (D84, D89); an inspection uses nothing up."""
     monkeypatch.setattr(describe, "places", lambda env: [])
-    known = {"StopperingModule": ["OccupiedBy", "MaterialAmount"], "InspectionModule": ["OccupiedBy"]}
-    env = {"shells": {}, "modules": {"S": "StopperingModule", "I": "InspectionModule"},
+    known = {"StopperingModule": ["OccupiedBy", "MaterialAmount"], "InspectionModule": ["OccupiedBy"], "LoadingModule": ["OccupiedBy", "MaterialAmount"]}
+    env = {"shells": {}, "modules": {"S": "StopperingModule", "I": "InspectionModule"}, "ends": ["LoadingModule"],
            "submodels": {f"{describe.AAS}{name}/submodels/Variables": {"submodelElements": [collection("Knowledge", *(collection(v) for v in names))]}
                          for name, names in known.items()}}
     store = Store("")
     run.observe(store, env)
-    assert {s: v for (s, name), v in store.dirty.items() if name == "MaterialAmount"}.keys() == {f"{describe.AAS}StopperingModule"}
+    assert {s: v for (s, name), v in store.dirty.items() if name == "MaterialAmount"}.keys() == {f"{describe.AAS}{m}Module" for m in ("Stoppering", "Loading")}
 
 
 @pytest.mark.skipif(not (os.environ.get("BT_CONTROLLER") or os.environ.get("BT_CONTROLLER_IMAGE")) or not os.environ.get("MODSIM_LAB"),

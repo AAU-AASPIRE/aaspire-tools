@@ -105,10 +105,9 @@ def observe(store: Store, env: dict) -> None:
         if purpose:
             store.observe(aas + nest, "NestPurpose", SEM + purpose)
         store.observe(aas + nest, "MountedAt", aas + module)
-    store.observe(aas + "InputNest", "Material", "https://smartproductionlab.aau.dk/aas/Vial2R")
     store.observe(aas + "Operator1", "Available", True)
-    # What a module uses up (D84) never runs out here: it would wait for it, and nobody refills a simulated line.
-    for name in env["modules"].values():
+    # What a module uses up (D84), the empty vials among it (D89), never runs out here: it would wait, and nobody refills a simulated line.
+    for name in [*env["modules"].values(), *env["ends"]]:
         known = describe.child(env["submodels"][f"{aas}{name}/submodels/Variables"], "Knowledge")["value"]
         if any(e["idShort"] == "MaterialAmount" for e in known):
             store.observe(aas + name, "MaterialAmount", PLENTY)

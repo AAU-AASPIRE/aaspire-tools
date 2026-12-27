@@ -845,7 +845,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
         vial = next(e for e in envs if e["assetAdministrationShells"][0]["id"] == PRODUCT)
         needed = stock.needs([graph], read(merged(envs)), envs, o.eligibility["roles"], vial, m.planner._load()[2].requirement)
         assert {(n.role, n.amount, n.unit) for n in needed} == {
-            ("FillingModule", 2.0, "mL"), ("StopperingModule", 1.0, "piece"), ("CappingModule", 1.0, "piece")}
+            ("LoadingModule", 1.0, "piece"), ("FillingModule", 2.0, "mL"), ("StopperingModule", 1.0, "piece"), ("CappingModule", 1.0, "piece")}
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
     assert refines == {"Filling", "Stoppering", "Capping", "Inspection"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
@@ -857,10 +857,10 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     assert not [s for s in server.shells.values()
                 if (s.get("assetInformation") or {}).get("assetType") == BATCH_ASSET_TYPE and s["id"] == o.process]
     assert (shell.get("assetInformation") or {}).get("assetType") == PROCESS_ASSET_TYPE
-    # Without a supply nest that holds the material the product's bill of material names, nothing is planned.
+    # Without the nest the loading module takes the vials from, nothing is planned.
     del server.shells[input_nest().id]
     bare = m.check(m.submit({"product": PRODUCT, "quantity": 1}).number)
-    assert bare.state == REFUSED and "no supply nest holds a material" in bare.reasons[0]
+    assert bare.state == REFUSED and "nowhere to start" in bare.reasons[0]
 
 
 def test_the_line_s_durations_are_learned_once_when_an_order_ends(aas):
