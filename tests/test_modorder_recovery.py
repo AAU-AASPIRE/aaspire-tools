@@ -826,13 +826,29 @@ def test_a_shuttle_in_maintenance_is_in_the_way_within_its_own_size_of_a_modules
         "assetType": "https://smartproductionlab.aau.dk/Resource/Module"}}], "submodels": [{"id": sm, "submodelElements": [
             {"idShort": "Coordinates", "value": [{"idShort": "Fill", "supplementalSemanticIds": [
                 {"keys": [{"value": recovery.POINT}]}]}, {"idShort": "ModuleBase"}]}]}]}
+    shuttle = covering(120, 120)
     store = Rows([{"p": f"{sm}#Coordinates.Fill", "x": "60", "y": "600"}])
 
-    def at(x, y, mode="MaintenanceMode"):
-        return recovery.blocking(store, [env], {SHUTTLE: {"mode": LAB + mode, "values": {
-            f"{LAB}AbsoluteX": str(x), f"{LAB}AbsoluteY": str(y)}}})
+    def at(x, y, mode="MaintenanceMode", yaw=0):
+        return recovery.blocking(store, [env, shuttle], {SHUTTLE: {"mode": LAB + mode, "values": {
+            f"{LAB}AbsoluteX": str(x), f"{LAB}AbsoluteY": str(y), f"{LAB}AbsoluteYaw": str(yaw)}}})
     assert "FillingModule" in at(60, 500)[0] and "ModuleBase" not in store.asked[-1]
     assert at(60, 480) == [] and at(180, 600) == [] and at(60, 600, "ProductionMode") == []
+    shuttle = covering(240, 80)                                                    # a larger one, as its own AAS says
+    assert at(180, 600) and at(60, 500) == []
+    assert at(60, 500, yaw=90) and at(240, 600, yaw=90) == []                      # turned: it reaches as far the other way, the one to come does not
+    shuttle = covering(None, None)                                                 # one that does not say how large it is
+    assert at(60, 600) == []
+    there = {SHUTTLE: {"mode": LAB + "MaintenanceMode", "values": {f"{LAB}AbsoluteX": "60", f"{LAB}AbsoluteY": "600"}}}
+    assert "PlanarShuttle2 is in Maintenance" in recovery.not_judged([env, shuttle], there)[0]
+    assert recovery.not_judged([env, covering(120, 120)], there) == []
+
+
+def covering(x, y):
+    """A carrier as far as its AAS says how much of the table it covers."""
+    return {"assetAdministrationShells": [{"id": SHUTTLE, "assetInformation": {"assetType": "https://smartproductionlab.aau.dk/Resource/X"}}],
+            "submodels": [{"idShort": "Parameters", "id": f"{SHUTTLE}/submodels/Parameters", "submodelElements": [{"idShort": "Footprint", "value": [
+                {"idShort": "X", "value": x and str(x)}, {"idShort": "Y", "value": y and str(y)}]}]}]}
 
 
 def test_a_carrier_that_holds_the_unit_off_its_centre_is_in_the_way_by_where_its_centre_is():
@@ -846,6 +862,7 @@ def test_a_carrier_that_holds_the_unit_off_its_centre_is_in_the_way_by_where_its
                     {"keys": [{"value": meaning}]}]}]}]}]}
     envs = [env(f"{B}/FillingModule", sm, "Fill", recovery.POINT),
             env(SHUTTLE, shuttle, "Mount", recovery.MOUNT, [{"idShort": "X", "value": "30.0"}, {"idShort": "Z", "value": "30.0"}])]
+    envs[1]["submodels"] += covering(120, 120)["submodels"]
     store = Rows([{"p": f"{sm}#Coordinates.Fill", "x": "30", "y": "600", "yaw": "180"}])      # its shuttle's centre at 60, 600
 
     def in_the_way(centre, vial, yaw):

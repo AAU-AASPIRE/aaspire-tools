@@ -19,6 +19,7 @@ import math
 from dataclasses import dataclass, field, replace
 
 from aas_model.constants import MODULE_TYPE, OPERATOR_TYPE
+from modsync.aasjson import at, submodel
 
 from .order import Order
 from .planning import (EXECUTE, LAB, MAINTENANCE, NUMERIC, RESETTING, RESOURCE_TYPE, STATE_GRAPH, Planned, merged, plan_task,
@@ -29,7 +30,6 @@ OCCUPIED_BY, PACKML_STATE, UNIT_MODE = f"{LAB}OccupiedBy", f"{LAB}PackMLState", 
 STOPPED, TO_MAINTENANCE = f"{LAB}PackMLStopped", f"{LAB}ToMaintenance"
 XS = {"reference": "xs:anyURI", "number": "xs:double"}         # the vocabulary's value types that XSD names otherwise
 POINT, MOUNT = f"{LAB}ProcessingPoint", f"{LAB}Mount"
-CARRIER = 120.0                     # mm, a planar shuttle's side: two closer than this on both axes overlap
 
 
 def _name(iri: str) -> str:
@@ -364,41 +364,74 @@ def _centre(x: float, y: float, yaw: float, mount: dict[str, float]) -> tuple[fl
     return x - mx * math.cos(r) + my * math.sin(r), y - mx * math.sin(r) - my * math.cos(r)
 
 
+def _carriers_out(states: dict[str, dict]) -> dict[str, dict]:
+    """What is in Maintenance and says where it is on the table: its values."""
+    return {r: s["values"] for r, s in states.items() if s.get("mode") == MAINTENANCE
+            and {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY"} <= set(s.get("values") or {})}
+
+
+def _footprint(env: dict) -> tuple[float, float] | None:
+    """How large a carrier is along its own X and Y, as its AAS says (Parameters/Footprint)."""
+    covers = [(at(submodel(env, "Parameters"), "Footprint", axis) or {}).get("value") for axis in ("X", "Y")]
+    return (float(covers[0]), float(covers[1])) if all(covers) else None
+
+
+def _reach(size: tuple[float, float], yaw: float) -> tuple[float, float]:
+    """How far a carrier turned by ``yaw`` reaches from its centre along the table's X and Y."""
+    c, s = abs(math.cos(math.radians(yaw))), abs(math.sin(math.radians(yaw)))
+    return (size[0] * c + size[1] * s) / 2, (size[0] * s + size[1] * c) / 2
+
+
+def not_judged(envs: list[dict], states: dict[str, dict]) -> list[str]:
+    """What is out of production on the table and does not say how large it is: whether it stands in the way ``blocking`` cannot say."""
+    sizes = {_shell(e)["id"]: _footprint(e) for e in envs}
+    return [f"{_name(r)} is in Maintenance, and whether it stands in the way is not known: its AAS has no Footprint"
+            for r in sorted(_carriers_out(states)) if sizes.get(r) is None]
+
+
 def blocking(store, envs: list[dict], states: dict[str, dict]) -> list[str]:
     """The resources in Maintenance that stand on a module's point: no unit gets there until they are out of the way
     (D67 (7)). Why, for each. A place and a carrier's position are where the unit is; what overlaps are the carriers
-    around it (``_centre``), the one to come like the one that stands there."""
-    out = {r: s["values"] for r, s in states.items() if s.get("mode") == MAINTENANCE
-           and {f"{LAB}AbsoluteX", f"{LAB}AbsoluteY"} <= set(s.get("values") or {})}
+    around it (``_centre``), the one to come like the one that stands there: as large as its AAS says (Parameters/Footprint). Of one
+    that does not say so nothing is known."""
+    out = _carriers_out(states)
     if not out:
         return []
-    points, mounts = {}, {}
+    points, mounts, sizes = {}, {}, {}
 
     def walk(sm, elements, path):
         for e in elements or []:
-            at = [*path, e.get("idShort") or ""]
+            here = [*path, e.get("idShort") or ""]
             if any(k.get("value") == POINT for ref in e.get("supplementalSemanticIds") or [] for k in ref.get("keys", [])):
-                points[f"{sm['id']}#{'.'.join(at)}"] = sm["id"].split("/submodels/")[0]
+                points[f"{sm['id']}#{'.'.join(here)}"] = sm["id"].split("/submodels/")[0]
             if path[-1:] == ["Coordinates"] and any(k.get("value") == MOUNT for ref in e.get("supplementalSemanticIds") or []
                                                     for k in ref.get("keys", [])):
                 mounts[sm["id"].split("/submodels/")[0]] = {c["idShort"]: float(c["value"]) for c in e.get("value") or []
                                                             if c.get("idShort") in ("X", "Y", "Yaw") and c.get("value")}
             if isinstance(e.get("value"), list):
-                walk(sm, e["value"], at)
+                walk(sm, e["value"], here)
     for env in envs:
         if ((env["assetAdministrationShells"][0].get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE_TYPE):
             for sm in env.get("submodels", []):
                 walk(sm, sm.get("submodelElements"), [])
+            if size := _footprint(env):
+                sizes[_shell(env)["id"]] = size
     found = []
     rows = store.select(f"SELECT ?p ?x ?y ?yaw WHERE {{ VALUES ?p {{ {' '.join(f'<{p}>' for p in points)} }} GRAPH <{STATE_GRAPH}> "
                         f"{{ ?p <{LAB}AbsoluteX> ?x ; <{LAB}AbsoluteY> ?y . "
                         f"OPTIONAL {{ ?p <{LAB}AbsoluteYaw> ?yaw }} }} }}") if points else []
     for r, values in sorted(out.items()):
+        if r not in sizes:
+            continue
         mount = mounts.get(r, {})
-        x, y = _centre(*(float(values.get(f"{LAB}Absolute{a}") or 0) for a in ("X", "Y", "Yaw")), mount)
-        there = {row["p"]: _centre(float(row["x"]), float(row["y"]), float(row.get("yaw") or 0), mount) for row in rows}
-        at = sorted({_name(points[p]) for p, (px, py) in there.items()
-                     if abs(px - x) < CARRIER - 0.5 and abs(py - y) < CARRIER - 0.5})      # (side by side is not in the way)
-        if at:
-            found.append(f"{_name(r)} is in Maintenance and stands in the way at {', '.join(at)}: recover its deviation first")
+
+        def covers(px, py, yaw):
+            """Its centre with its mount at that pose, and how far it reaches from there."""
+            return *_centre(px, py, yaw, mount), *_reach(sizes[r], yaw - mount.get("Yaw", 0.0))      # noqa: B023
+        x, y, wide, deep = covers(*(float(values.get(f"{LAB}Absolute{a}") or 0) for a in ("X", "Y", "Yaw")))
+        there = {row["p"]: covers(float(row["x"]), float(row["y"]), float(row.get("yaw") or 0)) for row in rows}
+        near = sorted({_name(points[p]) for p, (px, py, w, d) in there.items()
+                       if abs(px - x) < wide + w - 0.5 and abs(py - y) < deep + d - 0.5})          # (side by side is not in the way)
+        if near:
+            found.append(f"{_name(r)} is in Maintenance and stands in the way at {', '.join(near)}: recover the line first")
     return found

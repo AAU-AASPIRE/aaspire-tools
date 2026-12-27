@@ -46,7 +46,7 @@ from .planning import CATALOG, line_environments, on_line, resource_states
 from .queueing import Queueing
 from .recovering import PLANNING as RECOVERY_PLANNED
 from .recovering import RUNS, WAITING, Recovering
-from .recovery import blocking
+from .recovery import blocking, not_judged
 from .stock import Stocked
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
@@ -337,6 +337,7 @@ class Manager(Queueing, Modules, Recovering):
         if blocked:
             self._not_begun(order)
             raise OrderError(409, blocked)
+        order.warnings += [w for w in not_judged(envs, states) if w not in order.warnings]
         # what its last recovery left as it is, on request or because nothing brings it back, stays so
         states = {r: s for r, s in states.items() if r not in (order.recovery.get("leftOut") or [])}
         planned = self.planner.readiness(order, envs, states)
