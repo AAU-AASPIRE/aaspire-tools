@@ -270,13 +270,14 @@ class BtController:
     def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str,
                unit: str | None = None, frees: list[str] | None = None) -> None:
         state, self.idle = self.health().get("state"), 0
-        if state in ("COMPLETE", "STOPPED"):
-            self._call("POST", "operations/Reset")
-            for _ in range(RESET_POLLS):             # it resets in a moment: until it is IDLE
-                state = self.health().get("state")
-                if state == "IDLE":
-                    break
-                time.sleep(0.2)
+        for before, command, after in ((("ABORTED",), "Clear", "STOPPED"), (("COMPLETE", "STOPPED"), "Reset", "IDLE")):
+            if state in before:
+                self._call("POST", f"operations/{command}")
+                for _ in range(RESET_POLLS):         # it takes a moment
+                    state = self.health().get("state")
+                    if state == after:
+                        break
+                    time.sleep(0.2)
         if state != "IDLE":
             raise RuntimeError(f"bt-controller is {state}, not IDLE: it runs another batch")
         self._call("POST", "operations/Start", {"Process": process, "Quantity": quantity,

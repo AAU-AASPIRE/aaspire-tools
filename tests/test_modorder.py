@@ -248,6 +248,8 @@ class FakeController(BaseHTTPRequestHandler):
         self.calls.append((self.path, body))
         if self.path == "/operations/Reset":
             self.state.update(state="RESETTING")
+        if self.path == "/operations/Clear":
+            self.state.update(state="STOPPED")
         if self.path == "/operations/Start":
             self.state.update(state="EXECUTE", batch={"quantity": body["Quantity"], "admitted": 1, "running": 1,
                                                       "succeeded": 0, "failed": 0})
@@ -264,6 +266,12 @@ def controller():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
+
+
+def test_a_controller_that_aborted_is_cleared_before_the_next_start(aas, controller):
+    FakeController.state = {"state": "ABORTED", "batch": {}}
+    BtController(controller, aas).run_task(PROCESS)
+    assert [p for p, _ in FakeController.calls] == ["/operations/Clear", "/operations/Reset", "/operations/Start"]
 
 
 def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
