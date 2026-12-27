@@ -347,7 +347,7 @@ def test_a_usb_camera_takes_a_new_frame_and_passes_every_vial_it_has_an_image_of
     import sys
     import types
     import numpy as np
-    shown = {"vial": vial(seed=1), "plugged": True}
+    shown, asked = {"vial": vial(seed=1), "plugged": True}, []
 
     class Capture:
         def __init__(self, source):
@@ -360,12 +360,13 @@ def test_a_usb_camera_takes_a_new_frame_and_passes_every_vial_it_has_an_image_of
             time.sleep(0.01)
             return shown["plugged"], np.asarray(shown["vial"])[:, :, ::-1].copy()
 
-        def set(self, *_):
-            pass
+        def set(self, prop, value):
+            asked.append((prop, value))
 
         def release(self):
             pass
-    monkeypatch.setitem(sys.modules, "cv2", types.SimpleNamespace(VideoCapture=Capture, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4))
+    monkeypatch.setitem(sys.modules, "cv2", types.SimpleNamespace(VideoCapture=Capture, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4,
+                                                              CAP_PROP_FOURCC=6, VideoWriter=types.SimpleNamespace(fourcc=lambda *c: "".join(c))))
     monkeypatch.setattr(UsbEye, "STALE", 0.3)
     eye = UsbEye({"source": 0, "width": 960, "wait": 0.05}, retry=0.05)
 
@@ -376,6 +377,10 @@ def test_a_usb_camera_takes_a_new_frame_and_passes_every_vial_it_has_an_image_of
     try:
         soon(lambda: eye.newest() is not None)
         assert eye.trouble == ""
+        assert asked == [(6, "MJPG"), (3, 960)]                             # the format first: the size counts for it
+        eye.turns = 1                                                       # rotate: 90, clockwise: what was at the left is at the top
+        assert eye.newest().transpose(2).tobytes() == shown["vial"].tobytes() and eye.newest().size == shown["vial"].size[::-1]
+        eye.turns = 0
         shown["vial"] = vial(seed=5, cap=False)
         time.sleep(0.05)
         seen = look()

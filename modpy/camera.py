@@ -195,13 +195,17 @@ class UsbEye:
     """``device: {camera: {source: 0, width: 1280, height: 720, wait: 0.2, exposure: <value>}}``: a USB camera (UVC, as
     the FPV one is) through OpenCV. A thread keeps the newest frame, since a UVC camera hands out queued ones; a
     vial's image is the first frame taken ``wait`` seconds after Trigger, when the shuttle has come to rest.
-    ``exposure``: locked to this value if the camera's driver allows it. ``source``: its number or its device
+    ``exposure``: locked to this value if the camera's driver allows it. ``rotate``: 90, 180 or 270 degrees clockwise, for
+    a camera that is mounted on its side. ``source``: its number or its device
     (/dev/video0). Every vial it has an image of passes; one it has none of does not."""
     STALE = 2.0                 # s without a frame: the camera is gone
 
     def __init__(self, cfg: dict, retry: float = 2.0):
         self.cfg, self.retry = cfg, retry
         self.wait = float(cfg.get("wait", 0.2))
+        self.turns, odd = divmod(int(cfg.get("rotate", 0)), 90)
+        if odd:
+            raise ValueError(f"rotate: {cfg['rotate']} is not a quarter turn (0, 90, 180, 270)")
         self.frame, self.taken, self.said = None, 0.0, "the camera has not delivered an image yet"
         self.fresh, self.stop = threading.Condition(), threading.Event()
         self.thread = threading.Thread(target=self._run, name="camera", daemon=True)
@@ -220,7 +224,9 @@ class UsbEye:
             frame, taken = self.frame, self.taken
         if frame is None or time.monotonic() - taken > self.STALE:
             return None
-        return Image.fromarray(frame[:, :, ::-1])            # OpenCV has blue first
+        turned = [None, Image.Transpose.ROTATE_270, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_90][self.turns % 4]      # Pillow's turn the other way
+        image = Image.fromarray(frame[:, :, ::-1])           # OpenCV has blue first
+        return image if turned is None else image.transpose(turned)
 
     def start(self, now: float):
         found: list[Look] = []
@@ -245,6 +251,8 @@ class UsbEye:
     def _open(self):
         import cv2
         camera = cv2.VideoCapture(self.cfg.get("source", 0))
+        # First, since a size counts for the format that is set: uncompressed, most USB cameras end at 640 x 480.
+        camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
         for prop, name in ((cv2.CAP_PROP_FRAME_WIDTH, "width"), (cv2.CAP_PROP_FRAME_HEIGHT, "height")):
             if name in self.cfg:
                 camera.set(prop, self.cfg[name])
