@@ -438,7 +438,7 @@ def test_an_order_begun_is_not_begun_again_because_it_could_not_be_written_down(
     fails, submit = Failing(server), manager.backend.submit
     manager.backend.submit = lambda *a: (submit(*a), setattr(fails, "on", True))
     assert manager.advance() is order and order.state == RUNNING and manager.queue_runs
-    assert Manager(server, Executor(), LinePlanner()).get(1).state == QUEUED               # what the server still says
+    assert Manager(server, Executor(), LinePlanner()).get(1).state == "Released"           # what the server still says: handed over
     fails.on = False
     manager.poll()
     assert Manager(server, Executor(), LinePlanner()).get(1).state == RUNNING and len(manager.backend.submitted) == 1

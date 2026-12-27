@@ -24,14 +24,20 @@
     POST /modules/<name>/empty | place | count    {"by"} | {"place", "by"} | {"amount"}: what a person did, or counted
     GET  /configurations         the line configurations, the newest first; POST {"name", "modules": {module: place}, "note"} keeps one
     POST /orders/<n>/hold | unhold | abort
-    POST /orders/<n>/recovery    plan how a deviation is put right (D66 (5)): {"deviation": <its IRI>, optionally
-                                 "inPlace": true, the unit removed where its carrier stands}; nothing moves. 409 with why
-                                 where there is no plan, or an order or another recovery runs
-    POST /orders/<n>/recovery/approve | decline    {"deviation", and to approve "plannedAt", of the plan the person saw}:
-                                 it runs, or, with nothing left to put right, the deviation is closed; 409 where the
-                                 line changed since (it is planned again, to be approved again)
-    POST /orders/<n>/recovery/unresolved    {"deviation"}: {"unresolved": [what of it is not in order now, in words]}
-    POST /orders/<n>/recovery/close    {"deviation", "reason", "unresolved": what the person was shown}: a deviation that no
+    POST /orders/<n>/recovery    bring the whole line back to where an order starts from (D88). While the order runs no more units of
+                                 it begin; optionally {"stop": true}: those that run are stopped too. Once nothing runs the
+                                 recovery is Asked
+    GET  /orders/<n>/recovery    what is asked: {"units": [{unit, task, heldBy, onLine}], "places": [what a unit can be on or in],
+                                 "wrong": [{resource, text}: not as an order finds it]}
+    POST /orders/<n>/recovery/plan    {"units": [{"unit", "heldBy": what it is on or in, or null: no longer on the line}], optionally
+                                 "leftOut": [resources left as they are], "inPlace": true, the units removed where they stand}:
+                                 where a person says the units are; it is planned from that. Nothing moves yet
+    POST /orders/<n>/recovery/approve    {"plannedAt"}: the plan the person saw runs, part by part; where the line turns out not to be
+                                 as expected it is Planned again, to be approved again. An interrupted order goes on after it
+    POST /orders/<n>/recovery/decline | stop    it is not to run; it ends where it is
+    POST /orders/<n>/continue    begin the units still to be made of an interrupted order
+    POST /orders/<n>/deviation/unresolved    {"deviation": <its IRI>}: {"unresolved": [what of it is not in order now, in words]}
+    POST /orders/<n>/deviation/close    {"deviation", "reason", "unresolved": what the person was shown}: a deviation that no
                                  longer applies closed without a recovery; nothing moves; 409 where that has changed since
     GET  /health
 """
@@ -112,21 +118,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, m.get(number).body())
             if len(parts) == 3 and method == "GET" and parts[2] == "units":
                 return self.answer(200, m.get(number).units())
-            if method == "POST" and parts[2:] and parts[2] == "recovery" and len(parts) in (3, 4):
-                body = self.body()
-                deviation = body.get("deviation") if isinstance(body, dict) else None
-                if not isinstance(deviation, str) or not deviation:
-                    raise OrderError(400, ["deviation: the deviation's IRI"])
-                if len(parts) == 3:
-                    return self.answer(200, m.recover(number, deviation, body.get("inPlace") is True).body())
-                if parts[3] == "approve":
-                    return self.answer(200, m.approve(number, deviation, body.get("plannedAt")).body())
-                if parts[3] == "decline":
-                    return self.answer(200, m.decline(number, deviation).body())
-                if parts[3] == "unresolved":
-                    return self.answer(200, {"unresolved": m.unresolved(number, deviation)})
-                if parts[3] == "close":
-                    return self.answer(200, m.close(number, deviation, body.get("reason"), body.get("unresolved")).body())
+            if parts[2:3] in (["recovery"], ["deviation"]):
+                return self.recovery(method, number, parts[2:])
             if method == "POST" and parts[2:] == ["queue"]:
                 position = self.fields().get("position")
                 if position is not None and (not isinstance(position, int) or isinstance(position, bool) or position < 1):
@@ -134,7 +127,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, m.queue(number, position).body())
             if method == "POST" and parts[2:] == ["changeover", "approve"]:
                 return self.answer(200, m.approve_changeover(number, self.fields().get("plannedAt")).body())
-            commands = {"unqueue": m.unqueue, "release": m.release, "hold": m.hold, "unhold": m.unhold, "abort": m.abort}
+            commands = {"unqueue": m.unqueue, "release": m.release, "hold": m.hold, "unhold": m.unhold, "abort": m.abort,
+                        "continue": m.resume}
             if len(parts) == 3 and method == "POST" and parts[2] in commands:
                 return self.answer(200, commands[parts[2]](number).body())
             return self.answer(405, {"error": f"{method} {self.path}"})
@@ -142,6 +136,32 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(e.status, {"error": str(e), "reasons": e.reasons})
         except RuntimeError as e:                    # the AAS server or the store did not answer
             self.answer(503, {"error": str(e), "reasons": [str(e)]})
+
+    def recovery(self, method: str, number: int, parts: list[str]):
+        """The line brought back for an order (D88), and what of its deviations a person closes."""
+        m = self.manager
+        body = self.fields() if method == "POST" else {}
+        match (method, *parts):
+            case ("GET", "recovery"):
+                return self.answer(200, m.recovery_question(number))
+            case ("POST", "recovery"):
+                return self.answer(200, m.recover(number, body.get("stop") is True).body())
+            case ("POST", "recovery", "plan"):
+                return self.answer(200, m.plan_recovery(number, body.get("units"), body.get("leftOut") or [], body.get("inPlace") is True).body())
+            case ("POST", "recovery", "approve"):
+                return self.answer(200, m.approve_recovery(number, body.get("plannedAt")).body())
+            case ("POST", "recovery", "decline"):
+                return self.answer(200, m.decline_recovery(number).body())
+            case ("POST", "recovery", "stop"):
+                return self.answer(200, m.stop_recovery(number).body())
+            case ("POST", "deviation", "unresolved" | "close" as what):
+                deviation = body.get("deviation")
+                if not isinstance(deviation, str) or not deviation:
+                    raise OrderError(400, ["deviation: the deviation's IRI"])
+                if what == "unresolved":
+                    return self.answer(200, {"unresolved": m.unresolved(number, deviation)})
+                return self.answer(200, m.close(number, deviation, body.get("reason"), body.get("unresolved")).body())
+        return self.answer(405, {"error": f"{method} {self.path}"})
 
     def line(self, method: str, parts: list[str]):
         """What concerns the line and not one order (D85): the queue, the modules, the configurations."""
@@ -194,7 +214,7 @@ def serve(manager: Manager, host: str = "0.0.0.0", port: int = 8096) -> Threadin
 
 
 def follow(manager: Manager, every: float = 2.0) -> threading.Event:
-    """Poll the backend for the running orders every ``every`` seconds and go on with the queue, in a thread; look ahead over the
+    """Poll the backend for the running orders every ``every`` seconds and go on with a recovery and the queue, in a thread; look ahead over the
     queue in another, for that takes as long as planning does. Set the event to stop."""
     stop = threading.Event()
 
@@ -207,6 +227,7 @@ def follow(manager: Manager, every: float = 2.0) -> threading.Event:
     def run():
         while not stop.wait(every):
             guarded(manager.poll, "following the orders")
+            guarded(manager.recover_on, "the recovery")
             guarded(manager.advance, "the queue")
 
     def look():

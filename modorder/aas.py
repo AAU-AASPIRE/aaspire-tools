@@ -5,7 +5,7 @@ its goal (4.16 gap 6) and its order lines (the first version runs one: the produ
 it runs and its sampling); ``OrderStatus`` where it stands: the state, the progress (with the delivered and rejected
 units once the store tells), the outcome against its goal and whether it was late, the reasons, the warnings and the
 history; once checked its ``Eligibility``, who can make it (D76); once scheduled its ``ControlRecipe``, a task per unit (4.16 gaps 4, 8 and 9); once a task of it failed its
-``Deviations`` (D66). No nests (D57), no unit's goal
+``Deviations`` (D66), once the line was brought back for it its ``Recoveries`` (D88). No nests (D57), no unit's goal
 (generated from the product's steps, D51 (3)). The AAS is where an order is kept: ``read_order`` reads
 it back, so the manager starts again from the AAS server.
 """
@@ -19,11 +19,12 @@ from aas_model.order_template import Order as OrderAas
 from aas_model.submodel_templates import changeover as c
 from aas_model.submodel_templates import deviations as d
 from aas_model.submodel_templates import order as t
+from aas_model.submodel_templates import recoveries as rec
 from aas_pydantic import Key, ModelReference, Property
 
 from modreg.model import environment
 
-from .order import Goal, Order, Sampling
+from .order import Goal, Order, Sampling, instant
 
 
 def _shell(aas_id: str) -> ModelReference:
@@ -115,6 +116,40 @@ def _read_deviation(item: dict) -> dict:
              "recovery": _read_recovery(fields.get("Recovery")), "closure": _read_closure(fields.get("Closure")),
              **{k: text(cause.get(_capital(k))) for k in CAUSE}}
     return {**{k: v for k, v in found.items() if v}, "concerns": [e.get("value") for e in text(fields.get("Concerns")) or []]}
+
+
+RECOVERED = {"requestedAt": rec.RecoveryRequestedAt, "plannedAt": rec.LineRecoveryPlannedAt, "approvedAt": rec.LineRecoveryApprovedAt,
+             "startedAt": rec.LineRecoveryStartedAt, "endedAt": rec.LineRecoveryEndedAt}
+
+
+def _line_recovery(r: dict) -> rec.Recovery:
+    texts = lambda made, values: made(value=[Property(value=v) for v in values]) if values else None  # noqa: E731
+    return rec.Recovery(
+        RecoveryId=rec.RecoveryId(value=r["id"]),
+        Units=rec.RecoveryUnits(value=[rec.RecoveredUnit(
+            Unit=rec.RecoveredUnitIri(value=u["unit"]), Task=rec.RecoveredUnitTask(value=u["task"]) if u.get("task") else None,
+            HeldBy=rec.RecoveredUnitHeldBy(value=_shell(u["heldBy"])) if u.get("heldBy") else None) for u in r.get("units") or []]),
+        LeftOut=texts(rec.RecoveryLeftOut, r.get("leftOut")), InPlace=rec.LineRecoveryInPlace(value=str(bool(r.get("inPlace"))).lower()),
+        Parts=rec.RecoveryParts(value=[rec.RecoveryPart(
+            Process=rec.PartProcess(value=_shell(p["process"])) if p.get("process") else None,
+            Unit=rec.PartUnit(value=p["unit"]) if p.get("unit") else None,
+            Steps=rec.PartSteps(value=[Property(value=s) for s in p["steps"]]), Result=rec.PartResult(value=p["result"]))
+            for p in r.get("parts") or []]),
+        Result=rec.LineRecoveryResult(value=r["result"]), Reasons=texts(rec.LineRecoveryReasons, r.get("reasons")),
+        **{_capital(k): made(value=r[k]) for k, made in RECOVERED.items() if r.get(k)})
+
+
+def _read_line_recovery(item: dict) -> dict:
+    fields = _by_name(item.get("value"))
+    text = lambda of, name: (of.get(name) or {}).get("value")                                         # noqa: E731
+    many = lambda of, name: [e.get("value") for e in text(of, name) or []]                            # noqa: E731
+    rows = lambda name: [_by_name(i.get("value")) for i in text(fields, name) or []]                  # noqa: E731
+    return {"id": text(fields, "RecoveryId"), "inPlace": text(fields, "InPlace") == "true", "result": text(fields, "Result") or "Asked",
+            "units": [{"unit": text(u, "Unit"), "task": text(u, "Task"), "heldBy": _target(u.get("HeldBy"))} for u in rows("Units")],
+            "leftOut": many(fields, "LeftOut"), "reasons": many(fields, "Reasons"),
+            "parts": [{"process": _target(p.get("Process")), "unit": text(p, "Unit"), "steps": many(p, "Steps"),
+                       "result": text(p, "Result") or "Planned"} for p in rows("Parts")],
+            **{k: instant(v).isoformat() for k in RECOVERED if (v := text(fields, _capital(k)))}}    # its fraction may be cut of zeros
 
 
 def _eligibility(e: dict) -> t.Eligibility:
@@ -218,7 +253,9 @@ def order_aas(order: Order) -> OrderAas:
                     eligibility=_eligibility(order.eligibility) if order.eligibility else None,
                     changeover=_changeover(order.changeover) if order.changeover else None,
                     deviations=d.Deviations(Records=d.DeviationRecords(value=[_deviation(v) for v in order.deviations]))
-                    if order.deviations else None)
+                    if order.deviations else None,
+                    recoveries=rec.Recoveries(Records=rec.RecoveryRecords(value=[_line_recovery(r) for r in order.recoveries]))
+                    if order.recoveries else None)
 
 
 def _by_name(elements: list[dict] | None) -> dict[str, dict]:
@@ -228,6 +265,10 @@ def _by_name(elements: list[dict] | None) -> dict[str, dict]:
 def _target(element: dict | None) -> str | None:
     keys = ((element or {}).get("value") or {}).get("keys") or []
     return keys[-1]["value"] if keys else None
+
+
+def _records(submodel: dict | None) -> list[dict]:
+    return (_by_name((submodel or {}).get("submodelElements")).get("Records") or {}).get("value") or []
 
 
 def read_order(shell: dict, submodels: list[dict]) -> Order | None:
@@ -278,8 +319,8 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
         late={"true": True, "false": False}.get(value(m.get("Late"))),
         reasons=[e.get("value") for e in (m.get("Reasons") or {}).get("value") or []],
         warnings=warnings, history=history, tasks=tasks, eligibility=_read_eligibility(by_name.get("Eligibility")),
-        deviations=[_read_deviation(item) for item in
-                    (_by_name((by_name.get("Deviations") or {}).get("submodelElements")).get("Records") or {}).get("value") or []])
+        deviations=[_read_deviation(item) for item in _records(by_name.get("Deviations"))],
+        recoveries=[_read_line_recovery(item) for item in _records(by_name.get("Recoveries"))])
 
 
 def order_environment(order: Order) -> dict:

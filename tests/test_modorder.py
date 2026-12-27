@@ -15,7 +15,7 @@ from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
 from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, PROCESS_STRUCTURES, BtController, Checked, StoreUnits
 from modorder.manager import Manager
-from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, SCHEDULED, Goal, OrderError, Sampling,
+from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, INTERRUPTED, REFUSED, RUNNING, SCHEDULED, Goal, OrderError, Sampling,
                             requested)
 from modorder.planning import BESIDE, Planned, Planner, on_line
 from modorder.service import serve
@@ -285,7 +285,7 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
     assert backend.progress(o)["admitted"] == 1 and not backend.progress(o)["done"]
     FakeController.state.update(state="COMPLETE", batch={"admitted": 3, "running": 0, "succeeded": 2, "failed": 1})
     assert backend.progress(o) | {} == {"state": "COMPLETE", "admitted": 3, "running": 0, "finished": 2, "failed": 1,
-                                        "done": True, "aborted": False, "why_closed": None}
+                                        "done": True, "aborted": False, "why_closed": None, "quantity": None}
     unlimited = order()                       # instances 0: all at once, the whole quantity to bt-controller
     unlimited.process = PROCESS
     FakeController.state.update(state="IDLE")
@@ -588,7 +588,7 @@ def test_an_abort_while_a_release_plans_begins_nothing(aas, monkeypatch, ready):
     assert m.get(1).state == ABORTED and not m.called_off and not m.preparing
 
 
-def test_an_order_stopped_early_is_not_fulfilled_and_says_which_units_never_began(aas):
+def test_an_order_stopped_early_is_interrupted_and_says_which_units_are_still_to_be_made(aas):
     backend = FakeBackend()
     m = Manager(aas, backend, FakePlanner(aas))
     m.submit({"product": PRODUCT, "quantity": 4})
@@ -596,8 +596,10 @@ def test_an_order_stopped_early_is_not_fulfilled_and_says_which_units_never_bega
     m.release(1)
     backend.now = {"state": "COMPLETE", "admitted": 3, "running": 0, "finished": 3, "failed": 0, "done": True, "aborted": False}
     o = m.poll()[0]
-    assert o.state == FINISHED and o.outcome == "NotFulfilled" and o.reasons == ["stopped after 3 of 4 units"]
-    assert [t["status"] for t in o.tasks] == ["Finished"] * 3 + ["Aborted"]
+    assert o.state == INTERRUPTED and "1 unit(s) still to be made" in o.history[-1]["note"]            # D88: it can go on
+    assert [t["status"] for t in o.tasks] == ["Finished"] * 3 + ["Scheduled"]
+    m.abort(1)
+    assert o.state == ABORTED and o.outcome == "NotFulfilled" and o.tasks[-1]["status"] == "Aborted" and backend.calls == []
 
 
 def test_a_readiness_task_that_fails_leaves_the_order_checked(aas, monkeypatch):

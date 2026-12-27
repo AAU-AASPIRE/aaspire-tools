@@ -308,7 +308,7 @@ class Queueing:
     # ── A turn ───────────────────────────────────────────────────────────────
 
     def _busy(self) -> bool:
-        return bool(self.recovering or self.preparing or any(o.state in ACTIVE for o in self.orders.values()))
+        return bool(self.asked_back() or self.preparing or any(o.state in ACTIVE for o in self.orders.values()))
 
     def advance(self) -> Order | None:
         """Go on with the queue where its next order's turn has come: make the line ready for it, or release it. The order that moved."""

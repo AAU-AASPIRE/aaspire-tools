@@ -1,16 +1,28 @@
-"""The recovery of a deviation (D66 (5)): what it leaves in question, its plan's life with the order, when it closes."""
+"""The line brought back after something failed (D88): what is not as an order finds it, the parts it takes, their course and the
+order that goes on after it; the deviations, and what a person closes."""
+import json
+import threading
+import urllib.error
+import urllib.request
+
 import pytest
 
 import modorder.manager as manager
-from modorder import recovery
+from modorder import recovering, recovery
+from modorder.backends import NoAnswer
 from modorder.manager import Manager
-from modorder.order import OrderError
+from modorder.order import FINISHED, INTERRUPTED, RUNNING, OrderError
 from modorder.planning import Planned, _typed
+from modorder.recovery import Part, Unit, World
+from modorder.service import serve
 from test_modorder import PRODUCT, FakeBackend, FakePlanner, aas, process  # noqa: F401 (aas: a fixture)
 
 B = "https://smartproductionlab.aau.dk/aas"
 LAB = "https://smartproductionlab.aau.dk/semantics/"
-SHUTTLE, UNIT = f"{B}/PlanarShuttle2", "urn:uuid:a"
+SHUTTLE, OTHER, MODULE, NEST = f"{B}/PlanarShuttle2", f"{B}/PlanarShuttle1", f"{B}/FillingModule", f"{B}/GoodNest"
+VIAL, SECOND = "urn:uuid:a", "urn:uuid:b"
+UP = [(f"{LAB}PackMLState", f"{LAB}PackMLExecute", "xs:anyURI"), (f"{LAB}UnitMode", f"{LAB}ProductionMode", "xs:anyURI")]
+EMPTY = (f"{LAB}Occupancy", "0", "xs:double")
 
 
 class Backend(FakeBackend):
@@ -20,96 +32,383 @@ class Backend(FakeBackend):
 
     def run_task(self, process, unit=None, frees=None, only_frees=False):
         self.calls.append(("free" if only_frees else "task", process, unit))
-        self.frees = frees
+        self.frees, self.task = frees, "running"
 
     def set_deviation(self, deviation, state):
-        self.set.append(state)
+        self.set.append((deviation, state))
+        for d in (d for raised in self.raised.values() for d in raised if d["id"] == deviation):
+            d["state"] = state
+
+    def complete(self, order):
+        self.calls.append("complete")
+
+    def stop(self, order):
+        self.calls.append("stop")
 
 
-class RecoveryPlanner(FakePlanner):
-    """A planner whose line is what ``left`` says of it."""
+class FakeLine(recovery.Line):
+    """Three resources; every part has a plan, of a step per resource and one for the unit, but of those in ``stuck``."""
+
+    def __init__(self, envs=()):
+        self.envs, self.cycle = list(envs), {f"{LAB}PackML{s}" for s in ("Idle", "Starting", "Execute", "Completing", "Complete")}
+        self.commandable = self.taken_out = {SHUTTLE, OTHER}
+        self.starts = {SHUTTLE: [*UP, EMPTY], OTHER: [*UP, EMPTY], MODULE: UP}
+        self.stuck, self.more = set(), []
+
+    def holders(self):
+        return [MODULE, OTHER, SHUTTLE]
+
+    def part(self, world, unit, process_id, left_out=(), in_place=False):
+        frees, then, steps, restored = self.asks(world, unit, left_out, in_place)
+        if unit is None and not restored:
+            return Part(steps, then, frees=frees)
+        if self.stuck & {*restored, *([unit.held_by] if unit else [])}:
+            return None
+        said = ([f"Operator1: RemoveUnit {recovery._name(unit.held_by)}"] if unit else []) + [
+            f"{recovery._name(r)}: Starting" for r in restored] + self.more
+        for r, starts in restored.items():
+            then = then.with_(r, {p: v for p, v, _ in starts})
+        then.units = [Unit(u.unit, u.tasks, None if unit and u.unit == unit.unit else u.held_by) for u in then.units]
+        nothing = {"assetAdministrationShells": []}
+        return Part([*steps, *said], then, unit and unit.unit, frees, Planned(process_id, nothing, task=nothing, steps=said))
+
+
+class Store:
+    """The state store: what the line's resources and the units are, which a test changes."""
+
+    def __init__(self):
+        self.states, self.units, self.written = {}, {}, []
+        for r in (SHUTTLE, OTHER, MODULE):
+            self.now(r, "Execute", **({} if r == MODULE else {"Occupancy": "0"}))
+
+    def now(self, resource, state, mode="Production", **values):
+        self.states[resource] = {"state": f"{LAB}PackML{state}", "mode": f"{LAB}{mode}Mode", "values": {
+            f"{LAB}PackMLState": f"{LAB}PackML{state}", f"{LAB}UnitMode": f"{LAB}{mode}Mode", **{f"{LAB}{k}": v for k, v in values.items()}}}
+
+    def set_place(self, unit, holder, rejected=False):
+        self.written.append((unit, holder, rejected))
+        self.units[unit].held_by = holder
+
+    def set_amount(self, resource, prop, amount):
+        self.written.append((resource, prop, amount))
+        self.states[resource]["values"][prop] = str(amount)
+
+    def put_right(self):
+        """As every step of a recovery would leave it."""
+        for r in self.states:
+            self.now(r, "Execute", **({} if r == MODULE else {"Occupancy": "0"}))
+        for u in self.units.values():
+            u.held_by = None
+
+
+class LinePlanner(FakePlanner):
     store, line = "http://store.invalid", None
 
-    def __init__(self, aas, left):      # noqa: F811
+    def __init__(self, aas):      # noqa: F811
         super().__init__(aas)
-        self.left, self.asked_in_place, self.reasons_of_recovery = left, [], []
+        self.brought_back = FakeLine()
 
     def readiness(self, order, envs, states):
         return None
 
-    def unresolved(self, deviation, envs, states, unit):
-        return self.left
-
-    def recovery(self, order, envs, states, unit, left, process_id, in_place=False):
-        self.asked_in_place.append(in_place)
-        if self.reasons_of_recovery:
-            return Planned(reasons=self.reasons_of_recovery)
-        return Planned(process_id, {"assetAdministrationShells": []}, task={"assetAdministrationShells": []},
-                       steps=["PlanarShuttle2: Resetting", "Operator1: RemoveUnit"])
+    def recovery(self, order, envs):
+        return self.brought_back
 
 
 @pytest.fixture
-def line(monkeypatch):
-    """The store's view of the line, which a test changes."""
-    states = {SHUTTLE: {"state": f"{LAB}PackMLStopped", "mode": f"{LAB}MaintenanceMode", "values": {}}}
-    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {k: dict(v) for k, v in states.items()})
-    monkeypatch.setattr(manager, "unit_values", lambda store, unit: {f"{LAB}HeldBy": SHUTTLE})
+def store(monkeypatch):
+    made = Store()
+    read = lambda *_: {r: {**s, "values": dict(s["values"])} for r, s in made.states.items()}        # noqa: E731
+    monkeypatch.setattr(manager, "resource_states", read)
+    monkeypatch.setattr(recovering, "resource_states", read)
+    monkeypatch.setattr(recovering, "units_left", lambda store, states, failed: [
+        Unit(u.unit, list(u.tasks), u.held_by) for u in made.units.values() if u.unit in failed or u.held_by in states])
+    monkeypatch.setattr(Manager, "_store", lambda self: made)
     monkeypatch.setattr(manager, "blocking", lambda store, envs, states: [])
-    return states
+    return made
 
 
-def ended_with_a_deviation(aas, left):  # noqa: F811
+def running(aas, store, quantity=3):  # noqa: F811
+    """An order of three, the first of which fails on a shuttle while the second still runs."""
     backend = Backend()
-    m = Manager(aas, backend, RecoveryPlanner(aas, left))
-    o = m.submit({"product": PRODUCT, "quantity": 1})
+    m = Manager(aas, backend, LinePlanner(aas))
+    o = m.submit({"product": PRODUCT, "quantity": quantity})
     m.check(1)
     m.release(1)
     task = f"{o.process}/tasks/1"
     backend.raised = {o.id: [{"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00",
-                              "task": task, "unit": UNIT, "concerns": [SHUTTLE, UNIT]}]}
-    backend.now.update(admitted=1, failed=1, done=True)
+                              "task": task, "unit": VIAL, "concerns": [SHUTTLE, VIAL]}]}
+    store.now(SHUTTLE, "Aborted", Occupancy="1", OccupiedBy=task)
+    store.units[VIAL] = Unit(VIAL, [task], SHUTTLE)
+    backend.now.update(quantity=quantity, admitted=1, failed=1, units=[{"unit": VIAL, "task": task, "status": "Failed"}])
     m.poll()
     return m, backend, o, f"{task}/deviation"
 
 
-def kept(aas, m):  # noqa: F811
+def ended(aas, store):  # noqa: F811
+    """An order of one that failed, and has ended."""
+    m, backend, o, d = running(aas, store, 1)
+    backend.now.update(state="COMPLETE", done=True)
+    m.poll()
+    assert o.state == FINISHED
+    return m, backend, o, d
+
+
+def planned(m, number=1, **more):
+    asked = m.recovery_question(number)
+    m.plan_recovery(number, [{"unit": u["unit"], "heldBy": u["heldBy"]} for u in asked["units"]], **more)
+    m.recover_on()
+    return m.get(number).recovery
+
+
+def kept(aas, m, number=1):  # noqa: F811
     """The order as its AAS has it."""
-    return Manager(aas, m.backend, m.planner).get(1)
+    return Manager(aas, m.backend, m.planner).get(number)
 
 
-def test_a_recovery_runs_only_once_approved_and_closes_the_deviation(aas, line):  # noqa: F811
-    left = recovery.Unresolved(SHUTTLE, [SHUTTLE])
-    m, backend, o, d = ended_with_a_deviation(aas, left)
-    m.recover(1, d)
-    r = o.deviations[0]["recovery"]
-    assert (r["result"], r["process"], r["steps"][-1]) == ("Planned", f"{o.id}Recovery01Process", "Operator1: RemoveUnit")
-    assert backend.calls == [] and backend.set == []                                  # nothing moves yet
-    assert kept(aas, m) == o
+def test_an_order_is_interrupted_the_line_brought_back_and_the_order_goes_on(aas, store):  # noqa: F811
+    m, backend, o, d = running(aas, store)
+    m.recover(1)
+    assert backend.calls == ["complete"] and (o.state, o.recovery["result"]) == (RUNNING, "Waiting")   # what runs may end
     with pytest.raises(OrderError):
-        m.approve(1, d, "2020-01-01T00:00:00+00:00")                                  # not the plan the person saw
-    m.approve(1, d, r["plannedAt"])
-    assert backend.calls == [("task", f"{o.id}Recovery01Process", UNIT)] and backend.set == ["Approved"]
-    assert o.deviations[0]["state"] == "Approved" and kept(aas, m).deviations == o.deviations
-    assert Manager(aas, backend, m.planner).recovering == (1, d)                      # a manager restarted follows it
+        m.plan_recovery(1, [])
+    m.recover(1)
+    assert backend.calls == ["complete"] and len(o.recoveries) == 1                                    # asked for twice is asked for once
+    backend.now.update(state="COMPLETE", done=True)
+    m.poll()
+    assert (o.state, o.recovery["result"]) == (INTERRUPTED, "Asked") and "2 unit(s) still to be made" in o.history[-1]["note"]
+    assert [t["status"] for t in o.tasks] == ["Failed", "Scheduled", "Scheduled"] and o.outcome is None
+    asked = m.recovery_question(1)
+    assert asked["units"] == [{"unit": VIAL, "task": f"{o.process}/tasks/1", "heldBy": SHUTTLE, "onLine": True}]
+    assert asked["places"] == [MODULE, OTHER, SHUTTLE] and asked["wrong"] == [{"resource": SHUTTLE, "text": "PlanarShuttle2 is Aborted, Occupancy 1"}]
+    r = planned(m)
+    assert r["result"] == "Planned" and [p["steps"] for p in r["parts"]] == [
+        ["PlanarShuttle2: ToMaintenance", "Operator1: RemoveUnit PlanarShuttle2", "PlanarShuttle2: Starting"]]
+    assert backend.calls == ["complete"] and store.written == [] and backend.set == [] and kept(aas, m) == o   # nothing moved yet
+    with pytest.raises(OrderError):
+        m.approve_recovery(1, "2020-01-01T00:00:00+00:00")                                             # not the plan the person saw
+    m.approve_recovery(1, r["plannedAt"])
+    assert Manager(aas, backend, m.planner).recovering == 1                                            # a manager restarted follows it
+    m.recover_on()
+    assert backend.calls[-1] == ("task", r["parts"][0]["process"], VIAL) and backend.frees == [f"{o.process}/tasks/1"]
+    assert backend.set == [(d, "Approved")] and m.recover_on() is None
+    backend.task = "done"
+    m.poll()
+    assert r["parts"][0]["result"] == "Running"                                                        # the store does not show it yet
+    store.put_right()
+    m.poll()
+    assert r["parts"][0]["result"] == "Succeeded" and o.state == INTERRUPTED
+    m.recover_on()
+    assert r["result"] == "Succeeded" and backend.set[-1] == (d, "Closed") and m.recovering is None
+    assert o.deviations[0]["state"] == "Closed" and o.deviations[0]["closure"]["closedWith"] == r["id"]
+    # The order goes on with the units not begun, and counts on.
+    assert o.state == RUNNING and [u["index"] for u in backend.submitted[-1][1]] == [1, 2]
+    backend.now.update(state="STARTING", done=False)
+    m.poll()
+    assert o.progress["admitted"] == 1                                                                 # not this batch's counts yet
+    units = [{"unit": f"urn:{n}", "status": "Delivered"} for n in (2, 3)]                              # this batch's
+    backend.now.update(state="COMPLETE", quantity=2, admitted=2, finished=2, failed=0, done=True, units=units)
+    m.poll()
+    assert o.state == FINISHED and [o.progress[k] for k in ("admitted", "finished", "failed", "delivered")] == [3, 2, 1, 2]
+    assert kept(aas, m) == o
+
+
+def test_the_units_that_run_are_stopped_too_where_that_is_asked(aas, store):  # noqa: F811
+    m, backend, o, _ = running(aas, store)
+    m.recover(1)
+    m.recover(1, stop=True)
+    assert backend.calls == ["complete", "stop"] and len(o.recoveries) == 1
+    backend.now.update(state="STOPPED", aborted=True)
+    m.poll()
+    assert (o.state, o.recovery["result"]) == (INTERRUPTED, "Asked")
+
+
+def test_a_batch_that_ends_before_its_quantity_interrupts_the_order(aas, store):  # noqa: F811
+    m, backend, o, _ = running(aas, store)
+    backend.now.update(state="COMPLETE", done=True, why_closed="no shuttle is left")
+    m.poll()
+    assert o.state == INTERRUPTED and "no shuttle is left" in o.history[-1]["note"] and o.recoveries == []
+    m.submit({"product": PRODUCT, "quantity": 1})
+    m.check(2)
+    with pytest.raises(OrderError):
+        m.release(2)                                                                                   # it is still under way
+    assert m.recover(1).recovery["result"] == "Asked" and backend.calls == []
+    m.abort(1)
+    assert o.state == "Aborted" and backend.calls == [] and [t["status"] for t in o.tasks] == ["Failed", "Aborted", "Aborted"]
+
+
+def test_an_order_that_went_on_is_not_counted_from_a_backend_that_started_again(aas, store):  # noqa: F811
+    m, backend, o, _ = running(aas, store)
+    m.recover(1, stop=True)
+    backend.now = {"state": "STOPPED", "aborted": True, "done": False, "quantity": None}               # it has no batch any more
+    m.poll()
+    assert o.progress["admitted"] == 1 and len(o.to_come()) == 2
+
+
+def test_what_a_person_says_of_the_units_is_written_before_it_is_planned(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    store.units[SECOND] = Unit(SECOND, ["urn:t"], MODULE)
+    m.recover(1)
+    for units, why in [([], "where is the unit"), ([{"unit": VIAL}, {"unit": SECOND, "heldBy": NEST}], "nothing of the line"),
+                       ([{"unit": VIAL}, {"unit": SECOND}, {"unit": "urn:c"}], "no unit that did not end")]:
+        with pytest.raises(OrderError) as refused:
+            m.plan_recovery(1, units)
+        assert why in " ".join(refused.value.reasons)
+    assert store.written == []
+    m.plan_recovery(1, [{"unit": VIAL, "heldBy": None}, {"unit": SECOND, "heldBy": OTHER}])
+    assert store.written == [(VIAL, None, True), (SECOND, OTHER, False), (SHUTTLE, f"{LAB}Occupancy", 0), (OTHER, f"{LAB}Occupancy", 1)]
+    m.recover_on()
+    assert [p["unit"] for p in o.recovery["parts"]] == [None, SECOND]                                  # the first is off already
+
+
+def test_what_no_plan_brings_back_is_left_as_it_is_and_said(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    store.now(OTHER, "Held", Occupancy="0")
+    store.now(MODULE, "Aborted")
+    m.planner.brought_back.stuck = {OTHER}
+    m.recover(1)
+    r = planned(m)
+    assert r["leftOut"] == [OTHER] and r["reasons"] == ["nothing brings PlanarShuttle1 back: it is left as it is"]
+    assert r["parts"][0]["steps"] == ["FillingModule: Starting"] and r["result"] == "Planned"
+    m.planner.brought_back.stuck = {SHUTTLE}                                                           # but a unit has to come off
+    r = planned(m)
+    assert r["result"] == "Impossible" and "off PlanarShuttle2" in r["reasons"][0] and r["parts"] == []
+    m.planner.brought_back.stuck = set()
+    assert planned(m, left_out=[MODULE])["parts"][0]["steps"] == ["PlanarShuttle1: Starting"]          # what a person leaves out
+
+
+def test_beyond_what_was_approved_it_is_planned_and_asked_again(aas, store):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
+    m.recover(1)
+    r = planned(m)
+    first = r["plannedAt"]
+    m.approve_recovery(1, first)
+    store.now(OTHER, "Aborted", Occupancy="0")
+    m.planner.brought_back.more = ["PlanarTable: Resetting"]
+    m.recover_on()
+    assert r["result"] == "Planning" and backend.calls == [] and o.deviations[0]["state"] == "Open"
+    m.recover_on()
+    assert r["result"] == "Planned" and len(r["parts"]) == 2 and "approvedAt" not in r and "not as it was expected" in r["reasons"][0]
+    with pytest.raises(OrderError):
+        m.approve_recovery(1, first)
+    m.approve_recovery(1, r["plannedAt"])
+    m.recover_on()
+    assert len(backend.calls) == 1
+
+
+@pytest.mark.parametrize("task", ["failed", "done"])
+def test_a_part_that_does_not_do_it_fails_the_recovery_and_the_next_is_another(aas, store, task):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+    m.recover_on()
+    ran = r["parts"][0]["process"]
+    backend.task = task                                                                                # done: but the store never shows it
+    for _ in range(recovering.SETTLING):
+        m.poll()
+    assert (r["result"], r["parts"][0]["result"]) == ("Failed", "Failed") and r["reasons"] and m.recovering is None
+    assert [s for _, s in backend.set] == ["Approved", "Open"] and ran in o.batches()                  # what it raised is the order's too
+    m.recover(1)
+    again = planned(m)
+    assert again["id"] != r["id"] and again["parts"][0]["process"] > ran and kept(aas, m) == o
+
+
+def test_a_unit_that_is_off_by_its_turn_needs_no_part(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+    store.put_right()
+    m.recover_on()
+    assert r["parts"][0]["result"] == "NotNeeded" and backend.calls == []
+    m.recover_on()
+    assert r["result"] == "Succeeded" and o.state == FINISHED and o.open_deviations() == []
+
+
+def test_a_plan_is_named_by_the_same_instant_after_it_was_read_back(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    m.recover(1)
+    planned(m)
+    o.recovery["plannedAt"] = "2026-12-27T12:00:00.123400+00:00"
+    m._record(o)
+    assert kept(aas, m).recovery["plannedAt"] == o.recovery["plannedAt"]
+
+
+def test_only_what_is_still_occupied_is_let_go_without_a_plan(aas, store):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
+    task = f"{o.process}/tasks/1"
+    store.put_right()
+    store.now(MODULE, "Execute", OccupiedBy=task)
+    m.recover(1)
+    r = planned(m)
+    assert r["parts"] == [{"process": None, "unit": None, "steps": ["FillingModule: Releasing"], "result": "Planned"}]
+    m.approve_recovery(1, r["plannedAt"])
+    m.recover_on()
+    assert backend.calls == [("free", o.process, None)] and backend.frees == [task] and kept(aas, m) == o
+
+
+def test_it_closes_what_it_put_right_of_every_order(aas, store):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
+    m.submit({"product": PRODUCT, "quantity": 1})
+    other, task = m.get(2), "urn:other/tasks/1"
+    other.deviations = [{"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00", "task": task,
+                         "unit": SECOND, "concerns": [OTHER]},
+                        {"id": f"{task}/second", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00", "task": task, "concerns": [MODULE]}]
+    store.now(MODULE, "Held")
+    m.recover(1)
+    r = planned(m, left_out=[MODULE])
+    m.approve_recovery(1, r["plannedAt"])
+    store.put_right()
+    store.now(MODULE, "Held")
+    m.recover_on()
+    m.recover_on()
+    assert r["result"] == "Succeeded" and [v["state"] for v in other.deviations] == ["Closed", "Closed"]
+
+
+def test_an_order_that_may_not_go_on_yet_stays_interrupted_and_is_asked_again(aas, store, monkeypatch):  # noqa: F811
+    m, backend, o, _ = running(aas, store)
+    backend.now.update(state="COMPLETE", done=True)
+    m.poll()
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+    store.put_right()
+    monkeypatch.setattr(manager, "blocking", lambda *a: ["PlanarShuttle1 is in the way"])
+    m.recover_on()
+    m.recover_on()
+    assert r["result"] == "Succeeded" and o.state == INTERRUPTED and o.reasons == ["PlanarShuttle1 is in the way"]
+    assert len(o.tasks) == 3 and len(backend.submitted) == 1
+    monkeypatch.setattr(manager, "blocking", lambda *a: [])
+    assert m.resume(1).state == RUNNING and len(backend.submitted[-1][1]) == 2 and o.reasons == []
+    with pytest.raises(OrderError):
+        m.resume(1)
+
+
+def test_a_recovery_is_declined_or_stopped_and_nothing_else_begins_meanwhile(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    m.recover(1)
+    r = planned(m)
+    m.decline_recovery(1)
+    with pytest.raises(OrderError):
+        m.approve_recovery(1, r["plannedAt"])
+    assert o.deviations[0]["state"] == "Open" and backend.set == []
+    with pytest.raises(OrderError):
+        m.plan_recovery(1, [{"unit": VIAL, "heldBy": SHUTTLE}])                                         # asked for again first
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+    m.recover_on()
     m.submit({"product": PRODUCT, "quantity": 1})
     m.check(2)
     with pytest.raises(OrderError) as refused:
         m.release(2)
-    assert "being recovered" in str(refused.value.reasons)
-    backend.raised[o.id][0]["state"] = "Approved"
-    m.poll()
-    assert o.deviations[0]["recovery"]["result"] == "Running"
-    backend.task = "done"
-    m.poll()
-    assert o.deviations[0]["recovery"]["result"] == "Running"                         # the store does not show it yet
-    m.planner.left = recovery.Unresolved()
-    backend.raised[o.id][0]["state"] = "Closed"
-    m.poll()
-    assert backend.set == ["Approved", "Closed"] and o.deviations[0]["state"] == "Closed"
-    assert o.deviations[0]["recovery"]["result"] == "Succeeded" and m.recovering is None
-    assert kept(aas, m).deviations == o.deviations
+    assert "to be brought back" in refused.value.reasons[0]
+    m.stop_recovery(1)
+    assert backend.calls[-1] == "stop" and r["result"] == "Failed" and o.deviations[0]["state"] == "Open"
+    assert m.release(2).state == RUNNING
     with pytest.raises(OrderError):
-        m.recover(1, d)
+        m.recover(1)                                                                                   # not beside an order
 
 
 def test_what_an_abort_leaves_on_the_line_is_read_once_the_backend_has_stopped(aas):  # noqa: F811
@@ -126,7 +425,7 @@ def test_what_an_abort_leaves_on_the_line_is_read_once_the_backend_has_stopped(a
     assert m.poll() == []                                                             # it starts again
     task = f"{o.process}/tasks/1"
     backend.raised = {o.id: [{"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-26T01:00:00+00:00", "task": task,
-                              "unit": UNIT, "concerns": [SHUTTLE, UNIT], "callStatus": "Cancelled",
+                              "unit": VIAL, "concerns": [SHUTTLE, VIAL], "callStatus": "Cancelled",
                               "message": "the run was aborted between two of its steps"}]}
     backend.at_rest = lambda: True
     assert m.poll() == [o] and [d["callStatus"] for d in o.open_deviations()] == ["Cancelled"]
@@ -137,149 +436,11 @@ def test_what_an_abort_leaves_on_the_line_is_read_once_the_backend_has_stopped(a
     assert m.poll() == [] and len(backend.asked) == asked                             # and not for ever
 
 
-def test_two_recoveries_planned_before_either_is_approved_are_two_processes(aas, line):  # noqa: F811
-    """Order0084: the second plan replaced the first on the server, and the first one's approval ran it on the other's shuttle."""
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    task, vial = f"{o.process}/tasks/2", "urn:uuid:b"
-    other = {"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:01:00+00:00", "task": task, "unit": vial,
-             "concerns": [SHUTTLE, vial]}
-    o.deviations.append(other)
-    m.recover(1, d)
-    m.recover(1, other["id"])
-    first, second = (v["recovery"] for v in o.deviations)
-    assert (first["process"], second["process"]) == (f"{o.id}Recovery01Process", f"{o.id}Recovery02Process")
-    m.recover(1, d)                                                                   # planned again before it ran: its own
-    assert o.deviations[0]["recovery"]["process"] == first["process"]
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    assert backend.calls == [("task", f"{o.id}Recovery01Process", UNIT)]
-
-
-def test_a_recovery_starts_with_the_failed_tasks_letting_go_what_they_hold(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    o.deviations += [again := another(o, 1), another(o, 2, unit="urn:uuid:b"), another(o, 3, state="Closed")]
-    m.recover(1, d)
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    assert backend.frees == [f"{o.process}/tasks/1", again["task"]]                   # its unit's, still open
-
-
-def test_what_is_only_still_occupied_is_let_go_without_a_plan(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
-    module, task = f"{B}/FillingModule", f"{o.process}/tasks/1"
-    line[module] = {"state": f"{LAB}PackMLExecute", "mode": f"{LAB}ProductionMode", "values": {f"{LAB}OccupiedBy": task}}
-    assert m.unresolved(1, d) == ["FillingModule is still occupied by the task that failed"]
-    m.recover(1, d)
-    r = o.deviations[0]["recovery"]
-    assert r["steps"] == ["FillingModule: Releasing"] and "process" not in r and m.planner.asked_in_place == []
-    m.approve(1, d, r["plannedAt"])
-    assert backend.calls == [("free", o.process, UNIT)] and backend.frees == [task]
-    assert o.deviations[0]["recovery"]["result"] == "Running" and kept(aas, m).deviations == o.deviations
-    line[module]["values"], backend.task = {}, "done"
-    backend.raised[o.id][0]["state"] = "Closed"
-    m.poll()
-    assert o.deviations[0]["state"] == "Closed" and o.deviations[0]["recovery"]["result"] == "Succeeded"
-
-
-def test_the_plan_starts_from_what_the_failed_tasks_leave():
-    module, task = f"{B}/FillingModule", "urn:task"
-    def state(s, mode, **more):
-        return {"state": LAB + s, "mode": LAB + mode, "values": {f"{LAB}PackMLState": LAB + s, f"{LAB}UnitMode": LAB + mode,
-                                                                 f"{LAB}OccupiedBy": task, **more}}
-    states = {SHUTTLE: state("PackMLExecute", "ProductionMode"), module: state("PackMLExecute", "ProductionMode")}
-    left = recovery.Unresolved(SHUTTLE, claimed=recovery.claimed(states, [task]))
-    assert left.claimed == [module, SHUTTLE]
-    after, steps = recovery.freed(states, left)
-    assert steps == ["FillingModule: Releasing", "PlanarShuttle2: Stopping", "PlanarShuttle2: ToMaintenance"]
-    assert (after[SHUTTLE]["state"], after[SHUTTLE]["mode"]) == (f"{LAB}PackMLStopped", f"{LAB}MaintenanceMode")
-    assert after[SHUTTLE]["values"] == {f"{LAB}PackMLState": f"{LAB}PackMLStopped", f"{LAB}UnitMode": f"{LAB}MaintenanceMode"}
-    assert f"{LAB}OccupiedBy" not in after[module]["values"] and after[module]["state"] == f"{LAB}PackMLExecute"
-    assert states[SHUTTLE]["state"] == f"{LAB}PackMLExecute"                          # what the store shows is left as it is
-    out = {SHUTTLE: state("PackMLAborted", "MaintenanceMode")}
-    assert recovery.freed(out, recovery.Unresolved(SHUTTLE, claimed=[SHUTTLE]))[1] == []
-
-
-@pytest.mark.parametrize("task", ["failed", "done"])
-def test_a_recovery_that_does_not_put_it_right_leaves_it_open_and_the_next_is_another(aas, line, task):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    m.recover(1, d)
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    backend.task = task                                                               # done: but the store never shows it
-    for _ in range(manager.SETTLING):
-        m.poll()
-    assert o.deviations[0]["state"] == "Open" and o.deviations[0]["recovery"]["result"] == "Failed"
-    assert backend.set == ["Approved", "Open"] and m.recovering is None
-    assert f"{o.id}Recovery01Process" in o.batches()                                  # what it raised is the order's too
-    m.recover(1, d)
-    assert o.deviations[0]["recovery"]["process"] == f"{o.id}Recovery02Process"
-
-
-def test_with_nothing_left_to_put_right_the_approval_closes_it(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
-    m.recover(1, d)
-    r = o.deviations[0]["recovery"]
-    assert r["steps"] == [] and "process" not in r and m.planner.asked_in_place == []
-    m.approve(1, d, r["plannedAt"])
-    assert backend.calls == [] and backend.set == ["Approved", "Closed"] and o.deviations[0]["state"] == "Closed"
-
-
-def test_a_line_that_changed_since_is_planned_again_before_it_runs(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    m.recover(1, d, in_place=True)
-    line[SHUTTLE]["state"] = f"{LAB}PackMLAborted"
-    with pytest.raises(OrderError) as refused:
-        m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    assert "planned again" in str(refused.value.reasons) and backend.calls == []
-    assert m.planner.asked_in_place == [True, True]                                   # as it was asked for
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    assert len(backend.calls) == 1
-
-
-def test_a_declined_recovery_and_one_without_a_plan_leave_it_open(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    m.recover(1, d)
-    m.decline(1, d)
-    with pytest.raises(OrderError):
-        m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    m.planner.reasons_of_recovery = ["no plan"]
-    with pytest.raises(OrderError):
-        m.recover(1, d)
-    assert backend.calls == [] and backend.set == [] and o.deviations[0]["state"] == "Open"
-
-
-def another(o, n, at="2026-12-22T12:30:00+00:00", **more):
-    """A deviation of the recovery that failed before: about the same unit."""
-    task = f"{o.id}Recovery{n:02d}Process/tasks/1"
-    return {"id": f"{task}/deviation", "state": "Open", "raisedAt": at, "task": task, "unit": UNIT, "concerns": [SHUTTLE, UNIT], **more}
-
-
-def test_a_recovery_that_succeeds_closes_what_the_attempts_before_it_left_open(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    earlier, unit, late = another(o, 1), another(o, 2, unit="urn:uuid:b"), another(o, 3, "2999-01-01T00:00:00+00:00")
-    o.deviations += [earlier, unit, late]
-    m.recover(1, d)
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    backend.task, m.planner.left = "done", recovery.Unresolved()
-    backend.raised[o.id][0]["state"] = "Closed"
-    m.poll()
-    assert [v["state"] for v in o.deviations if v["id"] == d] == ["Closed"] and earlier["state"] == "Closed"
-    assert earlier["closure"]["closedWith"] == d and "recovery" not in earlier
-    assert unit["state"] == late["state"] == "Open"                                   # another unit's, and a later one
-    assert backend.set == ["Approved", "Closed", "Closed"] and kept(aas, m).deviations == o.deviations
-
-
-def test_what_an_earlier_attempt_still_leaves_in_question_stays_open(aas, line, monkeypatch):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
-    o.deviations.append(earlier := another(o, 1))
-    m.recover(1, d)
-    monkeypatch.setattr(m.planner, "unresolved", lambda v, *_: recovery.Unresolved(None, [SHUTTLE] if v is earlier else []))
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
-    assert (o.deviations[0]["state"], earlier["state"]) == ("Closed", "Open")
-
-
-def test_a_person_closes_what_no_longer_applies_with_a_reason_and_nothing_moves(aas, line):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(None, [SHUTTLE]))
-    m.recover(1, d)
+def test_a_person_closes_what_no_longer_applies_with_a_reason_and_nothing_moves(aas, store):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
     told = m.unresolved(1, d)
-    assert told == ["PlanarShuttle2 is Stopped, in Maintenance"]
+    assert told == ["the unit is still on PlanarShuttle2", "PlanarShuttle2 is Aborted, Occupancy 1",
+                    "PlanarShuttle2 is still occupied by the task that failed"]
     for reason, shown, status in [(" ", told, 400), ("gone", None, 400), ("gone", [], 409)]:
         with pytest.raises(OrderError) as refused:
             m.close(1, d, reason, shown)
@@ -287,10 +448,8 @@ def test_a_person_closes_what_no_longer_applies_with_a_reason_and_nothing_moves(
     assert backend.set == [] and o.deviations[0]["state"] == "Open"
     m.close(1, d, " the vial is out ", told)
     v = o.deviations[0]
-    assert v["state"] == "Closed" and v["recovery"]["result"] == "Declined"
-    assert v["closure"]["reason"] == "the vial is out" and v["closure"]["stillOpen"] == told
-    assert backend.set == ["Closed"] and backend.calls == [] and kept(aas, m).deviations == o.deviations
-    backend.raised[o.id][0]["state"] = "Closed"
+    assert v["state"] == "Closed" and v["closure"]["reason"] == "the vial is out" and v["closure"]["stillOpen"] == told
+    assert backend.set == [(d, "Closed")] and backend.calls == [] and kept(aas, m).deviations == o.deviations
     m.unread.add(1)
     m.poll()
     assert o.deviations[0]["closure"]["reason"] == "the vial is out"                  # read again, it keeps its reason
@@ -298,33 +457,341 @@ def test_a_person_closes_what_no_longer_applies_with_a_reason_and_nothing_moves(
         m.close(1, d, "again", told)
 
 
-def test_a_deviation_whose_recovery_runs_or_the_store_does_not_take_is_not_closed(aas, line, monkeypatch):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved())
+def test_a_deviation_the_store_does_not_take_or_that_is_being_put_right_is_not_closed(aas, store, monkeypatch):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
 
     def down(*_):
         raise RuntimeError("down")
     with monkeypatch.context() as broken:
         broken.setattr(backend, "set_deviation", down)
         with pytest.raises(OrderError) as refused:
-            m.close(1, d, "gone", [])
+            m.close(1, d, "gone", m.unresolved(1, d))
         assert refused.value.status == 503 and o.deviations[0]["state"] == "Open" and "closure" not in o.deviations[0]
         assert kept(aas, m).deviations == o.deviations
-    m.planner.left = recovery.Unresolved(SHUTTLE, [SHUTTLE])
-    m.recover(1, d)
-    m.approve(1, d, o.deviations[0]["recovery"]["plannedAt"])
+    m.recover(1)
+    m.approve_recovery(1, planned(m)["plannedAt"])
     with pytest.raises(OrderError) as refused:
         m.close(1, d, "gone", m.unresolved(1, d))
-    assert refused.value.reasons == ["its recovery runs"]
+    assert refused.value.reasons == ["the line is being brought back for it"]
 
 
-def test_no_order_is_released_into_a_shuttle_in_the_way(aas, line, monkeypatch):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    monkeypatch.setattr(manager, "blocking", lambda *a: ["PlanarShuttle2 is in the way"])
-    m.submit({"product": PRODUCT, "quantity": 1})
+def test_the_api_takes_a_person_through_it(aas, store):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
+    server = serve(m, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def call(path, body=None):
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/orders/1/{path}",
+                                         data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(request) as answer:
+                return answer.status, json.load(answer)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        assert call("recovery", {})[1]["recoveries"][0]["result"] == "Asked"
+        units = call("recovery")[1]["units"]
+        assert call("recovery/plan", {"units": units})[1]["recoveries"][0]["result"] == "Planning"
+        m.recover_on()
+        assert call("recovery/approve", {"plannedAt": "soon"})[0] == 400
+        assert call("recovery/approve", {"plannedAt": o.recovery["plannedAt"]})[1]["recoveries"][0]["result"] == "Running"
+        assert call("recovery/stop", {})[1]["recoveries"][0]["result"] == "Failed"
+        assert call("recovery/decline", {})[0] == 409 and call("continue", {})[0] == 409
+        told = call("deviation/unresolved", {"deviation": d})[1]["unresolved"]
+        assert call("deviation/close", {"deviation": d, "reason": "seen to", "unresolved": told})[1]["deviations"][0]["state"] == "Closed"
+        assert call("deviation/close", {})[0] == 400 and call("recovery/other", {})[0] == 405
+    finally:
+        server.shutdown()
+
+
+def begun(aas, store, quantity=3):  # noqa: F811
+    """An order of which two units run, none has failed."""
+    backend = Backend()
+    m = Manager(aas, backend, LinePlanner(aas))
+    o = m.submit({"product": PRODUCT, "quantity": quantity})
+    m.check(1)
+    m.release(1)
+    units = [{"unit": f"urn:{n}", "task": f"urn:t{n}", "status": "Running"} for n in (1, 2)]
+    backend.now.update(quantity=quantity, admitted=2, running=2, units=units)
+    m.poll()
+    return m, backend, o, units
+
+
+def test_a_unit_stopped_on_the_line_is_aborted_and_one_not_on_it_yet_is_made_later(aas, store):  # noqa: F811
+    m, backend, o, units = begun(aas, store)
+    m.recover(1, stop=True)
+    # The second had been admitted, but was still in the nest: it has no deviation.
+    backend.raised = {o.id: [{"id": "urn:t1/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00", "task": "urn:t1",
+                              "unit": "urn:1", "concerns": [SHUTTLE]}]}
+    backend.now.update(state="STOPPED", aborted=True)
+    m.poll()
+    assert o.state == INTERRUPTED and [(t["index"], t["status"]) for t in o.tasks] == [(0, "Aborted"), (1, "Scheduled"), (2, "Scheduled")]
+    assert [u["index"] for u in o.to_come()] == [1, 2] and "unit" not in o.tasks[1]
+    assert [o.progress[k] for k in ("admitted", "running", "finished", "failed")] == [1, 0, 0, 1] and kept(aas, m) == o
+    m.decline_recovery(1)
+    m.resume(1)
+    assert [u["index"] for u in backend.submitted[-1][1]] == [1, 2]
+    backend.now.update(state="COMPLETE", aborted=False, done=True, quantity=2, admitted=2, running=0, finished=2,
+                       units=[{"unit": f"urn:{n}", "status": "Delivered"} for n in (3, 4)])
+    m.poll()
+    assert o.state == FINISHED and [t["status"] for t in o.tasks] == ["Aborted", "Delivered", "Delivered"]
+    assert [o.progress[k] for k in ("admitted", "finished", "failed", "delivered")] == [3, 2, 1, 2]
+
+
+def test_a_unit_that_had_come_to_its_end_when_it_was_stopped_is_done(aas, store):  # noqa: F811
+    m, backend, o, units = begun(aas, store, 2)
+    m.recover(1, stop=True)
+    units[0]["placed"] = "Delivered"
+    backend.raised = {o.id: [{"id": "urn:t2/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00", "task": "urn:t2",
+                              "unit": "urn:2", "concerns": [SHUTTLE]}]}
+    backend.now.update(state="STOPPED", aborted=True)
+    m.poll()
+    assert o.state == FINISHED and [t["status"] for t in o.tasks] == ["Delivered", "Aborted"] and o.recovery["result"] == "Asked"
+
+
+def test_which_units_were_begun_is_not_guessed_while_the_store_does_not_answer(aas, store):  # noqa: F811
+    m, backend, o, _ = begun(aas, store)
+    m.recover(1, stop=True)
+    backend.now.update(state="STOPPED", aborted=True)
+    backend.raised = RuntimeError("down")
+    m.poll()
+    assert (o.state, o.recovery["result"]) == (RUNNING, "Waiting")
+    backend.raised = {}
+    m.poll()
+    assert o.state == INTERRUPTED and len(o.to_come()) == 3
+
+
+def test_an_order_the_store_has_more_units_of_than_were_counted_makes_none_twice(aas, store):  # noqa: F811
+    m, backend, o, units = begun(aas, store)
+    o.progress["admitted"] = 1                                                          # it began one more, and was started again
+    assert o.begun() == 2 and [u["index"] for u in o.to_come()] == [2]
+
+
+def test_an_order_is_written_down_before_its_units_begin(aas, store, monkeypatch):  # noqa: F811
+    backend = Backend()
+    m = Manager(aas, backend, LinePlanner(aas))
+    o = m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    seen, submit = [], backend.submit
+    monkeypatch.setattr(backend, "submit", lambda order, units: (seen.append(kept(aas, m).state), submit(order, units)))
+    publish = aas.publish
+
+    def down(env):
+        raise RuntimeError("down")
+    monkeypatch.setattr(aas, "publish", down)
+    with pytest.raises(OrderError):
+        m.release(1)
+    assert backend.submitted == [] and o.state == "Checked"                             # nothing begins that is not written down
+    monkeypatch.setattr(aas, "publish", publish)
+    m.release(1)
+    assert seen == ["Released"] and o.state == RUNNING
+
+
+@pytest.mark.parametrize("state, units, after", [("EXECUTE", [], RUNNING), ("IDLE", [], "Checked"), ("COMPLETE", ["urn:1"], RUNNING)])
+def test_whether_a_backend_that_did_not_answer_has_begun_is_found_out(aas, store, monkeypatch, state, units, after):  # noqa: F811
+    backend = Backend()
+    m = Manager(aas, backend, LinePlanner(aas))
+    o = m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+
+    def lost(*_):
+        raise NoAnswer("timed out")
+    monkeypatch.setattr(backend, "submit", lost)
+    with pytest.raises(OrderError):
+        m.release(1)
+    assert o.state == "Released"
+    again = Manager(aas, backend, m.planner)                                            # this program may have been started again too
+    backend.now.update(state=state, units=[{"unit": u, "status": "Running"} for u in units])
+    again.poll()
+    assert again.get(1).state == after
+
+
+def test_the_queue_begins_nothing_while_the_line_is_to_be_brought_back(aas, store):  # noqa: F811
+    backend = Backend()
+    m = Manager(aas, backend, LinePlanner(aas))
+    for n in (1, 2):
+        m.submit({"product": PRODUCT, "quantity": 1})
+        m.check(n)
+        m.queue(n)
+    m.start_queue()
+    m.advance()
+    o = m.get(1)
+    backend.now.update(quantity=1, admitted=1, running=1, units=[{"unit": "urn:1", "status": "Running"}])
+    m.poll()
+    store.now(OTHER, "Aborted", Occupancy="0")
+    m.recover(1)
+    assert not m.queue_runs and "brought back" in m.queue_said
+    backend.now.update(state="COMPLETE", done=True, running=0, finished=1, units=[{"unit": "urn:1", "status": "Delivered"}])
+    m.poll()
+    m.start_queue()                                                                     # a person may, but the line comes first
+    for result in ("Asked", "Planned"):
+        if result == "Planned":
+            planned(m)
+        m.advance()
+        assert (o.recovery["result"], m.get(2).state, len(backend.submitted)) == (result, "Queued", 1)
+    m.decline_recovery(1)
+    m.advance()
+    assert m.get(2).state == RUNNING
+
+
+def test_nobody_is_asked_where_the_units_are_while_something_may_still_move(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    m.recover(1)
+    m.approve_recovery(1, planned(m)["plannedAt"])
+    m.recover_on()
+    backend.now["state"] = "EXECUTE"
+    m.stop_recovery(1)
+    for asks in (lambda: m.recover(1), lambda: m.recovery_question(1)):
+        with pytest.raises(OrderError) as refused:
+            asks()
+        assert "come to rest" in refused.value.reasons[0]
+    backend.now["state"] = "STOPPED"
+    m.poll()
+    assert m.recover(1).recovery["result"] == "Asked" and len(o.recoveries) == 2 and m.recovery_question(1)["units"]
+
+
+def test_a_part_whose_start_is_not_answered_is_stopped(aas, store, monkeypatch):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+
+    def lost(*_, **__):
+        raise NoAnswer("timed out")
+    monkeypatch.setattr(backend, "run_task", lost)
+    m.recover_on()
+    assert r["result"] == "Failed" and backend.calls == ["stop"] and m.stopping == {1} and "timed out" in r["reasons"][0]
+
+
+def test_a_line_that_cannot_be_read_fails_the_recovery_and_does_not_hold_up_the_rest(aas, store, monkeypatch):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    m.recover(1)
+    m.plan_recovery(1, [{"unit": VIAL, "heldBy": SHUTTLE}])
+
+    def odd(order, envs):
+        raise ValueError("an AAS that cannot be read")
+    monkeypatch.setattr(m.planner, "recovery", odd)
+    m.recover_on()
+    assert o.recovery["result"] == "Failed" and "cannot be read" in o.recovery["reasons"][0] and m.recovering is None
+
+
+def test_what_ran_stays_written_down_when_the_rest_is_planned_again(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    store.now(OTHER, "Aborted", Occupancy="0")
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+    m.recover_on()
+    ran = dict(r["parts"][0])
+    store.now(OTHER, "Execute", Occupancy="0")
+    backend.task = "done"
+    m.poll()
+    m.planner.brought_back.more = ["PlanarTable: Resetting"]
+    m.recover_on()
+    m.recover_on()
+    assert r["result"] == "Planned"
+    r = planned(m)                                                                      # a person changes something
+    assert r["parts"][0] == {**ran, "result": "Succeeded"} and [p["result"] for p in r["parts"][1:]] == ["Planned"]
+    assert len({p["process"] for p in r["parts"]}) == 2
+
+
+def test_what_the_store_does_not_take_as_closed_a_person_may_close(aas, store, monkeypatch):  # noqa: F811
+    m, backend, o, d = ended(aas, store)
+    m.recover(1)
+    r = planned(m)
+    m.approve_recovery(1, r["plannedAt"])
+    store.put_right()
+    m.recover_on()
+
+    def down(*_):
+        raise RuntimeError("down")
+    with monkeypatch.context() as broken:
+        broken.setattr(backend, "set_deviation", down)
+        m.recover_on()
+    assert r["result"] == "Succeeded" and o.deviations[0]["state"] == "Open"
+    m.close(1, d, "it was put right", m.unresolved(1, d))
+    assert o.deviations[0]["state"] == "Closed"
+
+
+def test_an_aborted_order_whose_recovery_waited_asks(aas, store):  # noqa: F811
+    m, backend, o, _ = running(aas, store)
+    m.recover(1)
+    m.abort(1)
+    assert (o.state, o.recovery["result"]) == ("Aborted", "Asked")
+    m.decline_recovery(1)
+
+
+def test_a_unit_in_something_that_reports_no_state_is_on_the_line(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    store.states[MODULE] = {"state": None, "mode": None, "values": {}}
+    m.recover(1)
+    m.plan_recovery(1, [{"unit": VIAL, "heldBy": MODULE}])
+    m.recover_on()
+    assert VIAL in [p["unit"] for p in o.recovery["parts"]]
+
+
+def test_a_failed_readiness_task_can_be_put_right_from_its_order(aas, store):  # noqa: F811
+    m, backend, o, _ = ended(aas, store)
+    o = m.submit({"product": PRODUCT, "quantity": 1})
     m.check(2)
-    with pytest.raises(OrderError) as refused:
-        m.release(2)
-    assert refused.value.reasons == ["PlanarShuttle2 is in the way"] and m.get(2).state == "Checked" and m.get(2).tasks == []
+    with pytest.raises(OrderError):
+        m.recover(2)                                                                    # nothing of it has run
+    task = f"{o.id}ReadinessProcess/tasks/1"
+    o.deviations = [{"id": f"{task}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00", "task": task, "concerns": [OTHER]}]
+    store.now(OTHER, "Aborted", Occupancy="0")
+    m.recover(2)
+    assert planned(m, 2)["result"] == "Planned"
+
+
+# ── What is planned ───────────────────────────────────────────────────────────
+
+def test_the_units_on_the_line_are_those_something_of_it_holds_and_the_failed_ones():
+    class Answers:
+        asked = []
+
+        def select(self, query):
+            self.asked.append(query)
+            return ([{"u": VIAL, "h": SHUTTLE, "t": "urn:t1"}, {"u": VIAL, "h": SHUTTLE, "t": "urn:t2"}] if len(self.asked) == 1
+                    else [{"u": VIAL, "h": SHUTTLE, "t": "urn:t1"}, {"u": SECOND}])
+    store = Answers()
+    found = recovery.units_left(store, [SHUTTLE], [VIAL, SECOND])
+    assert found == [Unit(VIAL, ["urn:t1", "urn:t2"], SHUTTLE), Unit(SECOND, [], None)]
+    assert f"<{SHUTTLE}>" in store.asked[0]
+
+
+def test_what_the_failed_tasks_hold_is_let_go_first_but_what_the_unit_is_on_is_taken_out():
+    line, store = FakeLine(), Store()
+    store.now(SHUTTLE, "Execute", Occupancy="1", OccupiedBy="urn:t")
+    store.now(MODULE, "Execute", OccupiedBy="urn:t")
+    unit = Unit(VIAL, ["urn:t"], SHUTTLE)
+    world = World(store.states, [unit])
+    frees, then, steps, restored = line.asks(world, unit)
+    assert frees == ["urn:t"] and steps == ["FillingModule: Releasing", "PlanarShuttle2: Stopping", "PlanarShuttle2: ToMaintenance"]
+    assert then.claims() == {} and (then.states[SHUTTLE]["state"], then.states[SHUTTLE]["mode"]) == (f"{LAB}PackMLStopped", f"{LAB}MaintenanceMode")
+    assert world.states[SHUTTLE]["state"] == f"{LAB}PackMLExecute" and list(restored) == [SHUTTLE]     # the store's view as it was
+    assert line.asks(world, None)[0] == [] and line.asks(world, unit, in_place=True)[3] == {}          # in place: back only at the end
+    world.units.append(Unit(SECOND, ["urn:u"], SHUTTLE))
+    assert line.asks(world, unit)[3] == {}                                                             # another is still on it
+    # a unit in a module: the module cannot be let go before it is out
+    inside = Unit(VIAL, ["urn:t"], MODULE)
+    frees, then, steps, _ = line.asks(World(store.states, [inside]), inside)
+    assert "FillingModule: Releasing" not in steps and then.claims() == {"urn:t": [MODULE]}
+
+
+def test_nothing_is_let_go_that_a_unit_is_on():
+    line, store = FakeLine(), Store()
+    store.now(SHUTTLE, "Execute", "Maintenance", Occupancy="1", OccupiedBy="urn:recovery/tasks/2")           # by a recovery that was stopped
+    unit = Unit(VIAL, ["urn:t"], SHUTTLE)
+    world = World(store.states, [unit])
+    assert line.asks(world, None)[0] == [] and line.asks(world, unit)[0] == ["urn:recovery/tasks/2"]
+
+
+def test_a_module_within_its_cycle_is_as_it_starts_a_shuttle_is_not():
+    line, store = FakeLine(), Store()
+    store.now(MODULE, "Complete")
+    store.now(SHUTTLE, "Idle", Occupancy="0.0")
+    world = World(store.states)
+    assert list(line.gone(world)) == [SHUTTLE] and line.gone(world)[SHUTTLE] == [(f"{LAB}PackMLState", f"{LAB}PackMLIdle")]
 
 
 class Rows:
@@ -372,39 +839,14 @@ def test_a_carrier_that_holds_the_unit_off_its_centre_is_in_the_way_by_where_its
     assert in_the_way((120, 600), (150, 600), 0) and in_the_way((60, 690), (60, 720), 90)
 
 
-def test_what_else_stands_still_is_brought_back_where_nobody_needs_to_look(monkeypatch):
-    """D87: by the rule of an order's readiness: what the line can command, in Production, free and empty."""
-    from modplan import execution
-    offers = [type("C", (), {"aas": f"{B}/{n}", "meaning": f"{LAB}Resetting"}) for n in "ABCDEFGH"]
-    monkeypatch.setattr(execution, "read", lambda env: type("R", (), {"capabilities": offers}))
-
-    def at(state, mode="Production", **values):
-        return {"state": f"{LAB}PackML{state}", "mode": f"{LAB}{mode}Mode", "values": {f"{LAB}{k}": v for k, v in values.items()}}
-    states = {f"{B}/A": at("Aborted", Occupancy="0"), f"{B}/B": at("Execute"), f"{B}/C": at("Aborted", "Maintenance"),
-              f"{B}/D": at("Aborted", Occupancy="1"), f"{B}/E": at("Stopped", OccupiedBy="urn:task"), f"{B}/F": at("Stopped"),
-              f"{B}/G": at("Aborted"), f"{B}/H": at("Aborted"), f"{B}/Filling": at("Aborted")}
-    left = recovery.Unresolved(f"{B}/C", [f"{B}/C", f"{B}/G"])
-    assert recovery.standing([], states, left, {f"{B}/H"}) == [f"{B}/A", f"{B}/F"]
-    assert not recovery.Unresolved(also=[f"{B}/A"])                                   # alone it leaves nothing in question
-
-
-def test_a_recovery_leaves_alone_what_the_one_before_it_failed_on(aas, line, monkeypatch):  # noqa: F811
-    m, backend, o, d = ended_with_a_deviation(aas, recovery.Unresolved(SHUTTLE, [SHUTTLE]))
-    asked = []
-    monkeypatch.setattr(manager, "standing", lambda envs, states, left, tried: asked.append(tried) or [])
-    m.recover(1, d)
-    o.deviations.append(another(o, 2, concerns=[f"{B}/PlanarShuttle1"], task=f"{o.id}Recovery01Process/tasks/1"))
-    m.recover(1, d)
-    assert asked == [set(), {f"{B}/PlanarShuttle1"}]
-
-
 def test_the_stores_text_is_read_by_its_type():
     assert _typed("false", "boolean") is False and _typed("true", "xs:boolean") is True
     assert _typed("1", "xs:double") == 1.0 and _typed(f"{LAB}X", None) == f"{LAB}X"
 
 
-def test_the_planner_plans_it_on_what_it_concerns(tmp_path):
-    """With pddl-planner beside this repository (and java for its engine), in a process of its own (``Planner._load``)."""
+def test_the_planner_brings_back_a_whole_line(tmp_path):
+    """With pddl-planner beside this repository (and java for its engine), in a process of its own (``Planner._load``): two vials, on
+    a shuttle and in a module, an empty shuttle that stands still; then a vial removed where it stands."""
     import shutil
     import subprocess
     import sys
@@ -415,66 +857,51 @@ def test_the_planner_plans_it_on_what_it_concerns(tmp_path):
     script.write_text(PLAN)
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
-    steps, running, kept, beside, alone, one = done.stdout.strip().splitlines()[-6:]
-    order = ["MoveToServicePoint", "StoppingInMaintenance", "RemoveUnit", "ToProduction"]
-    for found in (steps.split(", "), running.split(", ")):
-        assert [s for s in found if s in order] == order and found[::-1].index("Starting") < found[::-1].index("ToProduction")
-    assert running.startswith("Stopping, ToMaintenance, ")          # an aborted order's shuttle still in Execute, in Production
-    assert "PlanarTable" in kept and "Operator1" in kept and "LoadingModule" not in kept and "PlanarShuttle1" not in kept
-    # D87: a shuttle that the deviation does not concern stands Aborted, maybe in the way: the recovery brings it back too
-    beside = beside.split(", ")
-    assert [s for s in beside if s.startswith("PlanarShuttle1")] == [
-        f"PlanarShuttle1: {s}" for s in ("OccupyingInMaintenance", "Clearing", "Resetting", "Starting", "Releasing")
-        if f"PlanarShuttle1: {s}" in beside] and "PlanarShuttle1: Starting" in beside
-    assert [s.split(": ")[1] for s in beside if s.split(": ")[1] in order] == order and len(beside) == len(alone.split(", ")) + 3
-    assert "PlanarShuttle1" not in alone and "RemoveUnit" in alone  # it cannot be brought back: the rest is planned without
-    assert "PlanarShuttle1" not in one and "PlanarShuttle3: Starting" in one and "RemoveUnit" in one  # but not without the others
+    whole, in_place = (json.loads(line) for line in done.stdout.strip().splitlines()[-2:])
+    idle, module, shuttle, rest = whole["parts"]
+    assert idle == [None, ["PlanarShuttle1: Clearing", "PlanarShuttle1: Resetting", "PlanarShuttle1: Starting"]]
+    assert module == ["urn:b", ["Operator1: Occupying", "Operator1: RemoveUnitFromModule StopperingModule",
+                                "Operator1: StartModule StopperingModule", "Operator1: Releasing"]]
+    steps = [s.split(": ")[1] for s in shuttle[1]]
+    order = ["ToMaintenance", "MoveToServicePoint", "StoppingInMaintenance", "RemoveUnit PlanarShuttle2", "ToProduction"]
+    assert shuttle[0] == "urn:a" and [s for s in steps if s in order] == order and steps.index("ToProduction") < steps[::-1].index("Starting") + len(steps)
+    assert rest == [None, ["StopperingModule: Releasing"]]                             # only now that the vial is out of it
+    assert whole["left"] == [] and whole["reasons"] == [] and whole["gone"] == {} and whole["on"] == []
+    first, last = in_place["parts"]
+    assert "Operator1: RemoveUnitInPlace PlanarShuttle2" in first[1] and "PlanarShuttle2: MoveToServicePoint" not in first[1]
+    assert last[0] is None and "PlanarTable: Starting" in last[1] and "PlanarShuttle2: Starting" in last[1] and in_place["gone"] == {}
 
 
 PLAN = """
+import json
 from aas_model.id_injector import inject_ids
 from aas_model.resource_instances import RESOURCE_FACTORIES, aau_filling_line
 from aas_model.product_instances import vial_2ml
-from modorder import recovery as r
 from modorder.order import requested
 from modorder.planning import LAB, Planner
+from modorder.recovery import Line, Unit, World
 from modreg.model import environment
 B = "https://smartproductionlab.aau.dk/aas"
-made = [f() for n, f in RESOURCE_FACTORIES.items()] + [aau_filling_line(), vial_2ml()]
-envs = {}
-for a in made:
+envs = []
+for a in [f() for f in RESOURCE_FACTORIES.values()] + [aau_filling_line(), vial_2ml()]:
     inject_ids(a)
-    e = environment(a)
-    envs[e["assetAdministrationShells"][0]["id"]] = e
-envs = list(envs.values())
-S, T, O = f"{B}/PlanarShuttle2", f"{B}/PlanarTable", f"{B}/Operator1"
-def state(s, m, **more):
-    return {"state": LAB + s, "mode": LAB + m, "values": {LAB + k: v for k, v in more.items()}}
-states = {S: state("PackMLStopped", "MaintenanceMode", Occupancy="1"), T: state("PackMLExecute", "ProductionMode"),
-          O: {"state": None, "mode": None, "values": {LAB + "Available": "true"}}}
-unit = {LAB + "HeldBy": S}
+    envs.append(environment(a))
 order = requested(1, f"{B}/Order0001", {"product": f"{B}/Vial2mL", "quantity": 1})
-left = r.unresolved({"concerns": [S, "urn:u"]}, envs, states, unit)
-for shuttle in (states[S], state("PackMLExecute", "ProductionMode", Occupancy="1", OccupiedBy="urn:task", Landed="false")):
-    states[S] = shuttle
-    left.claimed = r.claimed(states, ["urn:task"])
-    found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
-    assert not found.reasons, found.reasons
-    print(", ".join(s.split(": ")[1] for s in found.steps))
-print(" ".join(e["assetAdministrationShells"][0]["id"] for e in r.concerned(envs, left)))
-other = f"{B}/PlanarShuttle1"
-states[S] = state("PackMLStopped", "MaintenanceMode", Occupancy="1")
-left.claimed = []
-for stands in (state("PackMLAborted", "ProductionMode", Occupancy="0"), state("PackMLHeld", "ProductionMode", Occupancy="0")):
-    states[other] = stands
-    left.also = r.standing(envs, states, left)
-    assert left.also == [other], left.also
-    found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
-    assert not found.reasons, found.reasons
-    print(", ".join(found.steps))
-states[f"{B}/PlanarShuttle3"] = state("PackMLAborted", "ProductionMode", Occupancy="0")
-left.also = r.standing(envs, states, left)
-found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
-assert not found.reasons and left.also == [other, f"{B}/PlanarShuttle3"], (found.reasons, left.also)
-print(", ".join(found.steps))
+line = Line(Planner(), order, envs)
+def world(units, **changed):
+    states = {}
+    for aas, starts in line.starts.items():
+        values = {p: v for p, v, _ in starts} | {LAB + k: v for k, v in changed.get(aas.rsplit("/", 1)[-1], {}).items()}
+        states[aas] = {"state": values.get(LAB + "PackMLState"), "mode": values.get(LAB + "UnitMode"), "values": values}
+    states[f"{B}/Operator1"] = {"state": None, "mode": None, "values": {LAB + "Available": "true"}}
+    return World(states, [Unit(u, [t], f"{B}/{on}") for u, t, on in units])
+def show(world, **how):
+    parts, left, reasons = line.ahead(world, order.recovery_processes(), **how)
+    print(json.dumps({"parts": [[p.unit, p.steps] for p in parts], "left": left, "reasons": reasons, "gone": line.gone(parts[-1].after),
+                      "on": [u.unit for u in parts[-1].after.units if u.held_by]}))
+aborted = {"PackMLState": LAB + "PackMLAborted"}
+loaded = {**aborted, "Occupancy": "1", "OccupiedBy": "urn:t/tasks/a"}
+show(world([("urn:a", "urn:t/tasks/a", "PlanarShuttle2"), ("urn:b", "urn:t/tasks/b", "StopperingModule")], PlanarShuttle1=aborted,
+           PlanarShuttle2=loaded, StopperingModule={**aborted, "OccupiedBy": "urn:t/tasks/b"}))
+show(world([("urn:a", "urn:t/tasks/a", "PlanarShuttle2")], PlanarShuttle2=loaded, PlanarTable=aborted), in_place=True)
 """

@@ -12,15 +12,16 @@
     Running   progress from the backend, and from the store what each unit became, until every unit has ended:
               Finished; or Aborted. Then judged against its goal: Fulfilled or NotFulfilled, and late or not
     Held      on request, from Running, and back
+    Interrupted   nothing of it runs and units are still to be made (D88): the backend began no more of them, by itself or
+              because a person asked for the line to be brought back. Once it is, the order goes on with these, Running again
 
 A Checked order may also be put into the queue (D85, ``queueing``): Queued until its turn comes, then ChangingOver while the
 line is made ready for it, and Scheduled as above. What a person does to the line meanwhile, a module moved, loaded or
 counted, they enter through ``modules``.
 
-A task of it that failed raised a deviation (D66), kept in the order's AAS. Its recovery is planned on request
-(``modorder.recovery``), runs once a person has approved it, and closes it once the store shows it is in order again;
-one at a time, and never beside an order. It closes the order's other deviations about the same unit with it, and a
-person may close one that no longer applies without a recovery, with a reason. No order is released while a shuttle in Maintenance stands at a module.
+A task of it that failed raised a deviation (D66), kept in the order's AAS. The line is brought back on request, the whole of it at
+once (``recovering``, D88): planned, run once a person has approved it, and never beside an order. That closes the deviations it
+puts right. No order is released while a shuttle in Maintenance stands at a module.
 
 The Order AAS on the AAS server is where an order is kept (``modorder.aas``): the manager is its only writer and reads
 the orders back from the server when it starts. One order runs at a time (the first version, D56 (4)). The queue does not run
@@ -29,27 +30,29 @@ after a start: a person starts it.
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 
 from aas_model.constants import BASE_URL, PRODUCT_ASSET_TYPE
 
 from modreg.service import b64
 
 from .aas import order_environment, read_order
-from .backends import Backend
+from .backends import Backend, NoAnswer, StoreUnits
 from .changeover import in_storage, on_the_line
 from .modules import Modules
-from .order import (ABORTED, ACTIVE, CHANGING, CHECKED, CREATED, ENDED, FINISHED, HELD, PLANNING, QUEUED, REFUSED, RELEASED,
-                    RUNNING, SCHEDULED, Order, OrderError, instant, now, readiness_process, requested)
-from .backends import StoreUnits
+from .order import (ABORTED, ACTIVE, CHANGING, CHECKED, CREATED, ENDED, FINISHED, HELD, INTERRUPTED, PLANNING, QUEUED, REFUSED, RELEASED,
+                    RUNNING, SCHEDULED, Order, OrderError, now, readiness_process, requested)
 from .planning import CATALOG, line_environments, on_line, resource_states
 from .queueing import Queueing
-from .recovery import HELD_BY, OCCUPANCY, blocking, claimed, freed, in_words, standing, unit_values
+from .recovering import PLANNING as RECOVERY_PLANNED
+from .recovering import RUNS, WAITING, Recovering
+from .recovery import blocking
 from .stock import Stocked
 
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
 
-SETTLING = 5                    # polls: how long the store may take to show what a recovery that succeeded has done
+NOT_SAID = ("RESETTING", "IDLE", "STARTING")       # the backend's states in which its counts are not this batch's yet
 
 
 def instances(envs: list[dict]) -> list[str]:
@@ -59,7 +62,7 @@ def instances(envs: list[dict]) -> list[str]:
             and ((s.get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE)]
 
 
-class Manager(Queueing, Modules):
+class Manager(Queueing, Modules, Recovering):
     def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None):
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
         self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
@@ -80,12 +83,10 @@ class Manager(Queueing, Modules):
             if order is not None and order.id.startswith(f"{self.base}/Order"):
                 self.orders[order.number] = order
         self.unread = set(self.orders)
-        # The recovery running (D66 (5)): its order's number and its deviation; the store's answers since it ended.
-        self.recovering: tuple[int, str] | None = next(
-            ((o.number, v["id"]) for o in self.orders.values() for v in o.deviations
-             if (v.get("recovery") or {}).get("result") == "Running"), None)
+        # The order for which the line is being brought back (D88, ``recovering``); the store's answers since its last part ended.
+        self.recovering: int | None = next((o.number for o in self.orders.values()
+                                            if o.recovery.get("result") in (RECOVERY_PLANNED, RUNS)), None)
         self.settling = 0
-        self.basis: dict[str, object] = {}          # what each recovery was planned from, by its deviation
         self.able: dict[int, dict] = {}             # who may fill an order's roles whatever they are loaded with, by its number
         # The queue (D85, ``queueing``): whether it runs, why it stopped, what a person is asked, the order whose turn it is, and
         # what was worked out: how the line is, how each order finds and leaves it, what its changeover answers, by its number.
@@ -270,17 +271,17 @@ class Manager(Queueing, Modules):
             return order
 
     def _release(self, order: Order) -> Order:
-        """Release an order that is Checked, or whose turn in the queue has come."""
+        """Release an order that is Checked, whose turn in the queue has come, or that goes on after it was Interrupted (D88)."""
         number = order.number
         with self.lock:
             busy = [o.id_short for o in self.orders.values() if (o.state in ACTIVE and o is not order) or o.number in self.preparing]
             if busy:
                 raise OrderError(409, [f"{', '.join(busy)} still runs; one order at a time"])
-            if self.recovering:
-                raise OrderError(409, [f"a deviation of {self.orders[self.recovering[0]].id_short} is being recovered"])
+            if asked := self.asked_back():
+                raise OrderError(409, [f"the line is to be brought back for {asked.id_short}: have that done, or decline it"])
             try:                                  # since it was Checked its Process AAS may have changed, or the form read
                 reasons = self.backend.check(order).reasons
-                stocked = Stocked(reasons) if reasons else self._stocked(order)
+                stocked = Stocked(reasons) if reasons else self._stocked(replace(order, quantity=order.quantity - order.begun()))
             except RuntimeError as e:
                 raise OrderError(503, [str(e)]) from e
             if stocked.reasons:
@@ -294,7 +295,7 @@ class Manager(Queueing, Modules):
             try:
                 readiness = self._prepare(order)
             except RuntimeError as e:             # the AAS server did not answer: nothing has begun
-                order.tasks = []
+                self._not_begun(order)
                 raise OrderError(503, [str(e)]) from e
             if readiness:
                 self.preparing[number] = readiness
@@ -303,6 +304,17 @@ class Manager(Queueing, Modules):
                 return order
             self._go_on(order)
             return self._start(order)
+
+    @staticmethod
+    def _not_begun(order: Order, why: str = "") -> None:
+        """The order's release came to nothing: as it was before, Checked or, with units begun already, Interrupted."""
+        before = INTERRUPTED if order.begun() else CHECKED
+        for task in order.to_come():
+            task["status"] = "Scheduled"
+        if not order.begun():
+            order.tasks = []
+        if why:
+            order.move(before, why)
 
     def _prepare(self, order: Order) -> str | None:
         """Plan and start the readiness task ``order`` needs (D64 (4)): its Process AAS, None where none is needed (or there
@@ -323,13 +335,15 @@ class Manager(Queueing, Modules):
         except RuntimeError as e:
             blocked = [f"whether a shuttle stands in the way is not known: {e}"]
         if blocked:
-            order.tasks = []
+            self._not_begun(order)
             raise OrderError(409, blocked)
+        # what its last recovery left as it is, on request or because nothing brings it back, stays so
+        states = {r: s for r, s in states.items() if r not in (order.recovery.get("leftOut") or [])}
         planned = self.planner.readiness(order, envs, states)
         if planned is None:
             return None
         if planned.reasons:
-            order.tasks = []
+            self._not_begun(order)
             raise OrderError(409, planned.reasons)
         try:
             self.aas.publish(planned.task)
@@ -337,228 +351,26 @@ class Manager(Queueing, Modules):
             self._go_on(order)
             self.backend.run_task(planned.process)
         except RuntimeError as e:
-            order.tasks = []
+            self._not_begun(order)
             raise OrderError(503, [f"the readiness task not started: {e}"]) from e
         return planned.process
 
-    # The recovery of a deviation (D66 (5)).
-    def _question(self, order: Order, deviation: dict):
-        """What the deviation leaves in question now: the line, its states, the unit's values, what is unresolved, and
-        the facts a plan rests on."""
-        store = getattr(self.planner, "store", None)
-        if store is None or not hasattr(self.planner, "recovery"):
-            raise OrderError(409, ["no state store or no planner: a recovery is planned from the store's state"])
-        try:
-            line = self._line_of(order)
-            envs = line_environments(self.aas)
-            envs = on_the_line(on_line(envs, line), line) if line else envs
-            states = resource_states(StoreUnits(store), instances(envs))
-            unit = unit_values(StoreUnits(store), deviation.get("unit"))
-        except RuntimeError as e:
-            raise OrderError(503, [f"the line's state is not read: {e}"]) from e
-        basis = ({r: (s.get("state"), s.get("mode"), (s.get("values") or {}).get(OCCUPANCY)) for r, s in states.items()},
-                 unit.get(HELD_BY))
-        left = self.planner.unresolved(deviation, envs, states, unit)
-        left.claimed = claimed(states, order.failed_tasks(deviation))
-        if left.planned:
-            left.also = standing(envs, states, left, order.recovery_failed_on())
-        return envs, states, unit, left, basis
-
-    def _recoverable(self, number: int, deviation_id: str) -> tuple[Order, dict]:
-        order = self.get(number)
-        deviation = order.deviation(deviation_id)
-        if deviation["state"] == "Closed":
-            raise OrderError(409, [f"{deviation_id} is closed"])
-        busy = [o.id_short for o in self.orders.values() if o.state in ACTIVE or o.number in self.preparing]
-        if busy:
-            raise OrderError(409, [f"{', '.join(busy)} still runs; a deviation is recovered once it has ended"])
-        if self.recovering:
-            raise OrderError(409, ["another recovery runs; one at a time, there is one service point"])
-        return order, deviation
-
-    def recover(self, number: int, deviation_id: str, in_place: bool = False) -> Order:
-        """Plan the recovery of a deviation for a person to approve; nothing moves."""
-        with self.lock:
-            order, deviation = self._recoverable(number, deviation_id)
-            envs, states, unit, left, basis = self._question(order, deviation)
-            recovery = {"inPlace": bool(in_place and left.unit_on), "steps": [], "plannedAt": now(), "result": "Planned"}
-            if left.claimed and not left.planned:         # nothing to plan: what is occupied is let go
-                recovery["steps"] = freed(states, left)[1]
-            elif left:
-                planned = self.planner.recovery(order, envs, states, unit, left, order.recovery_process(deviation), in_place)
-                if planned.reasons:
-                    raise OrderError(409, planned.reasons)
-                try:
-                    self.aas.publish(planned.task)
-                    self.aas.publish(planned.environment)
-                except RuntimeError as e:
-                    raise OrderError(503, [f"the AAS server did not take the recovery's Process AAS: {e}"]) from e
-                recovery |= {"process": planned.process, "steps": planned.steps}
-            deviation["recovery"] = recovery
-            self.basis[deviation_id] = basis
-            self._keep(order)
-            return order
-
-    def approve(self, number: int, deviation_id: str, planned_at: str) -> Order:
-        """A person's approval of the recovery planned at ``planned_at``: it runs, the tasks that failed letting go what they
-        still hold first (who approves it has looked at the resources), or, where nothing is left to put right, the deviation
-        is closed. Where the line has changed since, it is planned again and has to be approved again."""
-        with self.lock:
-            order, deviation = self._recoverable(number, deviation_id)
-            recovery = deviation.get("recovery") or {}
-            if recovery.get("result") != "Planned" or instant(recovery["plannedAt"]) != self._instant(planned_at):
-                raise OrderError(409, ["this is not the recovery planned last; look at it again"])
-            envs, states, unit, left, basis = self._question(order, deviation)
-            runs = bool(recovery.get("process") or left.claimed)
-            if basis != self.basis.get(deviation_id):
-                self.recover(number, deviation_id, recovery["inPlace"])
-                raise OrderError(409, ["the line has changed since this was planned; it is planned again: approve the new plan"])
-            try:
-                self.backend.set_deviation(deviation_id, "Approved")
-                if runs:                              # without a plan, in the failed task's own process: only letting go
-                    self.backend.run_task(recovery.get("process") or deviation["task"].split("/tasks/")[0], deviation.get("unit"),
-                                          order.failed_tasks(deviation), only_frees=not recovery.get("process"))
-                else:
-                    self.backend.set_deviation(deviation_id, "Closed")
-            except RuntimeError as e:
-                self._reopen(deviation)
-                self._keep(order)
-                raise OrderError(503, [f"the recovery is not started: {e}"]) from e
-            recovery["approvedAt"] = now()
-            if runs:
-                recovery |= {"startedAt": now(), "result": "Running"}
-                deviation["state"], self.recovering, self.settling = "Approved", (number, deviation_id), 0
-            else:
-                recovery |= {"endedAt": now(), "result": "Succeeded"}
-                deviation["state"] = "Closed"
-                self._close_with(order, deviation, recovery["plannedAt"], envs, states, unit)
-            deviation["recovery"] = recovery
-            self._keep(order)
-            return order
-
-    def decline(self, number: int, deviation_id: str) -> Order:
-        """The recovery planned is not to run; the deviation stays open."""
-        with self.lock:
-            order, deviation = self._recoverable(number, deviation_id)
-            if (deviation.get("recovery") or {}).get("result") != "Planned":
-                raise OrderError(409, ["no recovery is waiting for approval"])
-            deviation["recovery"]["result"] = "Declined"
-            self._keep(order)
-            return order
-
-    def unresolved(self, number: int, deviation_id: str) -> list[str]:
-        """What of a deviation is not in order now, in words: what a person is told before they close it."""
-        with self.lock:
-            order = self.get(number)
-            _, states, _, left, _ = self._question(order, order.deviation(deviation_id))
-            return in_words(left, states)
-
-    def close(self, number: int, deviation_id: str, reason, told) -> Order:
-        """A person closes a deviation that no longer applies, without a recovery: ``reason`` why, ``told`` what they were
-        told is still not in order (``unresolved``). Nothing moves, so it may be done while an order runs."""
-        reason = reason.strip() if isinstance(reason, str) else ""
-        if not reason:
-            raise OrderError(400, ["reason: why it is closed without a recovery"])
-        if not isinstance(told, list) or not all(isinstance(t, str) for t in told):
-            raise OrderError(400, ["unresolved: what was shown as not in order, a list"])
-        with self.lock:
-            order = self.get(number)
-            deviation = order.deviation(deviation_id)
-            if deviation["state"] == "Closed":
-                raise OrderError(409, [f"{deviation_id} is closed"])
-            if self.recovering == (number, deviation_id):
-                raise OrderError(409, ["its recovery runs"])
-            left = self.unresolved(number, deviation_id)
-            if set(left) != set(told):
-                raise OrderError(409, ["what is not in order has changed since this was shown; look at it again"])
-            before = dict(deviation)
-            deviation |= {"state": "Closed", "closure": {"at": now(), "reason": reason, **({"stillOpen": left} if left else {})}}
-            if (deviation.get("recovery") or {}).get("result") == "Planned":
-                deviation["recovery"] = {**deviation["recovery"], "result": "Declined"}
-            try:                                    # the record first: it alone has the reason
-                self._keep(order)
-                self.backend.set_deviation(deviation_id, "Closed")
-            except (OrderError, RuntimeError) as e:
-                deviation.clear()
-                deviation |= before
-                try:
-                    self._keep(order)
-                except OrderError:
-                    pass                            # the server does not answer; the next change writes it
-                if isinstance(e, OrderError):
-                    raise
-                raise OrderError(503, [f"the deviation is not closed: {e}"]) from e
-            return order
-
-    def _close_with(self, order: Order, deviation: dict, since: str, envs, states, unit) -> None:
-        """Close what the recovery of ``deviation``, begun at ``since``, put right too: those of the attempts before it."""
-        for other in order.settled_with(deviation, since):
-            if self.planner.unresolved(other, envs, states, unit):
-                continue
-            try:
-                self.backend.set_deviation(other["id"], "Closed")
-            except RuntimeError:
-                continue                            # it stays open; a person may close it
-            other |= {"state": "Closed", "closure": {"at": now(), "closedWith": deviation["id"]}}
-            if (other.get("recovery") or {}).get("result") == "Planned":
-                other["recovery"] = {**other["recovery"], "result": "Declined"}
-
-    @staticmethod
-    def _instant(text: str):
-        try:
-            return instant(text)
-        except (TypeError, ValueError) as e:
-            raise OrderError(400, ["plannedAt: when the recovery approved was planned"]) from e
-
-    def _reopen(self, deviation: dict) -> None:
-        try:
-            self.backend.set_deviation(deviation["id"], "Open")
-        except RuntimeError:
-            pass                                    # the store does not answer; the next recovery sets it again
-        deviation["state"] = "Open"
-
-    def _follow_recovery(self) -> Order | None:
-        """The running recovery's end: closed where the store shows what it concerned in order, else open again."""
-        number, deviation_id = self.recovering
-        order = self.orders[number]
-        deviation = order.deviation(deviation_id)
-        try:
-            state = self.backend.task_state()
-            if state == "running":
-                return None
-            done = state == "done"
-            envs, states, unit, left, _ = self._question(order, deviation) if done else (None,) * 5
-            if left:
-                self.settling += 1
-                if self.settling < SETTLING:        # what the devices report reaches the store a moment later
-                    return None
-                done = False
-            if done:
-                self.backend.set_deviation(deviation_id, "Closed")
-        except (RuntimeError, OrderError):
-            return None                             # asked again at the next poll
-        if done:
-            deviation["state"] = "Closed"
-            self._close_with(order, deviation, deviation["recovery"]["startedAt"], envs, states, unit)
-        else:
-            self._reopen(deviation)
-        deviation["recovery"] |= {"endedAt": now(), "result": "Succeeded" if done else "Failed"}
-        self.recovering = None
-        self._record(order)
-        return order
-
     def _start(self, order: Order) -> Order:
-        """Hand the order's units to the backend: Released and Running, or back to Checked where it does not take them."""
+        """Hand the order's units, those not begun yet, to the backend: Released and Running, or back to where it was (``_not_begun``)
+        where it does not take them."""
         order.move(SCHEDULED, "no scheduler yet: the backend admits the units in turn")
+        units = [{k: u[k] for k in ("index", "line", "sampled")} for u in order.to_come()]
+        order.mark("Released")
+        order.move(RELEASED, f"{len(units)} units to {self.backend.name}")
         try:
-            self.backend.submit(order, [{k: u[k] for k in ("index", "line", "sampled")} for u in order.tasks])
-        except RuntimeError as e:
-            order.tasks = []
-            order.move(CHECKED, f"not released: {e}")
+            self._keep(order)                       # before they begin: read back later, it is not taken for one that did not
+            self.backend.submit(order, units)
+        except NoAnswer as e:                       # it may have begun: ``_whether_begun`` finds out
+            raise OrderError(503, [f"{e}; whether it took {order.id_short} shows in a moment"]) from e
+        except (OrderError, RuntimeError) as e:
+            self._not_begun(order, f"not released: {e}")
             self._record(order)
             raise OrderError(503, [str(e)]) from e
-        order.mark("Released")
-        order.move(RELEASED, f"{order.quantity} units to {self.backend.name}")
         order.move(RUNNING)
         self._record(order)                         # its units are on their way, whether or not it can be written down now
         return order
@@ -586,11 +398,11 @@ class Manager(Queueing, Modules):
                     except OrderError:
                         pass                              # back to Checked, with why
                 else:
-                    order.tasks = []
                     order.reasons.append(f"the readiness task {process} failed: the line's resources are not all up")
-                    order.move(CHECKED, "not released")
+                    self._not_begun(order, "not released")
                     self._record(order)
                 changed.append(order)
+            changed += [o for o in self.orders.values() if o.state == RELEASED and self._whether_begun(o)]
             for order in [o for o in self.orders.values() if o.state in (RUNNING, HELD) and o not in changed]:
                 try:
                     found = self.backend.progress(order)
@@ -601,19 +413,34 @@ class Manager(Queueing, Modules):
                         self._record(order)
                         changed.append(order)
                     continue
-                before = (dict(order.progress), [dict(t) for t in order.tasks])
-                order.progress = {k: found[k] for k in ("admitted", "running", "finished", "failed")}
+                if found.get("state") in NOT_SAID and not found.get("done"):
+                    continue
+                before, first = (dict(order.progress), [dict(t) for t in order.tasks]), order.batch(found)
+                if "admitted" in found:
+                    order.progress = order.counted(found, first)
                 if found.get("units") is not None:
-                    order.follow(found["units"])          # what each unit became (4.16 gap 8)
+                    order.follow(found["units"], first)   # what each unit became (4.16 gap 8)
                 elif found.get("units_error") and found["units_error"] not in order.warnings:
                     order.warnings.append(found["units_error"])
                 moved = before != (order.progress, order.tasks)
+                recovered = order.recovery.get("result") == WAITING        # it was stopped for the line to be brought back
                 ended_now = bool(found.get("done") or found.get("aborted"))
-                if found.get("done"):
-                    order.unstarted(order.progress["admitted"])
+                if found.get("aborted") and recovered:
+                    try:                                  # each unit it halted on the line has its deviation by now
+                        left = self.backend.deviations(order.batches())
+                    except RuntimeError:
+                        continue                          # which were begun is not known: at the next poll
+                    order.halted(found.get("units") or [], {d["task"] for ds in left.values() for d in ds}, first)
+                if (found.get("done") or (found.get("aborted") and recovered)) and order.to_come():
+                    ended_now, moved = False, True
+                    self._interrupted(order, ". ".join(filter(None, [
+                        "the line is to be brought back" if recovered else "it began no more units",
+                        found.get("why_closed"), f"{len(order.to_come())} unit(s) still to be made"])))
+                elif found.get("done") or (found.get("aborted") and recovered):
+                    self._line_at_rest(order)
                     if not order.progress["failed"]:      # where the store did not say how each ended: all did well
                         order.mark("Finished", only=("Released", "Running"))
-                    order.move(FINISHED, ". ".join(filter(None, [self._ended(order), found.get("why_closed")])))
+                    order.move(FINISHED, self._ended(order))
                     moved = True
                 elif found.get("aborted"):
                     order.reasons.append(f"{self.backend.name} is {found.get('state')}")
@@ -626,7 +453,7 @@ class Manager(Queueing, Modules):
                     changed.append(order)
                 if self.learn is not None and ended_now:
                     threading.Thread(target=self._learn, args=(order.number,), daemon=True).start()
-            if self.recovering and (order := self._follow_recovery()) and order not in changed:
+            if self.recovering is not None and (order := self._follow_recovery()) and order not in changed:
                 changed.append(order)
             if (order := self._follow_changeover()) and order not in changed:
                 changed.append(order)
@@ -660,6 +487,23 @@ class Manager(Queueing, Modules):
             self.unread.discard(order.number)
         self.stopping = self.stopping - stopped
         return moved
+
+    def _whether_begun(self, order: Order) -> bool:
+        """An order handed to a backend that did not answer, or by a manager that ended there: it runs where the backend has
+        begun with its units, else it is as before."""
+        try:
+            found = self.backend.progress(order)
+        except RuntimeError:
+            return False
+        if found.get("units") or found.get("state") in ("EXECUTE", "HELD", "SUSPENDED", "COMPLETING"):
+            order.move(RUNNING)
+        elif found.get("units_error") or not self._at_rest():
+            return False
+        else:
+            order.reasons.append(f"{self.backend.name} did not begin with it")
+            self._not_begun(order, "not released")
+        self._record(order)
+        return True
 
     def _at_rest(self) -> bool:
         try:
@@ -702,7 +546,7 @@ class Manager(Queueing, Modules):
     def _go_on(self, order: Order) -> None:
         """Refuse to begin anything for an order that is being aborted meanwhile."""
         if order.number in self.called_off:
-            order.tasks = []
+            self._not_begun(order)
             raise OrderError(409, [f"{order.id_short} was aborted while it was being released"])
 
     def _abort(self, number: int) -> Order:
@@ -711,7 +555,10 @@ class Manager(Queueing, Modules):
             if order.state in ENDED:
                 raise OrderError(409, [f"{order.id_short} has ended ({order.state})"])
             preparing = self.preparing.pop(number, None)      # its resources being brought up: it is not begun after that
-            if order.state in ACTIVE or preparing:
+            self._line_at_rest(order)                         # the line is still to be brought back, where that was asked for
+            if self.recovering == number:
+                self.stop_recovery(number)
+            elif (order.state in ACTIVE and order.state != INTERRUPTED) or preparing:
                 self.backend.abort(order)
                 self.stopping.add(number)                     # what it leaves on the line, it says once it has stopped
             if order.changeover.get("result") == "Running":

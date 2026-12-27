@@ -213,15 +213,10 @@ class Planner:
         from . import changeover
         return changeover.plan(self, order, envs, states, lot_states, now, layout, holds, process_id)
 
-    def unresolved(self, deviation: dict, envs: list[dict], states: dict[str, dict], unit: dict[str, str]):
-        """What of a deviation is not in order (D66 (5)): ``recovery.unresolved``."""
-        from . import recovery
-        return recovery.unresolved(deviation, envs, states, unit)
-
-    def recovery(self, order: Order, envs, states, unit, left, process_id: str, in_place: bool = False) -> "Planned":
-        """The task that puts right what a deviation leaves (D66 (5)): ``recovery.plan``."""
-        from . import recovery
-        return recovery.plan(self, order, envs, states, unit, left, process_id, in_place)
+    def recovery(self, order: Order, envs: list[dict]):
+        """The line of the order, to be brought back to where an order starts from (D88): ``recovery.Line``."""
+        from .recovery import Line
+        return Line(self, order, envs)
 
     def skeleton(self, order: Order, process_id: str, product: dict, steps) -> dict:
         """The Process AAS before planning: ProcessInformation, Validation, and a process per step, refining it."""
@@ -443,12 +438,13 @@ def _typed(value: str, kind: str | None):
 
 
 @alone
-def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None,
-              goal_by_goal: bool = False, changeover: bool = False):
+def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, goal_by_goal: bool = False,
+              changeover: bool = False, recovering: bool = False, on_request: bool = False):
     """The plan of ``task`` (a Task AAS) from the store's ``states``, exported into ``skeleton``, with the task AAS's
     environment; None where the planner finds none. ``unit``: what the store has of the unit the task is about, where
-    it is about one; ``without``: names of capabilities it is not to use; ``goal_by_goal``: its goals reached one after
-    another, not all in one search; ``changeover``: planned with what sets the line up between orders (D85), and nothing else."""
+    it is about one; ``goal_by_goal``: its goals reached one after another, not all in one search; ``changeover``: planned with
+    what sets the line up between orders (D85), and nothing else; ``recovering``: also with what brings the line back after a
+    fault (D88), and ``on_request`` with what is done only where somebody asks for it."""
     from aas_model.id_injector import inject_ids
     from modplan.execution import read
     from modreg.model import environment
@@ -477,8 +473,8 @@ def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | No
         for p, k in (("PackMLState", "state"), ("UnitMode", "mode")):
             if s.get(k):
                 initial.setdefault((r, f"{LAB}{p}"), s[k])
-    offered = problem.sets_up(reading.capabilities) if changeover else [
-        c for c in reading.capabilities if problem.planned_with(c) and c.path.rsplit("/", 1)[-1] not in (without or ())]
+    offered = (problem.sets_up(reading.capabilities) if changeover else problem.recovers(reading.capabilities, on_request) if recovering
+               else [c for c in reading.capabilities if problem.planned_with(c)])
     compiled = problem.compile_problem(reading, line, product, initial, capabilities=offered, batch=task_id)
     try:
         plan = (export.solve_goal_by_goal if goal_by_goal else export.solve_plan)(problem.cheapest(compiled), self.engine)

@@ -21,7 +21,7 @@ from modreg.service import b64
 from modsync.aasjson import at, submodel
 
 from . import changeover as c
-from .order import ACTIVE, CHANGING, OrderError, now
+from .order import ACTIVE, CHANGING, INTERRUPTED, OrderError, now
 from .planning import line_environments, on_line, resource_states
 from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, _lot_unfit, _name, _said
 
@@ -91,11 +91,12 @@ class Modules:
         return found
 
     def _between_orders(self, what: str) -> None:
-        running = [o.id_short for o in self.orders.values() if (o.state in ACTIVE and o.state != CHANGING) or o.number in self.preparing]
+        running = [o.id_short for o in self.orders.values()
+                   if (o.state in ACTIVE and o.state not in (CHANGING, INTERRUPTED)) or o.number in self.preparing]
         if running:
             raise OrderError(409, [f"{', '.join(running)} runs: a module is {what} between orders"])
-        if self.recovering:
-            raise OrderError(409, [f"a deviation of {self.orders[self.recovering[0]].id_short} is being recovered: a module is {what} after it"])
+        if self.recovering is not None:
+            raise OrderError(409, [f"the line is being brought back for {self.orders[self.recovering].id_short}: a module is {what} after it"])
 
     def _number(self, amount, name: str = "amount") -> float:
         if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not 0 <= amount < 1e9:
