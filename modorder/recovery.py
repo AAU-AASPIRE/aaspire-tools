@@ -176,8 +176,10 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], unit:
                          goal_by_goal=bool(left.also))
     try:
         found = planned(left)
-        if found is None and left.also:             # what it concerns matters, the rest only helps
-            found = planned(replace(left, also=[]))
+        if found is None and left.also:             # what it concerns matters, the rest only helps: what comes back alone
+            able = [r for r in left.also if planned(Unresolved(resources=[r])) is not None]
+            found = planned(replace(left, also=able)) if able and able != left.also else None
+            found = found or planned(replace(left, also=[]))
     except Exception as e:  # noqa: BLE001 - the planner's refusals: no recovery is planned, and why is said
         return Planned(reasons=[f"the recovery: {planner.name}: {type(e).__name__}: {e}"])
     if found is None:

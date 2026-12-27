@@ -415,7 +415,7 @@ def test_the_planner_plans_it_on_what_it_concerns(tmp_path):
     script.write_text(PLAN)
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
-    steps, running, kept, beside, alone = done.stdout.strip().splitlines()[-5:]
+    steps, running, kept, beside, alone, one = done.stdout.strip().splitlines()[-6:]
     order = ["MoveToServicePoint", "StoppingInMaintenance", "RemoveUnit", "ToProduction"]
     for found in (steps.split(", "), running.split(", ")):
         assert [s for s in found if s in order] == order and found[::-1].index("Starting") < found[::-1].index("ToProduction")
@@ -428,6 +428,7 @@ def test_the_planner_plans_it_on_what_it_concerns(tmp_path):
         if f"PlanarShuttle1: {s}" in beside] and "PlanarShuttle1: Starting" in beside
     assert [s.split(": ")[1] for s in beside if s.split(": ")[1] in order] == order and len(beside) == len(alone.split(", ")) + 3
     assert "PlanarShuttle1" not in alone and "RemoveUnit" in alone  # it cannot be brought back: the rest is planned without
+    assert "PlanarShuttle1" not in one and "PlanarShuttle3: Starting" in one and "RemoveUnit" in one  # but not without the others
 
 
 PLAN = """
@@ -471,4 +472,9 @@ for stands in (state("PackMLAborted", "ProductionMode", Occupancy="0"), state("P
     found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
     assert not found.reasons, found.reasons
     print(", ".join(found.steps))
+states[f"{B}/PlanarShuttle3"] = state("PackMLAborted", "ProductionMode", Occupancy="0")
+left.also = r.standing(envs, states, left)
+found = r.plan(Planner(), order, envs, states, unit, left, f"{order.id}Recovery01Process")
+assert not found.reasons and left.also == [other, f"{B}/PlanarShuttle3"], (found.reasons, left.also)
+print(", ".join(found.steps))
 """
