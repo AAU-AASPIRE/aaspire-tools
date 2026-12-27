@@ -874,7 +874,7 @@ def test_the_planner_brings_back_a_whole_line(tmp_path):
     script.write_text(PLAN)
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
-    whole, in_place = (json.loads(line) for line in done.stdout.strip().splitlines()[-2:])
+    whole, in_place, filling = (json.loads(line) for line in done.stdout.strip().splitlines()[-3:])
     idle, module, shuttle, rest = whole["parts"]
     assert idle == [None, ["PlanarShuttle1: Clearing", "PlanarShuttle1: Resetting", "PlanarShuttle1: Starting"]]
     assert module == ["urn:b", ["Operator1: Occupying", "Operator1: RemoveUnitFromModule StopperingModule",
@@ -887,6 +887,7 @@ def test_the_planner_brings_back_a_whole_line(tmp_path):
     first, last = in_place["parts"]
     assert "Operator1: RemoveUnitInPlace PlanarShuttle2" in first[1] and "PlanarShuttle2: MoveToServicePoint" not in first[1]
     assert last[0] is None and "PlanarTable: Starting" in last[1] and "PlanarShuttle2: Starting" in last[1] and in_place["gone"] == {}
+    assert filling["parts"] == [[None, ["Operator1: Occupying", "Operator1: StartModule FillingModule", "Operator1: Releasing"]]]    # it works on what a product has
 
 
 PLAN = """
@@ -894,13 +895,14 @@ import json
 from aas_model.id_injector import inject_ids
 from aas_model.resource_instances import RESOURCE_FACTORIES, aau_filling_line
 from aas_model.product_instances import vial_2ml
+from aas_model.resource_instances.modules.filling_module import filling_module
 from modorder.order import requested
 from modorder.planning import LAB, Planner
 from modorder.recovery import Line, Unit, World
 from modreg.model import environment
 B = "https://smartproductionlab.aau.dk/aas"
 envs = []
-for a in [f() for f in RESOURCE_FACTORIES.values()] + [aau_filling_line(), vial_2ml()]:
+for a in [f() for f in RESOURCE_FACTORIES.values()] + [aau_filling_line(), filling_module(), vial_2ml()]:
     inject_ids(a)
     envs.append(environment(a))
 order = requested(1, f"{B}/Order0001", {"product": f"{B}/Vial2mL", "quantity": 1})
@@ -921,4 +923,5 @@ loaded = {**aborted, "Occupancy": "1", "OccupiedBy": "urn:t/tasks/a"}
 show(world([("urn:a", "urn:t/tasks/a", "PlanarShuttle2"), ("urn:b", "urn:t/tasks/b", "StopperingModule")], PlanarShuttle1=aborted,
            PlanarShuttle2=loaded, StopperingModule={**aborted, "OccupiedBy": "urn:t/tasks/b"}))
 show(world([("urn:a", "urn:t/tasks/a", "PlanarShuttle2")], PlanarShuttle2=loaded, PlanarTable=aborted), in_place=True)
+show(world([], FillingModule=aborted))
 """

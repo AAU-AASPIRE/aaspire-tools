@@ -313,8 +313,9 @@ class Line:
 
     def _concerned(self, named: set[str]) -> list[dict]:
         """Of the line, what a part may use: what it is about (``named``), the people, what else the line can command that is not of the
-        same type (the table, not the other shuttles), and all that offers nothing (the line with its service point, the products). What
-        has no part in it is left out: without it the plan is found in seconds."""
+        same type (the table, not the other shuttles), and all that offers nothing (the line with its service point) or is no resource (a
+        product, which says of what kind the unit's properties are). What has no part in it is left out: without it the plan is found in
+        seconds."""
         shells = {_shell(e)["id"]: e for e in self.envs}
 
         def kind(aas: str) -> str:
@@ -322,7 +323,8 @@ class Line:
         kinds = {kind(r) for r in named}
 
         def kept(aas: str) -> bool:
-            return (aas in named or aas not in self.offering or _asset_type(shells[aas]) == OPERATOR_TYPE
+            return (aas in named or aas not in self.offering or not _asset_type(shells[aas]).startswith(RESOURCE_TYPE)
+                    or _asset_type(shells[aas]) == OPERATOR_TYPE
                     or (aas in self.commandable and kind(aas) not in kinds))
         return [e for i, e in shells.items() if kept(i)]
 
