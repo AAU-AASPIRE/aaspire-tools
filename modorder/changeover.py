@@ -209,10 +209,28 @@ def lots(now: Line) -> list[str]:
     return sorted({h["lot"] for h in now.holds.values() if h.get("lot")})
 
 
-def wanted(quantity: int, needed: list[Need]) -> tuple[dict[str, Wanted], list[str]]:
+def _each_its_own(needed: list[Need], now: Line | None) -> tuple[list[Need], list[str]]:
+    """``needed`` with the modules that could fill roles taking different parts (two fillings with a compound each, D91) given to one
+    of them each, one that holds its part already before another; the others are left as they are. And why that cannot be."""
+    from .eligibility import _one_each
+    shared = {n.module for n in needed for o in needed if o.module == n.module and o.material != n.material}
+    if not shared:
+        return needed, []
+    inside = {m: h.get("material") for m, h in (now.holds if now else {}).items()}
+    of = {role: [n for n in needed if n.role == role] for role in dict.fromkeys(n.role for n in needed if n.module in shared)}
+    parts = {n.material for mine in of.values() for n in mine}
+    given = _one_each({role: [n.module for n in sorted(mine, key=lambda n: (  # its part first, then one that holds no other's
+        inside.get(n.module) != n.material, inside.get(n.module) in parts, n.module))] for role, mine in of.items()})
+    if given is None:
+        return needed, [f"{', '.join(sorted(_name(m) for m in shared))}: not enough to load each of {', '.join(sorted(_name(p) for p in parts if p))} into one"]
+    return [n for n in needed if given.get(n.role, n.module) == n.module], []
+
+
+def wanted(quantity: int, needed: list[Need], now: Line | None = None) -> tuple[dict[str, Wanted], list[str]]:
     """What each module that may fill a role is to hold for ``quantity`` units, and why one cannot. Which of several does how many
     the schedule decides when the order runs, so each is to hold enough for all; what is left over stays in it for the next."""
-    found, reasons = {}, []
+    needed, reasons = _each_its_own(needed, now)
+    found = {}
     sharing = {n.role: sum(1 for o in needed if o.role == n.role) for n in needed}
     for n in needed:
         material = n.material
@@ -397,6 +415,6 @@ def wanted_by(planner, order: Order, envs: list[dict], process: dict, roles: dic
     try:
         _, _, problem = planner._load()
         needed = needs(read_graph(process).graphs, read(merged(envs)), envs, roles, product, problem.requirement)
-        return wanted(order.quantity, needed)
+        return wanted(order.quantity, needed, now)
     except Exception as e:  # noqa: BLE001 - as in Planner.plan: what cannot be read stops the order, and why is said
         return {}, [f"what the order uses up: {type(e).__name__}: {e}"]

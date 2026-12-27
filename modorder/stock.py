@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 
-from modsync.aasjson import at, submodel
+from modsync.aasjson import at, children, submodel
 
 from .planning import LAB, resource_states
 
@@ -58,24 +58,24 @@ def _said(amount: float, unit: str) -> str:
     return f"{round(amount, 3):g} {unit}{'s' if unit == PIECE and amount != 1 else ''}".rstrip()
 
 
-def _amount(operand, capability, product: dict, requirement) -> float:
+def _amount(operand, capability, product: dict, requirement, within: str | None = None) -> float:
     """What an effect's operand comes to for this product, before the call: a number, what the call is given, what the
-    product requires."""
+    product requires (in the step whose required capability is at ``within``)."""
     from modplan.execution import model as m
     if isinstance(operand, m.Literal):
         return float(operand.value)
     if isinstance(operand, m.Parameter) and not operand.output and capability.call is not None:
         given = next((i.operand for i in capability.call.inputs if i.target == f"{operand.operation}/{operand.variable}"), None)
         if given is not None:
-            return _amount(given, capability, product, requirement)
+            return _amount(given, capability, product, requirement, within)
     if isinstance(operand, m.SubjectRef) and isinstance(s := capability.subjects[operand.index], m.RequirementSubject):
-        value = requirement(product, s.meaning, capability.meaning)[0]
+        value = requirement(product, s.meaning, capability.meaning, within)[0]
         return float(max(value) if isinstance(value, tuple) else value)
     raise ValueError(f"{_name(capability.aas)}, {_name(capability.path)}: what one unit takes is not known before the call")
 
 
-def _taken(capability, product: dict, requirement) -> float:
-    """What one call uses up of its module's material: its Start effects (what it measured corrects them at its end)."""
+def _using(capability) -> list:
+    """The Start effects with which a call uses its module's material up (what it measured corrects them at its end)."""
     from modplan.execution import model as m
 
     def effects(terms):
@@ -84,17 +84,50 @@ def _taken(capability, product: dict, requirement) -> float:
                 yield from effects(t.terms)
             elif isinstance(t, m.Effect):
                 yield t
-    return sum(_amount(e.operand, capability, product, requirement) for e in effects(capability.start)
-               if e.property == AMOUNT and e.op == "decrease")
+    return [e for e in effects(capability.start) if e.property == AMOUNT and e.op == "decrease"]
+
+
+def uses_up(capability) -> bool:
+    """Whether a capability takes of what its module is loaded with."""
+    return bool(_using(capability))
+
+
+def _taken(capability, product: dict, requirement, within: str | None = None) -> float:
+    """What one call uses up of its module's material, for the step whose required capability is at ``within``."""
+    return sum(_amount(e.operand, capability, product, requirement, within) for e in _using(capability))
+
+
+def required_at(product: dict, node: str) -> str | None:
+    """Where the capability a step (its NodeId) requires is described: its idShort path in the product's AAS, as pddl-planner names it."""
+    for sm in product.get("submodels", []):
+        if sm.get("idShort") != "ProductionSequence":
+            continue
+        for step in children(at(sm, "Steps")):
+            parts = {e.get("idShort"): e for e in children(step)}
+            if ((parts.get("NodeId") or {}).get("value") or step["idShort"]) != node:
+                continue
+            for reference in children(parts.get("RequiredCapabilities")):
+                keys = [k["value"] for k in (reference.get("value") or {}).get("keys") or []]
+                held = next((s for s in product["submodels"] if keys and s["id"] == keys[0]), None)
+                if held is not None:
+                    return "/".join([held["idShort"], *keys[1:-1]])         # the last: its Capability element
+    return None
+
+
+def part_of(product: dict, node: str) -> str | None:
+    """The part a step of the product (its NodeId) puts into the unit; None where it says none."""
+    within = required_at(product, node)
+    return material_of(product, None, within=within) if within else None
 
 
 def _meanings(element: dict | None) -> list[str]:
     return [k["value"] for r in (element or {}).get("supplementalSemanticIds") or [] for k in r.get("keys", [])]
 
 
-def material_of(product: dict, capability: str | None, uses_as: str = INCORPORATED) -> str | None:
+def material_of(product: dict, capability: str | None, uses_as: str = INCORPORATED, within: str | None = None) -> str | None:
     """The part a product's process takes in the step that requires ``capability`` (its ProcessParameters' bill of process), as
-    its bill of material names it: its asset. ``uses_as``: what the step does with it, puts it into the unit or works on it (the
+    its bill of material names it: its asset. ``within``: in the one step whose required capability is described there (``required_at``:
+    two steps may require the same capability for two parts, D91). ``uses_as``: what the step does with it, puts it into the unit or works on it (the
     empty container the unit is made from, which no step brings; ``capability`` None: any step)."""
     required, uses = {}, []
     for sm in product.get("submodels", []):
@@ -112,8 +145,12 @@ def material_of(product: dict, capability: str | None, uses_as: str = INCORPORAT
             if e.get("idShort") == "RequiredCapability" and isinstance(e.get("value"), dict):
                 uses.append((sm["id"], elements, path[:-1], e["value"]))
     resolve = lambda reference: required.get(tuple(k["value"] for k in (reference or {}).get("keys") or []))   # noqa: E731
+    named = {sm["id"]: sm.get("idShort") for sm in product.get("submodels", [])}
     for _, elements, step, reference in uses:
         if capability is not None and capability not in _meanings(resolve(reference)):
+            continue
+        keys = [k["value"] for k in reference.get("keys") or []]
+        if within is not None and "/".join([named.get(keys[0]) or "", *keys[1:-1]] if keys else []) != within:
             continue
         for path, e in elements.items():
             if path[:len(step)] == step and e.get("idShort") == "MaterialReference":
@@ -128,21 +165,27 @@ def needs(graphs, reading, envs: list[dict], roles: dict[str, list[str]], produc
     """What each module that may fill a role takes for one unit. Every process of the graph counts, one a rejected unit
     skips too: rather too much than too little. ``requirement``: pddl-planner's reading of what the product requires."""
     from modplan.execution import takes_in
+
+    from .planning import steps_of
     by_id = {e["assetAdministrationShells"][0]["id"]: e for e in envs}
+    described = {identity: required_at(product, node) for node, identity in steps_of(product).items()}
     found = []
     for graph in graphs:
         for role, modules in roles.items():
-            wanted = [p.capability for p in graph.processes.values() if p.binding is not None and p.binding.role == role]
+            wanted = [(p.capability, described.get(getattr(p, "refines", None))) for p in graph.processes.values()
+                      if p.binding is not None and p.binding.role == role]
             for module in modules:
                 amount, error, itself = 0.0, 0.0, False
-                for c in (c for w in wanted for c in reading.capabilities if c.aas == module and c.meaning == w):
-                    if taken := _taken(c, product, requirement):
+                for c, within in ((c, within) for w, within in wanted for c in reading.capabilities if c.aas == module and c.meaning == w):
+                    if taken := _taken(c, product, requirement, within):
                         amount, itself = amount + taken, itself or takes_in(c) is not None
                         error += sum(float(p.value.value) for p in c.properties if p.meaning == FILL_ERROR and p.value is not None)
                 if amount:
                     load = lambda name: (at(submodel(by_id[module], "Parameters"), "MaterialLoad", name) or {}).get("value") or ""  # noqa: E731, B023
-                    part = (material_of(product, None, WORKPIECE) if itself                 # what the unit is made from: no step brings it
-                            else next((m for w in wanted if (m := material_of(product, w))), None))
+                    parts = dict.fromkeys(m for w, within in wanted if (m := material_of(product, w, within=within)))
+                    if len(parts) > 1 and not itself:
+                        raise ValueError(f"{_name(module)} would be needed for {' and '.join(_name(p) for p in parts)}, and it is loaded with one of them")
+                    part = material_of(product, None, WORKPIECE) if itself else next(iter(parts), None)     # the workpiece: no step brings it
                     found.append(Need(role, module, amount, error, load("Unit"), float(load("Capacity")) if load("Capacity") else None, part))
     return found
 

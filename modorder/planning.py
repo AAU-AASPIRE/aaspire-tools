@@ -295,17 +295,19 @@ class Planner:
             from modplan.execution import read
             whole = read(merged(envs))
             judged = self._judge(found, product, envs)
+            out = eligibility.barred(judged)
+            each, reasons = eligibility.apart(product, judged, whole, out)
+            found.reasons += reasons if not found.reasons else []
             if found.reasons:
                 return found
             export, goal, problem = self._load()
-            out = eligibility.barred(judged)
-            line = [*eligibility.planned_on(envs, whole, out), order_environment(order)]
-            reading = eligibility.allowed(read(merged(line)), out)
+            line = [*eligibility.planned_on(envs, whole, each), order_environment(order)]
+            reading = eligibility.allowed(read(merged(line)), each)
             source = goal.start(reading)                         # (what is there is asked at the release: ``stock``)
             steps = goal.product_steps(reading, product, delivered=True)
             initial = {(problem.UNIT_KEY, LAB + "HeldBy"): source}
             segments = export.plan_branches(lambda assume: problem.compile_problem(
-                reading, line, product, initial, formalism=problem.PDDL21_NUMERIC, steps=steps, assume=assume), self.engine)
+                reading, line, product, initial, formalism=problem.PDDL21_NUMERIC, steps=steps, assume=assume, fits=each.fits), self.engine)
             exported = export.export_branches(segments, line, reading, self.skeleton(order, process_id, product, steps))
         except Exception as e:          # the planner's refusals and failures: the order cannot be run as asked
             return Planned(reasons=[f"{self.name}: {type(e).__name__}: {e}"], eligibility=found.eligibility)
