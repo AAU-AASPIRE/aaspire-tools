@@ -113,6 +113,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--target", help="the target of the specs this runs on: where a live camera's images go")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    logging.getLogger("asyncua").setLevel(logging.WARNING)     # it tells of every read: on a Pi's SD card, for months
     runtimes = []
     paths = [p for given in args.specs                           # a * itself: PowerShell does not expand it
              for p in (sorted(given.parent.glob(given.name)) if "*" in given.name else [given])]
