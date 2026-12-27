@@ -93,7 +93,7 @@ def bottle() -> Product:
         id_short="Bottle", id=f"{BASE}/aas/Bottle", display_name={"en": "Bottle"},
         hierarchical_structures=BillOfMaterial(
             id_short="HierarchicalStructures", ArcheType=Product.model_fields["hierarchical_structures"].default.ArcheType,
-            EntryNode=ProductEntry(global_asset_id=f"{BASE}/assets/Bottle", Node={"Bottle": ProductPart(
+            EntryNode=ProductEntry(global_asset_id=f"{BASE}/aas/Bottle", Node={"Bottle": ProductPart(
                 Quantity=PartQuantity(value="1.0"), QuantityUnit=PartQuantityUnit(value="piece"))})),
         process_parameters=pp.ProcessParameters(id_short="ProcessParameters", Processes=pp.Processes(Process={"Filling": process})),
         capability_description=cd.CapabilityDescription(id_short="CapabilityDescription", CapabilitySet={
@@ -106,7 +106,7 @@ def bottle() -> Product:
 
 @pytest.fixture(scope="module")
 def profile() -> dict:
-    return model.profile(bottle(), global_asset_id=f"{BASE}/assets/Bottle")
+    return model.profile(bottle(), global_asset_id=f"{BASE}/aas/Bottle")
 
 
 def test_a_products_profile_is_its_dump_without_what_the_type_says(profile):
@@ -126,7 +126,7 @@ def test_the_aas_of_a_product_is_what_the_planner_reads(profile):
     shell, = env["assetAdministrationShells"]
     aas_id = f"{BASE}/aas/Bottle"
     # A product AAS describes a kind of product.
-    assert shell["assetInformation"]["assetKind"] == "Type" and shell["assetInformation"]["globalAssetId"] == f"{BASE}/assets/Bottle"
+    assert shell["assetInformation"]["assetKind"] == "Type" and shell["assetInformation"]["globalAssetId"] == f"{BASE}/aas/Bottle"
     assert [s["idShort"] for s in env["submodels"]] == [
         "Nameplate", "HierarchicalStructures", "ProcessParameters", "CapabilityDescription", "ProductionSequence"]
     semantic = {s["idShort"]: s["semanticId"]["keys"][0]["value"] for s in env["submodels"]}

@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import functools
 import re
+from collections.abc import Iterable
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
 from aas_model.resource_template.operational import ready_for_production
 from aas_model.submodel_templates.execution import (
-    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, PreTerms, SubjectSet, TermValue,
+    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, Not, PreTerms, SubjectSet, TermValue,
     condition, effect, name_capability_terms, type_reference,
 )
 from aas_pydantic import Capability, Key, ModelReference, Qualifier
@@ -269,12 +270,18 @@ def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, c
     name_capability_terms(container.CapabilityRelations, container.SubjectSet)             # set after the build, so the validator that names the terms did not run
 
 
-def module_control() -> model.ModuleCapabilitySet:
+def module_control(points: Iterable[str] = ()) -> model.ModuleCapabilitySet:
     """Occupying (realized by Occupy) and Releasing (Release): the module starts serving the task of the unit on a shuttle and
     stops. Both calls send the task's IRI as the Session (D50) and fail where they answer an error code. Who the module serves
     (OccupiedBy) is observed: the module publishes its occupant's session (Occupation/OccupiedBy) and the AAS's Occupation mapping sinks it
     into the state store, so the tree waits for the End effect rather than writing it (D36, D37). Custody stays at the
-    shuttle (D39)."""
+    shuttle (D39). ``points``: where a shuttle stands for what the module offers (a capability's ``at``); it is released once
+    the shuttle has left them (D86), as aas-model's modules are."""
+    # aas-model's ``left``, written here: the images take an older aas-model, which has none
+    left = lambda shuttle, point: Not(description="Shuttle has left the point", term={"Term_00": condition(       # noqa: E731
+        f"{LAB}Location", shuttle, "eq", path("{aas_id}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, point)),
+        description="Shuttle at the point")})
+
     def container(name: str, skill: str, carrier: str, unit: str, pre, end) -> model.ModuleCapabilityContainer:
         at = lambda *steps: path(CAPABILITIES, (SMC, MODULE_CONTROL), (SMC, name), *steps)                   # noqa: E731
         subject = lambda s: at((SMC, "SubjectSet"), (SMC, s))                                                  # noqa: E731
@@ -306,6 +313,7 @@ def module_control() -> model.ModuleCapabilitySet:
     releasing = container(
         "Releasing", "Release", "Collecting shuttle", "Unit released",
         lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
-                                           condition(f"{LAB}OccupiedBy", this, "eq", task, description="Serves the task")],
+                                           condition(f"{LAB}OccupiedBy", this, "eq", task, description="Serves the task"),
+                                           *(left(shuttle, p) for p in points)],
         lambda this, shuttle, unit, task: [effect(f"{LAB}OccupiedBy", this, "clear", description="Free again")])
     return model.ModuleCapabilitySet(id_short=MODULE_CONTROL, CapabilityContainer={"Occupying": occupying, "Releasing": releasing})

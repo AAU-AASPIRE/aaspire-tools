@@ -50,15 +50,19 @@ class Backend(Protocol):
 
     def check(self, order: Order) -> Checked: ...
     def submit(self, order: Order, units: list[dict]) -> None: ...
-    def run_task(self, process: str, unit: str | None = None) -> None: ...   # a task that makes no unit (D64 (4));
-    #                                                                          unit: the one it is about (D66 (5))
+    def run_task(self, process: str, unit: str | None = None, frees: list[str] | None = None,
+                 only_frees: bool = False) -> None: ...  # a task that makes no unit (D64 (4)); unit: the one it is about
+    #                                                      (D66 (5)); frees: failed tasks that let go what they hold first
     def task_state(self) -> str: ...                             # the task's: running, done or failed
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]: ...   # of each batch that has any (D66)
     def set_deviation(self, deviation: str, state: str) -> None: ...         # Open, Approved or Closed (D66 (5))
     def progress(self, order: Order) -> dict: ...        # admitted, running, finished, failed, done, state; units
+    def complete(self, order: Order) -> None: ...         # begin no more units; those that run may end (D88)
+    def stop(self, order: Order) -> None: ...             # halt the units that run; the batch can still be asked for (D88)
     def hold(self, order: Order) -> None: ...
     def unhold(self, order: Order) -> None: ...
     def abort(self, order: Order) -> None: ...
+    def at_rest(self) -> bool: ...                          # it runs nothing: an abort has taken effect
 
 
 def reference_value(element: dict | None) -> str | None:
@@ -97,6 +101,10 @@ def _unit_status(row: dict) -> str:
     if row.get("delivered") == "true":
         return "Delivered"
     return "Rejected" if row.get("rejected") == "true" else "Finished"
+
+
+class NoAnswer(RuntimeError):
+    """The backend did not answer: whether it did what it was asked is not known."""
 
 
 class StoreUnits:
@@ -138,23 +146,51 @@ DELETE WHERE {{ GRAPH <{STATE}/provenance> {{ <{record}> ?p ?v }} }} ;
 INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{deviation}> ; <{RECORD}property> <{prop}> ;
   <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
 
+    def set_amount(self, resource: str, prop: str, amount: float) -> None:
+        """Write a number the order manager states of a resource (D84, D85): how much of its material it has left, as a person
+        counted it, or how much the next order wants in it."""
+        record = f"urn:dmp:state:{hashlib.sha256(f'{resource}{chr(10)}{prop}'.encode()).hexdigest()}"
+        at, double = datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "http://www.w3.org/2001/XMLSchema#double"
+        self.update(f"""DELETE WHERE {{ GRAPH <{STATE}> {{ <{resource}> <{prop}> ?o }} }} ;
+INSERT DATA {{ GRAPH <{STATE}> {{ <{resource}> <{prop}> "{float(amount)}"^^<{double}> }} }} ;
+DELETE WHERE {{ GRAPH <{STATE}/provenance> {{ <{record}> ?p ?v }} }} ;
+INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{resource}> ; <{RECORD}property> <{prop}> ;
+  <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
+
+    def set_place(self, unit: str, holder: str | None, rejected: bool = False) -> None:
+        """Write where a person says a unit is (D88): on or in ``holder``, or (None) no longer on the line, and then whether it left
+        it ``rejected``."""
+        said = {f"{LAB}HeldBy": f"<{holder}>" if holder else None, **({f"{LAB}Rejected": "true"} if rejected else {})}
+        at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        for prop, value in said.items():
+            record = f"urn:dmp:state:{hashlib.sha256(f'{unit}{chr(10)}{prop}'.encode()).hexdigest()}"
+            self.update(f"""DELETE WHERE {{ GRAPH <{STATE}> {{ <{unit}> <{prop}> ?o }} }} ;
+{f"INSERT DATA {{ GRAPH <{STATE}> {{ <{unit}> <{prop}> {value} }} }} ;" if value else ""}
+DELETE WHERE {{ GRAPH <{STATE}/provenance> {{ <{record}> ?p ?v }} }} ;
+INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{unit}> ; <{RECORD}property> <{prop}> ;
+  <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
+
     def units(self, process: str, since: str) -> list[dict]:
-        """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status."""
-        rows = self.select(f"""SELECT ?unit ?admitted ?result ?task ?delivered ?rejected WHERE {{
+        """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status; placed:
+        Delivered or Rejected where it has come to its end, also while its tree still runs; and waiting: it is still in what it
+        comes from (nothing of the line that runs: a nest)."""
+        rows = self.select(f"""SELECT ?unit ?admitted ?result ?task ?delivered ?rejected ?holder ?runs WHERE {{
   GRAPH <{JOURNAL}> {{ ?unit <{J}process> <{process}> ; <{J}admittedAt> ?admitted .
     OPTIONAL {{ ?unit <{J}result> ?result }} }}
   FILTER(?admitted >= "{since}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)
   OPTIONAL {{ GRAPH <{STATE}> {{ ?task <{LAB}Serves> ?unit }} }}
   OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}Delivered> ?delivered }} }}
   OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}Rejected> ?rejected }} }}
+  OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}HeldBy> ?holder }} OPTIONAL {{ GRAPH <{STATE}> {{ ?holder <{LAB}PackMLState> ?runs }} }} }}
 }} ORDER BY ?admitted ?unit""")
         units, seen = [], set()
         for row in rows:
             if row["unit"] not in seen:
                 seen.add(row["unit"])
-                units.append({"unit": row["unit"], "task": row.get("task"), "status": _unit_status(row)})
+                placed = next((k for k in ("Delivered", "Rejected") if row.get(k.lower()) == "true"), None)
+                units.append({"unit": row["unit"], "task": row.get("task"), "status": _unit_status(row), "placed": placed,
+                              "waiting": placed is None and "holder" in row and "runs" not in row})
         return units
-
 
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
         """The deviations raised in ``batches`` (what bt-controller was started with as Batch), oldest first (D66): each
@@ -180,6 +216,7 @@ INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{devi
 
 
 RESET_POLLS = 50                    # 10 s for bt-controller to reset after a batch
+IDLE_POLLS = 5                      # a task begun, and bt-controller idle at so many polls in a row: it was started again and has lost it
 
 
 class BtController:
@@ -188,6 +225,7 @@ class BtController:
 
     def __init__(self, url: str, aas: AasServer, timeout: float = 10, store: StoreUnits | None = None):
         self.url, self.aas, self.timeout, self.store = url.rstrip("/"), aas, timeout, store
+        self.idle = 0                                # polls of a task that found the controller idle, in a row
 
     # The controller's REST API.
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -200,7 +238,7 @@ class BtController:
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"bt-controller {method} /{path}: HTTP {e.code} {e.read()[:300]!r}") from e
         except (OSError, ValueError) as e:
-            raise RuntimeError(f"bt-controller {method} /{path}: {e}") from e
+            raise NoAnswer(f"bt-controller {method} /{path}: {e}") from e
 
     def health(self) -> dict:
         return self._call("GET", "health")
@@ -235,37 +273,44 @@ class BtController:
         return found
 
     def submit(self, order: Order, units: list[dict]) -> None:
-        self._start(order.process, order.quantity, order.instances or order.quantity, "production", order.id)
+        self._start(order.process, len(units), order.instances or len(units), "production", order.id)
 
-    def run_task(self, process: str, unit: str | None = None) -> None:
+    def run_task(self, process: str, unit: str | None = None, frees: list[str] | None = None, only_frees: bool = False) -> None:
         """Run the task of ``process`` once (its graph makes no unit: the readiness task, D64 (4)), as maintenance;
-        ``unit``: the one it is about, where there is one (a recovery's, D66 (5))."""
-        self._start(process, 1, 1, "maintenance", process, unit)
+        ``unit``: the one it is about, where there is one (a recovery's, D66 (5)); ``frees``: the tasks that failed on it
+        before, which let go what they still hold first, with ``only_frees`` nothing more."""
+        self._start(process, 0 if only_frees else 1, 1, "maintenance", process, unit, frees)
 
     def task_state(self) -> str:
-        """Where the task ``run_task`` started stands: running, done (it succeeded) or failed."""
+        """Where the task ``run_task`` started stands: running, done (it succeeded) or failed, also where the controller lost it."""
         health = self.health()
         state, batch = health.get("state"), health.get("batch") or {}
-        if state in ("ABORTED", "STOPPED") or batch.get("failed", 0):
+        self.idle = self.idle + 1 if state == "IDLE" else 0
+        if state in ("ABORTED", "STOPPED") or batch.get("failed", 0) or self.idle >= IDLE_POLLS:
             return "failed"
         return "done" if state == "COMPLETE" else "running"
 
     def _start(self, process: str, quantity: int, instances: int, kind: str, batch: str,
-               unit: str | None = None) -> None:
-        state = self.health().get("state")
-        if state in ("COMPLETE", "STOPPED"):
-            self._call("POST", "operations/Reset")
-            for _ in range(RESET_POLLS):             # it resets in a moment: until it is IDLE
-                state = self.health().get("state")
-                if state == "IDLE":
-                    break
-                time.sleep(0.2)
+               unit: str | None = None, frees: list[str] | None = None) -> None:
+        try:
+            state, self.idle = self.health().get("state"), 0
+            for before, command, after in ((("ABORTED",), "Clear", "STOPPED"), (("COMPLETE", "STOPPED"), "Reset", "IDLE")):
+                if state in before:
+                    self._call("POST", f"operations/{command}")
+                    for _ in range(RESET_POLLS):         # it takes a moment
+                        state = self.health().get("state")
+                        if state == after:
+                            break
+                        time.sleep(0.2)
+        except NoAnswer as e:
+            raise RuntimeError(str(e)) from e            # nothing was started
         if state != "IDLE":
             raise RuntimeError(f"bt-controller is {state}, not IDLE: it runs another batch")
         self._call("POST", "operations/Start", {"Process": process, "Quantity": quantity,
                                                 "Instances": instances,     # 0: all at once
                                                 "TaskKind": kind, "Batch": batch,
-                                                **({"Unit": unit} if unit else {})})
+                                                **({"Unit": unit} if unit else {}),
+                                                **({"Frees": frees} if frees else {})})
 
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
         return self.store.deviations(batches) if self.store is not None else {}
@@ -278,18 +323,26 @@ class BtController:
     def progress(self, order: Order) -> dict:
         health = self.health()
         batch, state = health.get("batch") or {}, health.get("state")
-        # A unit that ended rejected succeeded too (its goal allows it): good and rejected apart need the store.
-        finished, failed = batch.get("succeeded", 0), batch.get("failed", 0)
-        found = {"state": state, "admitted": batch.get("admitted", 0), "running": batch.get("running", 0),
-                 "finished": finished, "failed": failed,
-                 "done": state == "COMPLETE", "aborted": state in ("ABORTED", "STOPPED")}
-        since = next((h["at"] for h in order.history if h["state"] == "Scheduled"), None)
+        # A unit that ended rejected succeeded too (its goal allows it): good and rejected apart need the store. Started again
+        # since, bt-controller has no batch to count.
+        found = {"state": state, **({"admitted": batch.get("admitted", 0), "running": batch.get("running", 0),
+                                     "finished": batch.get("succeeded", 0), "failed": batch.get("failed", 0)} if batch else {}),
+                 "done": state == "COMPLETE", "aborted": state in ("ABORTED", "STOPPED"),
+                 "why_closed": batch.get("why_closed"),             # it makes no more units: what it saw (D87)
+                 "quantity": batch.get("quantity")}                 # this batch's: an order that went on has had others (D88)
+        since = next((h["at"] for h in reversed(order.history) if h["state"] == "Scheduled"), None)       # this batch's: D88
         if self.store is not None and order.process and since:
             try:
                 found["units"] = self.store.units(order.process, since)
             except RuntimeError as e:
                 found["units_error"] = str(e)
         return found
+
+    def complete(self, order: Order) -> None:
+        self._call("POST", "operations/Complete")
+
+    def stop(self, order: Order) -> None:
+        self._call("POST", "operations/Stop")
 
     def hold(self, order: Order) -> None:
         self._call("POST", "operations/Hold")
@@ -299,3 +352,6 @@ class BtController:
 
     def abort(self, order: Order) -> None:
         self._call("POST", "operations/Abort")
+
+    def at_rest(self) -> bool:
+        return self.health().get("state") in ("ABORTED", "STOPPED", "IDLE", "COMPLETE")

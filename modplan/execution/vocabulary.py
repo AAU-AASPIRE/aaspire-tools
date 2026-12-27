@@ -1,5 +1,5 @@
 """What the lab vocabulary says of the properties a term can be about: their value type and cardinality (plan D14), and
-whether they are derived (``lab:derived``, D36). It is read from the vocabulary's Turtle (AAU-AASPIRE/ontologies,
+whether they are derived (``lab:derived``, D36) or set up between orders (``lab:setUp``, D88). It is read from the vocabulary's Turtle (AAU-AASPIRE/ontologies,
 ``Vocabulary/capabilities.ttl``, beside this repository, or ``$LAB_VOCABULARY``), with rdflib, which only this reading needs.
 """
 
@@ -23,6 +23,7 @@ class VocabularyProperty:
     value_type: Optional[str]
     cardinality: Optional[str]
     derived: bool = False
+    set_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,11 @@ class Vocabulary:
         found = self.properties.get(iri)
         return found is not None and found.derived
 
+    def is_set_up(self, iri: str) -> bool:
+        """Whether ``iri`` is set up between orders: a recovery leaves it as it is."""
+        found = self.properties.get(iri)
+        return found is not None and found.set_up
+
     @classmethod
     def from_turtle(cls, *files: Path | str) -> "Vocabulary":
         """The properties (the things with a ``lab:valueType``) of the Turtle ``files``."""
@@ -53,11 +59,11 @@ class Vocabulary:
             value = graph.value(subject, predicate)
             return None if value is None else str(value)
 
-        def derived(subject) -> bool:
-            value = graph.value(subject, lab.derived)
+        def marked(subject, mark) -> bool:
+            value = graph.value(subject, mark)
             return value is not None and bool(value.toPython())
 
-        return cls({str(s): VocabularyProperty(str(value_type), text(s, lab.cardinality), derived(s))
+        return cls({str(s): VocabularyProperty(str(value_type), text(s, lab.cardinality), marked(s, lab.derived), marked(s, lab.setUp))
                     for s, value_type in graph.subject_objects(lab.valueType)})
 
     @classmethod

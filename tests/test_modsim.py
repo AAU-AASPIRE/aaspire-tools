@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,7 @@ def collection(name, *value):
 
 
 def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule") -> tuple[Line, dict]:
-    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the station
+    """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the module
     that takes a rejected one."""
     names = {m["id"]: describe.KIND[m["kind"]][0] for m in line_["modules"]}
     env = {"modules": names, "ends": list(dict.fromkeys(("LoadingModule", "UnloadingModule", rejects)))}
@@ -75,7 +76,7 @@ def test_a_run_is_told_as_the_agents_runs_are():
     assert told["parts"]["work"] == pytest.approx(20.0) and told["parts"]["handling"] == pytest.approx(4.0)
     assert sum(told["parts"].values()) == pytest.approx(told["flow"]) and min(told["parts"].values()) >= -1e-9
     assert told["parts"]["move"] > 3 and 0 < told["parts"]["talk"] < 3
-    assert [s["done"] for s in told["stations"]] == [1, 1, 1, 1] and {s["id"] for s in told["stations"]} == {m["id"] for m in given["modules"]}
+    assert [s["done"] for s in told["modules"]] == [1, 1, 1, 1] and {s["id"] for s in told["modules"]} == {m["id"] for m in given["modules"]}
     log = told["log"]
     assert [s["at"] for s in log["units"][0]["steps"]] == ["Filling", "Stoppering", "Capping", "Inspection"]
     moves = log["shuttles"][0]["moves"]
@@ -87,10 +88,68 @@ def test_a_run_is_told_as_the_agents_runs_are():
     assert told["messages"] == len(log["messages"]) and "log" not in run.told(given, 1, "", env, sim, False)
 
 
-@pytest.mark.parametrize("station", ["RejectingModule", "UnloadingModule"])
-def test_a_rejected_vial_is_not_a_good_one(station):
+def test_a_run_is_told_as_far_as_it_is_while_it_is_computed():
+    given = line()
+    sim, env = controlled(given)
+    step = next(c for c in sim.log if c["what"] == "Stoppering")
+    sim.log = [c for c in sim.log if c["sent"] <= step["sent"]]
+    for ended in ("t1", "ok", "answered"):
+        del step[ended]
+    sim.now = step["t0"] + 1.5
+    told = run.told(given, 1, "", env, sim, True, partial=True)
+    unit, now = told["log"]["units"][0], round(sim.now - sim.came_up, 3)
+    assert told["span"] == now and not told["ok"] and not told["why"] and unit["t1"] is None
+    assert [s["at"] for s in unit["steps"]] == ["Filling", "Stoppering"] and "open" not in unit["steps"][0]
+    assert unit["steps"][1]["open"] and unit["steps"][1]["t1"] - unit["steps"][1]["t0"] == pytest.approx(5.0, abs=2e-3)
+    assert unit["steps"][1]["t1"] > now and "until" not in json.dumps(told)
+    assert next(s for s in told["log"]["moduleSteps"] if s["id"] == "Stoppering")["steps"][0]["open"]
+    assert "ok" not in step                                # the run itself is left as it is
+
+
+def test_a_run_is_told_twice_a_second_and_not_after_its_end():
+    now, said = [100.0], []
+    following = run.Following(lambda: said.append(now[0]), wall=lambda: now[0])
+    for _ in range(8):
+        following()
+        now[0] += 0.25
+    assert said == [100.0, 100.5, 101.0, 101.5]
+    following.end()
+    now[0] += 5
+    following()
+    assert len(said) == 4
+
+
+@pytest.mark.parametrize("follow", [True, False])
+def test_the_service_passes_on_how_far_a_run_is(monkeypatch, follow):
+    import asyncio
+    from modsim.__main__ import Runs, answered
+
+    class Two(Runs):
+        async def one(self, line, seed, log):
+            tell = line["tell"]
+            assert (tell is not None) == follow and Path(line["lab"]).exists()
+            if log and tell:
+                tell({"seed": seed, "partial": True})
+                await asyncio.sleep(0.05)
+            return {"seed": seed}
+
+    async def main():
+        monkeypatch.setattr(lab, "read", lambda *_: {})
+        told = [row async for row in Two(2, "", "").all({}, [1, 2], [1], follow)]
+        assert told == ([{"seed": 1, "partial": True}] if follow else []) + [r for r in told if "partial" not in r]
+        assert sorted(r["seed"] for r in told if "partial" not in r) == [1, 2]
+
+        code = "import sys; seed = sys.stdin.read(); print('{\"partial\": true}'); print('{\"seed\": ' + seed + '}'); print('oh', file=sys.stderr)"
+        process = await asyncio.create_subprocess_exec(sys.executable, "-c", code, **{k: asyncio.subprocess.PIPE for k in ("stdin", "stdout", "stderr")})
+        said: list = []
+        assert await answered(process, b"7", said.append) == ({"seed": 7}, b"oh\n") and said == [{"partial": True}]
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("module", ["RejectingModule", "UnloadingModule"])
+def test_a_rejected_vial_is_not_a_good_one(module):
     given = line(reject=1)
-    sim, env = controlled(given, rejects=station)
+    sim, env = controlled(given, rejects=module)
     told = run.told(given, 1, "", env, sim, True)
     assert told["ok"] and told["rate"] == 0 and told["log"]["units"][0]["rejected"]
     assert {m["to"] for m in told["log"]["messages"]} == {"Controller", "Table", "Loading", "Unloading", *(m["id"] for m in given["modules"])}
@@ -99,8 +158,8 @@ def test_a_rejected_vial_is_not_a_good_one(station):
 def test_what_came_of_a_batch_that_did_not_end():
     given = line(vials=2)
     sim, env = controlled(given)
-    assert run.told(given, 1, "", env, sim, False) | {"stations": []} | {"ok": True, "givenUp": 1, "why": "1 of 2 vials given up"} == \
-        run.told(given, 1, "", env, sim, False) | {"stations": []}
+    assert run.told(given, 1, "", env, sim, False) | {"modules": []} | {"ok": True, "givenUp": 1, "why": "1 of 2 vials given up"} == \
+        run.told(given, 1, "", env, sim, False) | {"modules": []}
     stopped = run.told(given, 1, "the controller stopped", env, sim, False)
     assert not stopped["ok"] and stopped["why"] == "the controller stopped: 1 of 2 vials done" and stopped["rate"] == 0
 
@@ -185,6 +244,18 @@ def test_the_newest_order_with_the_whole_process(monkeypatch):
     submodels[f"{aas}Order0002Process/submodels/ProcessStructures"] = submodels[f"{aas}Order0001Process/submodels/ProcessStructures"] = None
     with pytest.raises(RuntimeError, match="every step"):
         lab.read("http://x", "http://y")
+
+
+def test_what_a_module_uses_up_never_runs_out(monkeypatch):
+    """A capability that takes a stopper waits until the store says there is one (D84); an inspection uses nothing up."""
+    monkeypatch.setattr(describe, "places", lambda env: [])
+    known = {"StopperingModule": ["OccupiedBy", "MaterialAmount"], "InspectionModule": ["OccupiedBy"]}
+    env = {"shells": {}, "modules": {"S": "StopperingModule", "I": "InspectionModule"},
+           "submodels": {f"{describe.AAS}{name}/submodels/Variables": {"submodelElements": [collection("Knowledge", *(collection(v) for v in names))]}
+                         for name, names in known.items()}}
+    store = Store("")
+    run.observe(store, env)
+    assert {s: v for (s, name), v in store.dirty.items() if name == "MaterialAmount"}.keys() == {f"{describe.AAS}StopperingModule"}
 
 
 @pytest.mark.skipif(not (os.environ.get("BT_CONTROLLER") or os.environ.get("BT_CONTROLLER_IMAGE")) or not os.environ.get("MODSIM_LAB"),

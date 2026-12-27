@@ -1246,7 +1246,8 @@ class Describer:
         if asset.capability_description is not None:
             # What the line plans before and after what it offers: serving a unit (Occupying) and letting it go (Releasing).
             from .capabilities import module_control
-            asset.capability_description.CapabilitySet[module_control().id_short] = module_control()
+            control = module_control(sorted({c.at for c in (spec.capabilities or {}).values() if c.at}))
+            asset.capability_description.CapabilitySet[control.id_short] = control
         for item, part in parts.items():
             part.capability_description = described.get(item)
         if self.signal_states and self.written is None:

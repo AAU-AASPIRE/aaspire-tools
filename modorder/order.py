@@ -6,13 +6,17 @@ import random
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from itertools import count
 
-# The life of an order (D56 (1)); Refused and Aborted end it early.
+# The life of an order (D56 (1)); Refused and Aborted end it early. Queued and ChangingOver only where it waits for its turn
+# (D85): then the line is made ready for it, and it is released without being asked for again. Interrupted: nothing of it runs and
+# units are still to be made (D88): the line is brought back, and it goes on, Running again.
 CREATED, PLANNING, CHECKED = "Created", "Planning", "Checked"
+QUEUED, CHANGING = "Queued", "ChangingOver"
 SCHEDULED, RELEASED, RUNNING = "Scheduled", "Released", "Running"
-FINISHED, REFUSED, ABORTED, HELD = "Finished", "Refused", "Aborted", "Held"
+FINISHED, REFUSED, ABORTED, HELD, INTERRUPTED = "Finished", "Refused", "Aborted", "Held", "Interrupted"
 ENDED = (FINISHED, REFUSED, ABORTED)
-ACTIVE = (RELEASED, RUNNING, HELD)
+ACTIVE = (CHANGING, RELEASED, RUNNING, HELD, INTERRUPTED)
 FULFILLED, NOT_FULFILLED = "Fulfilled", "NotFulfilled"
 
 
@@ -151,10 +155,20 @@ class Order:
     late: bool | None = None              # once ended: whether after its due date
     # Its deviations (D66), oldest first: one per task of it that failed, the readiness task's among them: id, state (Open,
     # Approved, Closed), raisedAt, task, concerns; where known unit, node, capability, resource, check, callStatus, error,
-    # message, invocation; once planned its recovery (D66 (5)): process (none where nothing is left to put right), inPlace,
-    # steps, plannedAt, result (Planned, Declined, Running, Succeeded, Failed) and, as it goes, approvedAt, startedAt, endedAt;
-    # closed without a recovery of its own its closure: at, and reason and stillOpen (by a person) or closedWith (a deviation).
+    # message, invocation; once closed its closure: at, and closedWith (what put it right: the id of a recovery) or reason and
+    # stillOpen (a person closed it); in an order from before D88 its own recovery.
     deviations: list[dict] = field(default_factory=list)
+    # How the line was brought back for it (D88, ``recovering``), oldest first: id, requestedAt, units (unit, task, heldBy: where a
+    # person confirmed each to be), leftOut, inPlace, parts (process, unit, steps, result), result (Waiting, Asked, Planning,
+    # Planned, Impossible, Running, Succeeded, Failed, Declined), reasons and, as it goes, plannedAt, approvedAt, startedAt, endedAt.
+    recoveries: list[dict] = field(default_factory=list)
+    # The line it is made on (D85): the line configuration it asks for (its AAS id; none: the line as it stands), its place in
+    # the queue, and what makes the line ready for it (``queueing``): configuration, process, steps, holds (module, material,
+    # amount, unit), forecast (planned with orders still to run before it), plannedAt, result (NotNeeded, Planned, Impossible,
+    # Approved, Running, Succeeded, Failed), reasons and, as it goes, approvedAt, startedAt, endedAt.
+    configuration: str | None = None
+    position: int | None = None
+    changeover: dict = field(default_factory=dict)
 
     @property
     def id_short(self) -> str:
@@ -166,17 +180,38 @@ class Order:
 
     def batches(self) -> list[str]:
         """What its tasks run under on the backend: the order itself, its readiness task's Process AAS (D64 (4)) and those of
-        its deviations' recoveries (D66 (5)), the ones a recovery that failed raised a deviation under among them."""
+        its recoveries' parts (D88), the ones a part that failed raised a deviation under among them."""
         recoveries = [(d.get("recovery") or {}).get("process") for d in self.deviations]
+        recoveries += [p.get("process") for r in self.recoveries for p in r.get("parts") or []]
         recoveries += [p for d in self.deviations if (p := d["task"].split("/tasks/")[0]).startswith(f"{self.id}Recovery")]
-        return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries)]))
+        changeovers = [self.changeover.get("process"), *(d["task"].split("/tasks/")[0] for d in self.of_a_changeover())]
+        return list(dict.fromkeys([self.id, readiness_process(self.id), *filter(None, recoveries), *filter(None, changeovers)]))
 
-    def recovery_process(self) -> str:
-        """The Process AAS of the next recovery planned: of the last one again, where that has not run."""
-        ran = [int(m[1]) for d in self.deviations for p, run in (
-            ((d.get("recovery") or {}).get("process"), (d.get("recovery") or {}).get("startedAt")), (d["task"].split("/tasks/")[0], True))
-            if p and run and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
-        return f"{self.id}Recovery{max(ran, default=0) + 1:02d}Process"
+    def of_a_changeover(self) -> list[dict]:
+        """Its deviations raised while the line was made ready for it (D85)."""
+        return [d for d in self.deviations if d["task"].startswith(f"{self.id}Changeover")]
+
+    def changeover_process(self) -> str:
+        """The Process AAS of the next changeover planned for it: the last one's again where that has not run."""
+        last = self.changeover
+        if last.get("process") and not last.get("startedAt"):
+            return last["process"]
+        taken = [int(m[1]) for p in (last.get("process"), *(d["task"].split("/tasks/")[0] for d in self.of_a_changeover()))
+                 if p and (m := re.fullmatch(re.escape(self.id) + r"Changeover(\d+)Process", p))]
+        return f"{self.id}Changeover{max(taken, default=0) + 1:02d}Process"
+
+    def recovery_processes(self):
+        """The Process AASs of the parts of the next recovery planned: numbers after those that ran; of what was planned and did not
+        run, nothing is kept."""
+        ran = [p.get("process") for r in self.recoveries for p in r.get("parts") or [] if p["result"] != "Planned"]
+        ran += [(d.get("recovery") or {}).get("process") for d in self.deviations] + [d["task"].split("/tasks/")[0] for d in self.deviations]
+        taken = [int(m[1]) for p in ran if p and (m := re.fullmatch(re.escape(self.id) + r"Recovery(\d+)Process", p))]
+        return (f"{self.id}Recovery{n:02d}Process" for n in count(max(taken, default=0) + 1))
+
+    @property
+    def recovery(self) -> dict:
+        """The last recovery of the line for it; empty where there was none."""
+        return self.recoveries[-1] if self.recoveries else {}
 
     def deviation(self, deviation_id: str) -> dict:
         found = next((d for d in self.deviations if d["id"] == deviation_id), None)
@@ -187,23 +222,42 @@ class Order:
     def open_deviations(self) -> list[dict]:
         return [d for d in self.deviations if d["state"] != "Closed"]
 
-    def settled_with(self, deviation: dict, before: str) -> list[dict]:
-        """The other open deviations that a recovery of ``deviation`` started at ``before`` may have put right too: raised
-        before it, about the same unit; where they are about none, about nothing that ``deviation`` does not concern."""
-        return [d for d in self.deviations if d is not deviation and d["state"] == "Open"
-                and instant(d["raisedAt"]) < instant(before) and d.get("unit") == deviation.get("unit")
-                and (d.get("unit") or set(d["concerns"]) <= set(deviation["concerns"]))]
-
     def units(self) -> list[dict]:
         """The order's units: its control recipe's tasks once scheduled, before that the units it will release, their
         index and whether they are sampled (D56 (3))."""
         if self.tasks:
-            return self.tasks
+            return sorted(self.tasks, key=lambda t: t["index"])
         return [{"index": i, "line": 0, "sampled": s} for i, s in enumerate(self.sampling.plan(self.quantity))]
 
     def schedule(self) -> None:
-        """Write the control recipe: a task per unit, Scheduled (4.16 gaps 4 and 9)."""
-        self.tasks = [{**unit, "status": "Scheduled"} for unit in self.units()]
+        """Write the control recipe: a task per unit, Scheduled (4.16 gaps 4 and 9). An order that goes on (D88) keeps what it has."""
+        if not self.begun():
+            self.tasks = [{**unit, "status": "Scheduled"} for unit in self.units()]
+
+    def begun(self) -> int:
+        """How many of its units were begun: the first of its tasks, in that order. What the backend counted, or the store has, where
+        that is more: the backend may have been started again since."""
+        return max(self.progress.get("admitted", 0), sum(bool(t.get("unit")) for t in self.tasks)) if self.tasks else 0
+
+    def to_come(self) -> list[dict]:
+        """The tasks of the units not begun yet."""
+        return self.tasks[self.begun():]
+
+    def batch(self, found: dict) -> int:
+        """Which of its tasks is the first of the backend's batch ``found``: those before it are of the batches before (D88)."""
+        if not any(h["state"] == INTERRUPTED for h in self.history):
+            return 0
+        if found.get("quantity"):
+            return len(self.tasks) - found["quantity"]
+        first = ((found.get("units") or [{}])[0]).get("unit")              # started again since, the backend has no batch
+        return next((i for i, t in enumerate(self.tasks) if first and t.get("unit") == first), self.begun())
+
+    def counted(self, found: dict, first: int) -> dict:
+        """The counts of the backend's batch ``found`` with those of the batches before it, the tasks before ``first``."""
+        before = [t["status"] for t in self.tasks[:first]]
+        return {"admitted": len(before) + found["admitted"], "running": found["running"],
+                "finished": sum(s in ("Finished", "Delivered", "Rejected") for s in before) + found["finished"],
+                "failed": sum(s in ("Failed", "Aborted") for s in before) + found["failed"]}
 
     def mark(self, status: str, only: tuple[str, ...] = ("Scheduled",)) -> None:
         """Move the tasks still in one of ``only`` to ``status``: as far as the backend's counts tell, no further."""
@@ -211,14 +265,37 @@ class Order:
             if task["status"] in only:
                 task["status"] = status
 
-    def follow(self, units: list[dict]) -> None:
-        """What each unit became, from the store (4.16 gap 8): the backend's units in the order it admitted them, each
-        with its unit and task IRIs and its status (Running, or how it ended), onto the control recipe's tasks in turn;
-        and of the ended ones, how many were delivered and how many rejected."""
-        for task, unit in zip(self.tasks, units):
+    def follow(self, units: list[dict], first: int = 0) -> None:
+        """What each unit became, from the store (4.16 gap 8): the units of the backend's batch in the order it admitted them, each
+        with its unit and task IRIs and its status (Running, or how it ended), onto the control recipe's tasks from ``first`` on in
+        turn; and of the ended ones, how many were delivered and how many rejected."""
+        for task, unit in zip(self.tasks[first:], units):
             task.update({k: unit[k] for k in ("unit", "task") if unit.get(k)}, status=unit["status"])
-        ended = [u["status"] for u in units]
+        ended = [t["status"] for t in self.tasks]
         self.progress = {**self.progress, "delivered": ended.count("Delivered"), "rejected": ended.count("Rejected")}
+
+    def sorted_out(self, units: list[dict], about: set[str], first: int) -> None:
+        """The backend's batch, from task ``first`` on, was stopped or ended early (D88): what became of each unit that did not end. One
+        that had come to its end, but for its release, is done. One that still waits where units come from was not begun, nor was one
+        that was stopped and left nothing in question (its task is none of ``about``): such a unit is made when the order goes on, after the
+        others. Any other that was under way is not finished: Aborted."""
+        now_, begun, to_come = {u["unit"]: u for u in units}, self.tasks[:first], []
+        for i, task in enumerate(self.tasks[first:], first):
+            unit, under_way = now_.get(task.get("unit")) or {}, task["status"] in ("Released", "Running")
+            stopped = task["status"] == "Running" and bool(task.get("task"))
+            if under_way and unit.get("placed"):
+                task["status"] = unit["placed"]
+            elif i >= self.begun() or unit.get("waiting") or (stopped and task["task"] not in about):
+                to_come.append({k: v for k, v in task.items() if k not in ("unit", "task")} | {"status": "Scheduled"})
+                continue
+            elif under_way:
+                task["status"] = "Aborted"
+            begun.append(task)
+        self.tasks = [*begun, *to_come]
+        failed = sum(t["status"] in ("Failed", "Aborted") for t in begun)
+        self.progress |= {"admitted": len(begun), "running": 0, "failed": failed, "finished": len(begun) - failed}
+        if "delivered" in self.progress:
+            self.progress |= {k.lower(): sum(t["status"] == k for t in begun) for k in ("Delivered", "Rejected")}
 
     def judge(self, at: str | None = None) -> None:
         """Whether the order, now ended, fulfilled its goal (4.16 gap 6), why not (into its reasons), and whether it was
@@ -227,6 +304,8 @@ class Order:
         why = []                          # an aborted order says why where it was aborted
         if p.get("failed"):
             why.append(f"{p['failed']} unit(s) failed: their trees did not end")
+        if self.state != ABORTED and (ended := p.get("finished", 0) + p.get("failed", 0)) < self.quantity:
+            why.append(f"stopped after {ended} of {self.quantity} units")
         known = "delivered" in p
         if self.goal.target == "GoodUnits":
             if not known:
@@ -257,7 +336,7 @@ class Order:
         return cls(**data)
 
 
-REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal"}   # no nests (D57)
+REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal", "configuration"}   # no nests (D57)
 
 
 def requested(number: int, order_id: str, request: dict) -> Order:
@@ -271,7 +350,7 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     quantity = request.get("quantity")
     if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
         problems.append("quantity: a whole number, at least 1")
-    for name in ("line", "process", "due"):
+    for name in ("line", "process", "due", "configuration"):
         if request.get(name) is not None and not isinstance(request[name], str):
             problems.append(f"{name}: a string")
     for name in ("priority", "instances"):
@@ -295,7 +374,7 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     if problems:
         raise OrderError(400, problems)
     order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling, goal=goal,
-                  **{k: request.get(k) for k in ("line", "process", "due")},
+                  **{k: request.get(k) or None for k in ("line", "process", "due", "configuration")},
                   priority=request.get("priority", 0), instances=request.get("instances", 0))
     order.move(CREATED)
     return order

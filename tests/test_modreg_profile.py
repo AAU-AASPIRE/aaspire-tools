@@ -807,6 +807,10 @@ def test_the_module_publishes_whom_it_serves_and_the_line_plans_occupying_it():
         assert at(sent, "ValueReference")["value"]["keys"][-1]["value"] == "Task"        # the task, as its IRI (D50)
         assert not sent.get("supplementalSemanticIds")                                # no uuid conversion
         assert at(call, "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"
+    # released once the shuttle has left the point the vial is filled at (D86)
+    *_, left = children(at(control, "Releasing", "CapabilityRelations", "ConditionSet", "Pre"))
+    assert left["displayName"][0]["text"] == "Not" and '"Fill"' in json.dumps(left) and '"Shuttle"' in json.dumps(left)
+    assert "left" not in json.dumps(at(control, "Occupying"))
     filling = at(submodel(env, "CapabilityDescription"), "OfferedCapabilities", "Filling", "CapabilityRelations")
     serves = [t for t in children(at(filling, "ConditionSet", "Invariant")) if t["description"][0]["text"] == "Serves the task"]
     assert serves and at(filling, "SkillInvocation", "ErrorCode")["value"]["keys"][-1]["value"] == "ErrorID"

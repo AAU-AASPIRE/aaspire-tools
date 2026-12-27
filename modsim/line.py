@@ -89,6 +89,7 @@ def handler(env: dict, store: Store):
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        wbufsize = 1 << 16                            # an answer goes out whole, not its head first
 
         def log_message(self, *args):
             pass
@@ -143,20 +144,20 @@ class Line:
         self.landing, self.reject = line.get("landing", False), line.get("reject", 0)
         motion = {**simulate.MOTION, **line.get("motion", {})}
         self.motion = motion
-        self.stations = {name: {"holder": None, "waiting": []} for name in [*env["modules"].values(), *env["ends"]]}
+        self.modules = {name: {"holder": None, "waiting": []} for name in [*env["modules"].values(), *env["ends"]]}
         self.steps, self.made, self.chance = {}, {}, {}
         for m in line["modules"]:
             name, agent = env["modules"][m["id"]], simulate._agent(m["id"])
             self.steps[name], self.made[name] = m, 0
             self.chance[name] = {what: streams(f"{agent} {what}") for what in ("time", "verdict")}
-        for name in self.stations:
+        for name in self.modules:
             self.observed(name)
 
         laid = lay_out(Layout(simulate.COLUMNS, simulate.ROWS, frozenset()),
                        {**simulate.ENDS, **{m["id"]: tuple(m["dock"]) for m in line["modules"]}}, line["shuttles"])
         if laid.left_out:
             raise ValueError("; ".join(f"{name}: {why}" for name, why in laid.left_out.items()))
-        self.docks, self.problems = laid.spec["stations"], list(laid.problems)
+        self.docks, self.problems = laid.spec["docks"], list(laid.problems)
         poses = {k + 1: (x / 1000, y / 1000, 0.0) for k, (x, y) in enumerate(standing(laid.spec)[:line["shuttles"]])}
         self.driver = simulate._driver(Layout(simulate.COLUMNS, simulate.ROWS, frozenset()), poses, motion)
         self.table = PlanarController(self.driver, sorted(poses), clock=lambda: self.now, cascade=False,
@@ -186,7 +187,7 @@ class Line:
     # --- what the DMP observes -------------------------------------------------------------------
 
     def observed(self, name: str) -> None:
-        self.store.observe(describe.AAS + name, "OccupiedBy", self.stations[name]["holder"])
+        self.store.observe(describe.AAS + name, "OccupiedBy", self.modules[name]["holder"])
         self.store.observe(describe.AAS + name, "PackMLState", SEM + "PackMLIdle")
         self.store.observe(describe.AAS + name, "UnitMode", SEM + "ProductionMode")
 
@@ -271,7 +272,7 @@ class Line:
             if name.startswith("PlanarShuttle"):
                 self.shuttle(int(name[13:]), skill, session, given, end)
             else:
-                self.station(name, skill, session, given, end, entry)
+                self.module(name, skill, session, given, end, entry)
         self.at(self.now + delay / 2, begin)
 
     def result(self, name, skill, given, ok, outputs) -> dict:
@@ -309,23 +310,23 @@ class Line:
         extra = {"Outcome": 0, "ProductID": given.get("ProductID")} if skill == "MoveToPosition" else {}
         self.running.append((shuttle.skills[skill], lambda ok, error: end(ok, error, **extra)))
 
-    def station(self, name, skill, session, given, end, entry) -> None:
-        station = self.stations[name]
+    def module(self, name, skill, session, given, end, entry) -> None:
+        held = self.modules[name]
         if skill == "Occupy":
-            if station["holder"] in (None, session):
-                station["holder"] = session
+            if held["holder"] in (None, session):
+                held["holder"] = session
                 self.observed(name)
                 return end(True)
-            return station["waiting"].append((session, end))
-        if station["holder"] != session:
+            return held["waiting"].append((session, end))
+        if held["holder"] != session:
             return end(False, "not its occupant")
         if skill == "Release":
-            station["holder"] = None
+            held["holder"] = None
             self.observed(name)
             end(True)
-            if station["waiting"]:
-                session, end = station["waiting"].pop(0)
-                station["holder"] = session
+            if held["waiting"]:
+                session, end = held["waiting"].pop(0)
+                held["holder"] = session
                 self.observed(name)
                 end(True)
             return
@@ -345,11 +346,12 @@ class Line:
             seconds = self.line.get("load" if name == "LoadingModule" else "unload", 2)
             if skill == "Loading":
                 outputs = {"Outcome": 1}
-        self.at(self.now + seconds, lambda: end(True, **outputs))
+        entry["until"] = self.now + seconds
+        self.at(entry["until"], lambda: end(True, **outputs))
 
 
-def serve(listener: socket.socket, line: Line, broke: list) -> None:
-    """The controller's exchanges, one after the other, until it hangs up."""
+def serve(listener: socket.socket, line: Line, broke: list, each=None) -> None:
+    """The controller's exchanges, one after the other, until it hangs up; ``each``: called after every one."""
     peer, _ = listener.accept()
     peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     line.hello()
@@ -367,6 +369,8 @@ def serve(listener: socket.socket, line: Line, broke: list) -> None:
                     answers = line.go_on((message["until"] - START_NS) / 1e9 + came_up)
                 stream.write(json.dumps({"now": ns(line.now), "answers": answers}, separators=(",", ":")) + "\n")
                 stream.flush()
+                if each:
+                    each()
     except Exception as e:                                # noqa: BLE001  (told by the run)
         log.exception("the line broke")
         broke.append(e)

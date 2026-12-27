@@ -15,7 +15,7 @@ from aas_model.constants import ORDER_ASSET_TYPE
 from modorder.aas import order_environment, read_order
 from modorder.backends import PROCESS_INFORMATION, PROCESS_STRUCTURE, PROCESS_STRUCTURES, BtController, Checked, StoreUnits
 from modorder.manager import Manager
-from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, REFUSED, RUNNING, SCHEDULED, Goal, OrderError, Sampling,
+from modorder.order import (ABORTED, CHECKED, CREATED, FINISHED, HELD, INTERRUPTED, REFUSED, RUNNING, SCHEDULED, Goal, OrderError, Sampling,
                             requested)
 from modorder.planning import BESIDE, Planned, Planner, on_line
 from modorder.service import serve
@@ -121,6 +121,23 @@ def aas():
 
 def order(**given):
     return requested(1, "https://smartproductionlab.aau.dk/aas/Order0001", {"product": PRODUCT, "quantity": 3, **given})
+
+
+def test_the_line_is_read_without_the_orders_submodels():
+    """What reading the line costs grows with the line, not with the orders ever made: a submodel is asked for by its id,
+    once, and none of a Process AAS; one the server no longer has is left out."""
+    from modorder.planning import line_environments
+    aas = FakeAas()
+    aas.add(PRODUCT, {"id": "urn:shared"}, {"id": "urn:of-the-product"})
+    aas.add(LINE, {"id": "urn:shared"}, {"id": "urn:gone"})
+    process(aas)
+    del aas.submodels["urn:gone"]
+    asked, get, listing = [], aas.get, aas.listing
+    aas.get = lambda path, query=None: asked.append(path) or get(path, query)
+    aas.listing = lambda kind, query=None: listing(kind, query) if kind == "shells" else pytest.fail("every submodel is read")
+    assert {e["assetAdministrationShells"][0]["id"]: [sm["id"] for sm in e["submodels"]] for e in line_environments(aas)} == {
+        PRODUCT: ["urn:shared", "urn:of-the-product"], LINE: ["urn:shared"]}
+    assert sorted(asked) == sorted(f"submodels/{b64(k)}" for k in ("urn:shared", "urn:of-the-product", "urn:gone"))
 
 
 # The order's goal and its judgement (4.16 gap 6).
@@ -231,6 +248,8 @@ class FakeController(BaseHTTPRequestHandler):
         self.calls.append((self.path, body))
         if self.path == "/operations/Reset":
             self.state.update(state="RESETTING")
+        if self.path == "/operations/Clear":
+            self.state.update(state="STOPPED")
         if self.path == "/operations/Start":
             self.state.update(state="EXECUTE", batch={"quantity": body["Quantity"], "admitted": 1, "running": 1,
                                                       "succeeded": 0, "failed": 0})
@@ -249,6 +268,12 @@ def controller():
     server.shutdown()
 
 
+def test_a_controller_that_aborted_is_cleared_before_the_next_start(aas, controller):
+    FakeController.state = {"state": "ABORTED", "batch": {}}
+    BtController(controller, aas).run_task(PROCESS)
+    assert [p for p, _ in FakeController.calls] == ["/operations/Clear", "/operations/Reset", "/operations/Start"]
+
+
 def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
     backend = BtController(controller, aas)
     o = order(instances=2)
@@ -260,7 +285,7 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
     assert backend.progress(o)["admitted"] == 1 and not backend.progress(o)["done"]
     FakeController.state.update(state="COMPLETE", batch={"admitted": 3, "running": 0, "succeeded": 2, "failed": 1})
     assert backend.progress(o) | {} == {"state": "COMPLETE", "admitted": 3, "running": 0, "finished": 2, "failed": 1,
-                                        "done": True, "aborted": False}
+                                        "done": True, "aborted": False, "why_closed": None, "quantity": None}
     unlimited = order()                       # instances 0: all at once, the whole quantity to bt-controller
     unlimited.process = PROCESS
     FakeController.state.update(state="IDLE")
@@ -269,6 +294,14 @@ def test_an_order_is_started_on_bt_controller_as_one_batch(aas, controller):
     FakeController.state.update(state="EXECUTE")
     with pytest.raises(RuntimeError, match="not IDLE"):
         backend.submit(o, o.units())
+
+
+def test_a_task_the_controller_lost_has_failed(aas, controller):
+    backend = BtController(controller, aas)
+    backend.run_task(PROCESS)
+    assert backend.task_state() == "running"
+    FakeController.state.update(state="IDLE", batch={})             # started again: it knows of no batch
+    assert [backend.task_state() for _ in range(5)] == ["running"] * 4 + ["failed"]
 
 
 # What each unit became, from the state store (4.16 gap 8): the journal and the state, faked here.
@@ -343,6 +376,9 @@ class FakeBackend:
 
     def abort(self, order):
         self.calls.append("abort")
+
+    def at_rest(self):
+        return self.now["state"] != "EXECUTE"
 
     def deviations(self, batches):
         self.asked.append(batches)
@@ -499,6 +535,73 @@ def test_an_order_whose_line_is_not_up_runs_the_readiness_task_first(aas, monkey
     assert any("are up" in h.get("note", "") for h in o.history)
 
 
+def test_an_order_aborted_while_its_resources_come_up_is_not_begun_after_that(aas, monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    backend = FakeBackend()
+    m = Manager(aas, backend, ReadyPlanner(aas, _readiness_planned("https://smartproductionlab.aau.dk/aas/Order0001")))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    m.release(1)
+    o = m.abort(1)
+    assert o.state == ABORTED and backend.calls[-1] == "abort"               # the readiness task ends too
+    backend.task = "done"
+    assert m.poll() == [] and o.state == ABORTED and backend.submitted == []
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_an_abort_while_a_release_plans_begins_nothing(aas, monkeypatch, ready):
+    import threading
+
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    planning, go_on = threading.Event(), threading.Event()
+
+    class Slow(ReadyPlanner):
+        def readiness(self, order, envs, states):
+            planning.set()
+            assert go_on.wait(10)
+            return super().readiness(order, envs, states)
+    backend = FakeBackend()
+    m = Manager(aas, backend, Slow(aas, _readiness_planned("https://smartproductionlab.aau.dk/aas/Order0001") if ready else None))
+    m.submit({"product": PRODUCT, "quantity": 2})
+    m.check(1)
+    refused = []
+
+    def release():
+        try:
+            m.release(1)
+        except OrderError as e:
+            refused.append((e.status, str(e)))
+    releasing = threading.Thread(target=release)
+    releasing.start()
+    assert planning.wait(10)
+    aborting = threading.Thread(target=m.abort, args=(1,))
+    aborting.start()                                                         # it waits for the release to let go
+    while not m.called_off:
+        pass
+    go_on.set()
+    releasing.join(10)
+    aborting.join(10)
+    assert refused and refused[0][0] == 409 and "aborted while" in refused[0][1]
+    assert backend.calls == [] and backend.submitted == []                   # no resource was commanded, no unit handed over
+    assert m.get(1).state == ABORTED and not m.called_off and not m.preparing
+
+
+def test_an_order_stopped_early_is_interrupted_and_says_which_units_are_still_to_be_made(aas):
+    backend = FakeBackend()
+    m = Manager(aas, backend, FakePlanner(aas))
+    m.submit({"product": PRODUCT, "quantity": 4})
+    m.check(1)
+    m.release(1)
+    backend.now = {"state": "COMPLETE", "admitted": 3, "running": 0, "finished": 3, "failed": 0, "done": True, "aborted": False}
+    o = m.poll()[0]
+    assert o.state == INTERRUPTED and "1 unit(s) still to be made" in o.history[-1]["note"]            # D88: it can go on
+    assert [t["status"] for t in o.tasks] == ["Finished"] * 3 + ["Scheduled"]
+    m.abort(1)
+    assert o.state == ABORTED and o.outcome == "NotFulfilled" and o.tasks[-1]["status"] == "Aborted" and backend.calls == []
+
+
 def test_a_readiness_task_that_fails_leaves_the_order_checked(aas, monkeypatch):
     import modorder.manager as manager
     monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
@@ -510,6 +613,8 @@ def test_a_readiness_task_that_fails_leaves_the_order_checked(aas, monkeypatch):
     backend.task = "failed"
     o = m.poll()[0]
     assert o.state == CHECKED and backend.submitted == [] and o.tasks == [] and "readiness task" in o.reasons[-1]
+    m.release(1)
+    assert o.reasons == []                                                     # not said of the next try
 
 
 def test_a_resource_the_line_cannot_start_refuses_the_release(aas, monkeypatch):
@@ -696,10 +801,11 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     from pathlib import Path
     from aas_model.constants import BATCH_ASSET_TYPE, PROCESS_ASSET_TYPE
     from aas_model.id_injector import inject_ids
-    from aas_model.resource_instances.nests import NESTS, input_nest
+    from aas_model.resource_instances.nests import NESTS, input_nest, reject_bin
     from aas_model.resource_instances.modules.capping_module import capping_module
     from aas_model.resource_instances.modules.inspection_module import inspection_module
     from aas_model.resource_instances.modules.loading_module import loading_module
+    from aas_model.resource_instances.modules.rejecting_module import rejecting_module
     from aas_model.resource_instances.modules.stoppering_module import stoppering_module
     from aas_model.resource_instances.modules.unloading_module import unloading_module
     from aas_model.resource_instances.systems.planar_table import planar_table
@@ -712,7 +818,7 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     for env in [json.loads(p.read_text(encoding="utf-8")) for p in sorted(examples.glob("*.json"))]:
         server.publish(env)               # with the examples' batch and Process AAS, which planning leaves out
     for make in (planar_table, planar_shuttle_1, unloading_module, *NESTS, stoppering_module, capping_module,
-                 inspection_module, loading_module):
+                 inspection_module, loading_module, rejecting_module, reject_bin):       # one the inspection fails needs both
         asset = make()
         inject_ids(asset)
         server.publish(model.environment(asset))
@@ -729,14 +835,25 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
     shell = server.shells[o.process]
     held = [server.submodels[r["keys"][0]["value"]] for r in shell["submodels"]]
     graph = read_graph({"assetAdministrationShells": [shell], "submodels": held}).graphs[0]
+    # What one unit takes of the modules' materials (D84), read for the roles as they are planned.
+    from aas_model import part_instances
+    from modorder import stock
+    from modorder.planning import line_environments, merged
+    from modplan.execution import read
+    if hasattr(part_instances, "LOT_FACTORIES"):
+        envs = line_environments(server)
+        vial = next(e for e in envs if e["assetAdministrationShells"][0]["id"] == PRODUCT)
+        needed = stock.needs([graph], read(merged(envs)), envs, o.eligibility["roles"], vial, m.planner._load()[2].requirement)
+        assert {(n.role, n.amount, n.unit) for n in needed} == {
+            ("FillingModule", 2.0, "mL"), ("StopperingModule", 1.0, "piece"), ("CappingModule", 1.0, "piece")}
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
     assert refines == {"Filling", "Stoppering", "Capping", "Inspection"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
-    # The cheapest plan (D58): one move to each module, none there and back; one move and one Rejecting for whichever
-    # outcome rejects the unit (D77 (1)).
+    # The cheapest plan (D58): one move to each module, none there and back; for each outcome that rejects the unit
+    # a move and a Rejecting of its own (D77 (1)).
     moves = sorted(p.rsplit("/", 1)[-1] for p in graph.processes if p.rsplit("/", 1)[-1].startswith("MoveToPosition"))
-    assert len(moves) == 6 + 1
-    assert [n.join for p, n in graph.processes.items() if p.rsplit("/", 1)[-1].startswith("Rejecting")] == ["Any"]
+    assert len(moves) == 6 + 2
+    assert [n.join for p, n in graph.processes.items() if p.rsplit("/", 1)[-1].startswith("Rejecting")] == [None, None]
     assert not [s for s in server.shells.values()
                 if (s.get("assetInformation") or {}).get("assetType") == BATCH_ASSET_TYPE and s["id"] == o.process]
     assert (shell.get("assetInformation") or {}).get("assetType") == PROCESS_ASSET_TYPE
@@ -769,3 +886,25 @@ def test_the_line_s_durations_are_learned_once_when_an_order_ends(aas):
     assert learned.wait(5) and m.get(1).state == FINISHED
     m.poll()
     assert calls == [1]
+
+
+def test_one_order_is_planned_at_a_time():
+    import threading
+    import time
+
+    from modorder import planning
+    inside, most = [], []
+
+    @planning.alone
+    def plan():
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.01)
+        inside.pop()
+    threads = [threading.Thread(target=plan) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert most == [1] * 4
+    assert all(hasattr(f, "__wrapped__") for f in (planning.Planner.plan, planning.plan_task))

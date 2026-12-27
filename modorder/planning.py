@@ -18,10 +18,15 @@ unified-planning and its engines: it depends on aaspire-tools, so aaspire-tools 
 from __future__ import annotations
 
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from functools import wraps
 from pathlib import Path
 
-from aas_model.constants import BASE_URL, BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE
+from aas_model.constants import (BASE_URL, BATCH_ASSET_TYPE, LINE_CONFIGURATION_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE,
+                                 TASK_ASSET_TYPE)
+from modreg.service import b64
 
 from . import eligibility
 from .aas import order_environment
@@ -30,6 +35,18 @@ from .order import Order, readiness_process
 LAB = "https://smartproductionlab.aau.dk/semantics/"
 BESIDE = Path(__file__).resolve().parents[2] / "pddl-planner"
 LINE = f"{BASE_URL}/aas/AAUFillingLine"          # the lab's line, where an order names none
+READ_AT_ONCE = 4                                 # submodels asked of the AAS server at the same time
+PLANNING = threading.RLock()
+
+
+def alone(planning):
+    """One planning at a time: unified-planning keeps the names of a problem for the whole process, so two at once mix them up and
+    one of them is refused with a KeyError (Order0089, placed while Order0088 was planned)."""
+    @wraps(planning)
+    def one(*args, **more):
+        with PLANNING:
+            return planning(*args, **more)
+    return one
 
 
 @dataclass
@@ -43,18 +60,22 @@ class Planned:
     steps: list[str] = field(default_factory=list)      # a recovery's (D66 (5)), for the person who approves it
 
 
+# What an order, a task or a configuration says is no part of the line it is about.
+NOT_THE_LINE = (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, TASK_ASSET_TYPE, LINE_CONFIGURATION_TYPE)
+
+
 def line_environments(aas) -> list[dict]:
     """One AAS environment per shell on the server, without the orders and the Process AASs (what is planned on is the
-    line, its products and nests)."""
-    submodels = {sm["id"]: sm for sm in aas.listing("submodels")}
-    envs = []
-    for shell in aas.listing("shells"):
-        if (shell.get("assetInformation") or {}).get("assetType") in (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE):
-            continue
-        held = [submodels[k] for ref in shell.get("submodels") or []
-                if (k := (ref.get("keys") or [{}])[0].get("value")) in submodels]
-        envs.append({"assetAdministrationShells": [shell], "submodels": held, "conceptDescriptions": []})
-    return envs
+    line, its products and nests). Only the submodels of these are read, each by its id: the server's listing has the
+    orders' and their processes' too, more with every order (26 Dec: 10 to 16 s on the lab, this 1 to 2 s)."""
+    shells = [shell for shell in aas.listing("shells")
+              if (shell.get("assetInformation") or {}).get("assetType") not in NOT_THE_LINE]
+    names = [[k for ref in shell.get("submodels") or [] if (k := (ref.get("keys") or [{}])[0].get("value"))] for shell in shells]
+    ids = list(dict.fromkeys(k for held in names for k in held))
+    with ThreadPoolExecutor(READ_AT_ONCE) as pool:
+        found = dict(zip(ids, pool.map(lambda k: aas.get(f"submodels/{b64(k)}"), ids)))
+    return [{"assetAdministrationShells": [shell], "submodels": [found[k] for k in held if found[k]], "conceptDescriptions": []}
+            for shell, held in zip(shells, names)]
 
 
 CATALOG = f"{BASE_URL}/aas/types/"          # the type AASs (D39)
@@ -165,15 +186,37 @@ class Planner:
         """The readiness task an order needs before it runs (D64 (4)): ``_readiness``."""
         return _readiness(self, order, envs, states)
 
-    def unresolved(self, deviation: dict, envs: list[dict], states: dict[str, dict], unit: dict[str, str]):
-        """What of a deviation is not in order (D66 (5)): ``recovery.unresolved``."""
-        from . import recovery
-        return recovery.unresolved(deviation, envs, states, unit)
+    def stocked(self, order: Order, envs: list[dict], process: dict, roles: dict[str, list[str]], store):
+        """Whether the modules hold what the order uses up, and which may make it with what they are loaded with (D84):
+        ``stock.check``. RuntimeError where the store does not answer."""
+        from modplan.execution import read, read_graph
 
-    def recovery(self, order: Order, envs, states, unit, left, process_id: str, in_place: bool = False) -> "Planned":
-        """The task that puts right what a deviation leaves (D66 (5)): ``recovery.plan``."""
-        from . import recovery
-        return recovery.plan(self, order, envs, states, unit, left, process_id, in_place)
+        from . import stock
+        product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
+        if product is None:
+            return stock.Stocked(reasons=[f"the AAS server has no product AAS {order.product}"], roles=roles)
+        try:
+            _, goal, problem = self._load()
+            needed = stock.needs(read_graph(process).graphs, read(merged(envs)), envs, roles, product, problem.requirement)
+            named = goal.materials(product)
+        except Exception as e:  # noqa: BLE001 - as in plan: what cannot be read stops the order, and why is said
+            return stock.Stocked(reasons=[f"what the order uses up: {type(e).__name__}: {e}"], roles=roles)
+        return stock.check(order.quantity, needed, roles, envs, named, store)
+
+    def wanted(self, order: Order, envs: list[dict], process: dict, roles: dict[str, list[str]], now):
+        """What the modules are to hold for the order (D85): ``changeover.wanted_by``."""
+        from . import changeover
+        return changeover.wanted_by(self, order, envs, process, roles, now)
+
+    def changeover(self, order: Order, envs, states, lot_states, now, layout, holds, process_id: str) -> "Planned":
+        """The task that makes the line ready for the order (D85): ``changeover.plan``."""
+        from . import changeover
+        return changeover.plan(self, order, envs, states, lot_states, now, layout, holds, process_id)
+
+    def recovery(self, order: Order, envs: list[dict]):
+        """The line of the order, to be brought back to where an order starts from (D88): ``recovery.Line``."""
+        from .recovery import Line
+        return Line(self, order, envs)
 
     def skeleton(self, order: Order, process_id: str, product: dict, steps) -> dict:
         """The Process AAS before planning: ProcessInformation, Validation, and a process per step, refining it."""
@@ -242,6 +285,7 @@ class Planner:
             return Planned(reasons=[f"matching {process['assetAdministrationShells'][0]['id']}: {type(e).__name__}: {e}"])
         return found
 
+    @alone
     def plan(self, order: Order, envs: list[dict], process_id: str) -> Planned:
         found = Planned()
         product = next((e for e in envs if e["assetAdministrationShells"][0]["id"] == order.product), None)
@@ -298,6 +342,13 @@ def resource_states(store, resources: list[str]) -> dict[str, dict]:
     return found
 
 
+def to_bring_up(reading, states: dict[str, dict]) -> list[str]:
+    """What the line can command (it offers the PackML commands: its Resetting) and that stands still by the store's
+    ``states``: not in Execute, and not in Maintenance, where it was taken on purpose (D64 (7))."""
+    return sorted(r for r in {c.aas for c in reading.capabilities if c.meaning == RESETTING}
+                  if (states.get(r) or {}).get("mode") != MAINTENANCE and (states.get(r) or {}).get("state") not in (EXECUTE, None))
+
+
 def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) -> Planned | None:
     """The readiness task of ``order`` on the line ``envs`` (its instances, as ``on_line`` keeps them), given the store's
     ``states``: None where every resource the line can command is running; a Planned with reasons where one it cannot
@@ -324,8 +375,8 @@ def _readiness(self, order: Order, envs: list[dict], states: dict[str, dict]) ->
         return Planned(reasons=[f"{', '.join(stuck)}: the line cannot start it (it offers no PackML commands); "
                                 f"start it at the machine"])
     assumed = _not_as_assumed(reading, states)
-    goal = [r for r in commandable if (states.get(r) or {}).get("mode") != MAINTENANCE
-            and ((states.get(r) or {}).get("state") not in (EXECUTE, None) or r in assumed)]
+    goal = sorted({*to_bring_up(reading, states), *(r for r in commandable if r in assumed
+                                                    and (states.get(r) or {}).get("mode") != MAINTENANCE)})
     if not goal:
         return None
     task_id = f"{order.id}Readiness"
@@ -369,11 +420,13 @@ def _not_as_assumed(reading, states: dict[str, dict]) -> dict[str, list[tuple[st
 
 
 def _plan_readiness(self, order, product, envs, goal, states, task_id, process_id, assumed=None):
-    """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none."""
+    """The readiness plan for ``goal``, exported, with its task AAS's environment; None where the planner finds none. Planned
+    resource by resource: a search over all of them at once tries their steps in every order (the table and six shuttles
+    Aborted: none found in ten minutes), and the graph runs them side by side all the same."""
     from aas_model.task_template import readiness_task
     return plan_task(self, product, envs, states, readiness_task(
         task_id, task_id.rsplit("/", 1)[-1], goal, [(r, *a) for r in goal for a in (assumed or {}).get(r, ())]),
-                     task_skeleton(process_id, task_id, order.line or self.line))
+                     task_skeleton(process_id, task_id, order.line or self.line), goal_by_goal=True)
 
 
 def _typed(value: str, kind: str | None):
@@ -384,10 +437,14 @@ def _typed(value: str, kind: str | None):
     return value == "true" if kind == "boolean" else value
 
 
-def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, without: set | None = None):
+@alone
+def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | None = None, goal_by_goal: bool = False,
+              changeover: bool = False, recovering: bool = False, on_request: bool = False):
     """The plan of ``task`` (a Task AAS) from the store's ``states``, exported into ``skeleton``, with the task AAS's
     environment; None where the planner finds none. ``unit``: what the store has of the unit the task is about, where
-    it is about one; ``without``: names of capabilities it is not to use."""
+    it is about one; ``goal_by_goal``: its goals reached one after another, not all in one search; ``changeover``: planned with
+    what sets the line up between orders (D85), and nothing else; ``recovering``: also with what brings the line back after a
+    fault (D88), and ``on_request`` with what is done only where somebody asks for it."""
     from aas_model.id_injector import inject_ids
     from modplan.execution import read
     from modreg.model import environment
@@ -416,10 +473,11 @@ def plan_task(self, product, envs, states, task, skeleton: dict, unit: dict | No
         for p, k in (("PackMLState", "state"), ("UnitMode", "mode")):
             if s.get(k):
                 initial.setdefault((r, f"{LAB}{p}"), s[k])
-    offered = [c for c in reading.capabilities if problem.planned_with(c) and c.path.rsplit("/", 1)[-1] not in (without or ())]
+    offered = (problem.sets_up(reading.capabilities) if changeover else problem.recovers(reading.capabilities, on_request) if recovering
+               else [c for c in reading.capabilities if problem.planned_with(c)])
     compiled = problem.compile_problem(reading, line, product, initial, capabilities=offered, batch=task_id)
     try:
-        plan = export.solve_plan(problem.cheapest(compiled), self.engine)
+        plan = (export.solve_goal_by_goal if goal_by_goal else export.solve_plan)(problem.cheapest(compiled), self.engine)
     except ValueError:
         return None
     exported = export.export(compiled, plan, line, reading, skeleton)

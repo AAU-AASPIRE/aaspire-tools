@@ -7,4 +7,8 @@ them: bt-controller (``modorder.backends``), the agents of AAS-MAS later. The or
 graph its units go through, is planned for it from the product's Bill of Process and the order's nests
 (``modorder.planning``). What an MES does at level 3 of ISA-95 for one line, kept small: product definition,
 dispatching, tracking.
+
+Orders can wait in a queue (``modorder.queueing``, plan D85). What the line needs before each of them, modules at other places or
+filled up again, is planned as a task of an operator (``modorder.changeover``) from what the orders before it leave; where the
+modules are and what they hold is read and entered in ``modorder.modules``.
 """

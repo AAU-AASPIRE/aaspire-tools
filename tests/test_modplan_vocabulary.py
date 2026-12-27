@@ -44,6 +44,14 @@ def test_every_constraint_is_about_the_capabilitys_own_properties(vocabulary):
                 assert lineage & vocabulary.characterizes(named), f"{name}: {named}"
 
 
+def test_what_is_set_up_between_orders_is_marked():
+    """D88: a recovery brings a resource back to the values it starts with, but not these (``lab:setUp``)."""
+    from modplan.execution.vocabulary import Vocabulary as Execution
+    execution = Execution.default()
+    assert all(execution.is_set_up(f"{LAB}{p}") for p in ("MountedAt", "Material", "MaterialAmount"))
+    assert not any(execution.is_set_up(f"{LAB}{p}") for p in ("Occupancy", "PackMLState", "UnitMode", "Unknown"))
+
+
 def test_the_products_state_and_what_a_result_needs(vocabulary):
     assert all(vocabulary.product(p) for p in ("ContentVolume", "Weighed", "Stoppered", "Capped", "Inspected"))
     assert not any(vocabulary.product(p) for p in ("Position", "Referenced", "Tared", "Weight", "FillVolume"))
