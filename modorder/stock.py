@@ -4,9 +4,12 @@ it is checked, where it is a warning: what is loaded can change until then.
 What one unit takes is what the capabilities say that fill the roles of its planned graph (``needs``): the
 ``lab:MaterialAmount`` a call uses up when it starts. ``check`` compares it with what the state store has of the modules: a
 material of the product's bill of material (the one its process uses there, where it says so), from a lot that is released and
-not expired, and enough of it for the whole order at the worst: quantity x (amount + the error the capability states) and the
-reserve the module states of its load. A module loaded with anything else does not make this order (its role goes to the others). A line whose capabilities use nothing
+not expired, and enough of it for the whole order: quantity x (amount + the error the capability states), nothing in reserve. A
+module loaded with anything else does not make this order (its role goes to the others). A line whose capabilities use nothing
 up needs nothing. The empty containers are such a material too, the loading module's (D89).
+
+A module is filled up between orders only, so what fits into it (its load's Capacity) is the most an order can take: a larger one
+is refused when it is checked.
 """
 from __future__ import annotations
 
@@ -33,16 +36,18 @@ class Need:
     amount: float
     error: float = 0.0                          # how much more it may take
     unit: str = ""
-    reserve: float = 0.0                        # what is to be in it beyond that before an order (its load's Reserve): what drops or jams
+    capacity: float | None = None               # the most that fits in (its load's Capacity); None where nobody has said
     material: str | None = None                 # the part the product's process uses here; None where it does not say
 
 
 @dataclass
 class Stocked:
-    """What stops the order now, what to know, and the instances that may fill each role with what they are loaded with."""
+    """What stops the order now, what to know, and the instances that may fill each role with what they are loaded with;
+    ``never``: what stops it however they are loaded."""
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     roles: dict[str, list[str]] = field(default_factory=dict)
+    never: list[str] = field(default_factory=list)
 
 
 def _name(iri: str) -> str:
@@ -138,8 +143,19 @@ def needs(graphs, reading, envs: list[dict], roles: dict[str, list[str]], produc
                     load = lambda name: (at(submodel(by_id[module], "Parameters"), "MaterialLoad", name) or {}).get("value") or ""  # noqa: E731, B023
                     part = (material_of(product, None, WORKPIECE) if itself                 # what the unit is made from: no step brings it
                             else next((m for w in wanted if (m := material_of(product, w))), None))
-                    found.append(Need(role, module, amount, error, load("Unit"), float(load("Reserve") or 0), part))
+                    found.append(Need(role, module, amount, error, load("Unit"), float(load("Capacity")) if load("Capacity") else None, part))
     return found
+
+
+def too_much(of: list[Need], quantity: int) -> str | None:
+    """Why the modules ``of`` one role cannot take in together what ``quantity`` units need; None where they can, or where nobody has
+    said how much fits into one of them."""
+    if any(n.capacity is None for n in of):
+        return None
+    most = max(of, key=lambda n: n.amount + n.error)
+    total, room = round(quantity * (most.amount + most.error), 6), sum(n.capacity for n in of)
+    return None if total <= room else (f"{', '.join(_name(n.module) for n in of)} take{'s' if len(of) == 1 else ''} {_said(room, most.unit)} of "
+                                       f"{_name(most.material or 'the material')} at most; the order needs {_said(total, most.unit)}: make it as smaller orders")
 
 
 def _lot_unfit(lot: str | None, status: str | None, env: dict | None, material: str, today: date) -> str | None:
@@ -162,11 +178,11 @@ def _lot_unfit(lot: str | None, status: str | None, env: dict | None, material: 
 
 
 def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: list[dict], materials: set[str], store,
-          today: date | None = None, goes_on: bool = False) -> Stocked:
+          today: date | None = None) -> Stocked:
     """Whether the modules hold what ``quantity`` units take, as the store has it now. ``materials``: the parts the product's
-    bill of material names. ``goes_on``: these are what is left of an order that was begun, so the reserve is not asked again:
-    it is there for what goes wrong in it. RuntimeError where the store does not answer."""
-    found = Stocked(roles=dict(roles))
+    bill of material names. RuntimeError where the store does not answer."""
+    found = Stocked(roles=dict(roles), never=[why for role in dict.fromkeys(n.role for n in needed)
+                                              if (why := too_much([n for n in needed if n.role == role], quantity))])
     if not needed:
         return found
     by_id = {e["assetAdministrationShells"][0]["id"]: e for e in envs}
@@ -196,13 +212,11 @@ def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: 
             found.reasons += unfit
             continue
         most = max(fit, key=lambda n: n.amount + n.error)
-        reserve = 0.0 if goes_on else max(n.reserve for n in fit)
-        total, has = quantity * (most.amount + most.error) + reserve, sum(left.values())
+        total, has = quantity * (most.amount + most.error), sum(left.values())
         able = [n for n in fit if left[n.module] >= n.amount + n.error]
         if has < total or not able:
             parts = [f"{quantity} x {_said(most.amount, most.unit)}"]
             parts += [f"each up to {_said(most.error, most.unit)} more"] if most.error else []
-            parts += [f"{_said(reserve, most.unit)} in reserve"] if reserve else []
             found.reasons.append(f"{_name(held[most.module][MATERIAL])}: {_said(total, most.unit)} needed ({', '.join(parts)}), "
                                  f"{_said(has, most.unit)} left in {', '.join(_name(n.module) for n in fit)}")
             continue

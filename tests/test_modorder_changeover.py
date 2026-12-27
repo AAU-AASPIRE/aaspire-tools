@@ -18,7 +18,7 @@ from aas_model.product_instances.vial_2ml import vial_2ml
 from modorder import changeover, stock
 from modorder.manager import Manager
 from modorder.modules import AMOUNT
-from modorder.order import ABORTED, CHANGING, CHECKED, FINISHED, QUEUED, RUNNING, OrderError
+from modorder.order import ABORTED, CHANGING, CHECKED, FINISHED, QUEUED, REFUSED, RUNNING, OrderError
 from modorder.planning import BESIDE, LAB, Planned, Planner
 from modorder.service import serve
 from modreg import model
@@ -159,7 +159,14 @@ def built():
         asset = make()
         inject_ids(asset)
         found.append(model.environment(asset))
+    _capacity(found, LOADING, "1000.0")          # the numbers here are larger than a nest of 25; the most an order can be has its own test
     return found
+
+
+def _capacity(envs: list[dict], module: str, most: str) -> None:
+    parameters = next(s for e in envs if e["assetAdministrationShells"][0]["id"] == module for s in e["submodels"] if s["idShort"] == "Parameters")
+    load = next(e for e in parameters["submodelElements"] if e["idShort"] == "MaterialLoad")
+    next(e for e in load["value"] if e["idShort"] == "Capacity")["value"] = most
 
 
 @pytest.fixture
@@ -288,10 +295,10 @@ def test_what_the_orders_before_leave_is_what_a_changeover_starts_from(manager, 
     assert first["end"]["holds"][STOPPERING]["amount"] == 40.0 and first["end"]["holds"][FILLING]["amount"] == 127.0       # each up to 2.05 mL
     assert second["start"] == first["end"]
     assert second["changeover"]["result"] == "Planned" and second["changeover"]["forecast"]
-    assert second["changeover"]["steps"] == ["CappingModule: 62 CrimpCap13", "StopperingModule: 62 RubberStopper13"]
-    assert second["end"]["holds"][STOPPERING] == {"material": AAS + "RubberStopper13", "lot": None, "amount": 2.0}
+    assert second["changeover"]["steps"] == ["CappingModule: 60 CrimpCap13", "StopperingModule: 60 RubberStopper13"]
+    assert second["end"]["holds"][STOPPERING] == {"material": AAS + "RubberStopper13", "lot": None, "amount": 0.0}
     assert {h["module"]: (h["amount"], h["unit"]) for h in second["changeover"]["holds"]} == {
-        LOADING: (62.0, "piece"), FILLING: (123.0, "mL"), STOPPERING: (62.0, "piece"), CAPPING: (62.0, "piece")}
+        LOADING: (60.0, "piece"), FILLING: (123.0, "mL"), STOPPERING: (60.0, "piece"), CAPPING: (60.0, "piece")}
     planned = manager.planner.changeovers
     manager.forecast()
     assert manager.planner.changeovers == planned           # the same question has the same plan
@@ -303,8 +310,16 @@ def test_the_empty_vials_are_brought_as_every_other_material(manager, store):
     manager.queue(ordered(manager, 10).number)
     manager.forecast()
     first, = manager.queue_body()["orders"]
-    assert first["changeover"]["steps"] == ["LoadingModule: 12 Vial2R"]                 # and two more, as its load says
-    assert first["end"]["holds"][LOADING]["amount"] == 2.0
+    assert first["changeover"]["steps"] == ["LoadingModule: 10 Vial2R"]
+    assert first["end"]["holds"][LOADING]["amount"] == 0.0
+
+
+def test_an_order_larger_than_the_nest_is_refused_at_once(manager, server):
+    _capacity([{"assetAdministrationShells": [{"id": LOADING}], "submodels": [server.submodels[f"{LOADING}/submodels/Parameters"]]}], LOADING, "25.0")
+    assert ordered(manager, 25).state == CHECKED
+    order = manager.check(manager.submit({"product": VIAL, "quantity": 26}).number)
+    assert order.state == REFUSED and order.reasons == [
+        "LoadingModule takes 25 pieces of Vial2R at most; the order needs 26 pieces: make it as smaller orders"]
 
 
 def test_a_changeover_is_approved_runs_and_then_the_order_is_released(manager, store):
@@ -320,7 +335,7 @@ def test_a_changeover_is_approved_runs_and_then_the_order_is_released(manager, s
     finish(manager, one, store)
     assert manager.advance() is two and two.state == CHANGING and two.changeover["result"] == "Running"
     assert manager.backend.calls == [("task", "Order0002Changeover01Process")]
-    assert store.facts[STOPPERING, changeover.AMOUNT_WANTED] == 62.0
+    assert store.facts[STOPPERING, changeover.AMOUNT_WANTED] == 60.0
     manager.poll()
     assert two.state == CHANGING
     # The person's part, as the operator's page enters it.
@@ -344,7 +359,7 @@ def test_what_was_not_approved_is_asked_about(manager, store):
     # Meanwhile somebody filled up the caps: less to do than approved, so nothing is asked again.
     manager.load("CappingModule", AAS + "CrimpCap13LotA", 500)
     assert manager.advance() is order and order.state == CHANGING
-    assert order.changeover["steps"] == ["StopperingModule: 122 RubberStopper13"]
+    assert order.changeover["steps"] == ["StopperingModule: 120 RubberStopper13"]
 
 
 def test_a_new_step_is_asked_about_again(manager, store):
@@ -393,7 +408,7 @@ def test_a_changeover_the_store_does_not_show_is_not_taken_for_done(manager):
     for _ in range(5):
         assert order.state == CHANGING
         manager.poll()
-    assert order.state == QUEUED and order.changeover["reasons"][0].startswith("CappingModule is not known to hold 122 of CrimpCap13")
+    assert order.state == QUEUED and order.changeover["reasons"][0].startswith("CappingModule is not known to hold 120 of CrimpCap13")
 
 
 def test_the_queue_stops_where_a_person_has_to_look(manager, store):

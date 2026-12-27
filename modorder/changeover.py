@@ -4,7 +4,7 @@ others in storage, each loaded with what the order takes of its material.
 Three things come together. How the line is (``present``): where each module that can be moved stands, and what it holds, as
 the state store has it. Which modules the order is made with (``target``): a line configuration's, chosen from a simulation,
 or those that are there. What each of them is to hold (``wanted``): what the order's units take of the part its product's
-process uses in that step, and the reserve ``stock`` asks for. ``plan`` has pddl-planner plan from the first to the other two
+process uses in that step. ``plan`` has pddl-planner plan from the first to the other two
 with what a person does for it (the operator's ChangeoverCapabilities); nothing here says how a module is moved. The plan is
 a Process AAS run as any task: what does not wait for anything else is asked of the person at once, to be done in any order.
 
@@ -21,7 +21,7 @@ from modsync.aasjson import at, submodel
 
 from .order import Order
 from .planning import LAB, Planned, merged, plan_task, task_skeleton
-from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, Need, _lot_unfit, _meanings, _name, _said
+from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, Need, _lot_unfit, _meanings, _name, _said, too_much
 
 INSTALLED_AT, AMOUNT_WANTED = f"{LAB}InstalledAt", f"{LAB}AmountWanted"
 OCCUPIED_BY, AVAILABLE = f"{LAB}OccupiedBy", f"{LAB}Available"
@@ -209,7 +209,7 @@ def lots(now: Line) -> list[str]:
     return sorted({h["lot"] for h in now.holds.values() if h.get("lot")})
 
 
-def wanted(quantity: int, needed: list[Need], envs: list[dict]) -> tuple[dict[str, Wanted], list[str]]:
+def wanted(quantity: int, needed: list[Need]) -> tuple[dict[str, Wanted], list[str]]:
     """What each module that may fill a role is to hold for ``quantity`` units, and why one cannot. Which of several does how many
     the schedule decides when the order runs, so each is to hold enough for all; what is left over stays in it for the next."""
     found, reasons = {}, []
@@ -219,13 +219,11 @@ def wanted(quantity: int, needed: list[Need], envs: list[dict]) -> tuple[dict[st
         if material is None:
             reasons.append(f"the product's process does not say what {_name(n.module)} uses for it")
             continue
-        total = round(quantity * (n.amount + n.error) + n.reserve, 6)
-        takes = _value(_env(envs, n.module), "MaterialLoad", "Capacity")
-        if takes is not None and total > float(takes):
-            reasons.append(f"{_name(n.module)} takes {_said(float(takes), n.unit)} of {_name(material)} at most; the order needs "
-                           f"{_said(total, n.unit)}: make it as smaller orders")
+        if why := too_much([n], quantity):
+            reasons.append(why)
             continue
-        found[n.module] = Wanted(material, total, n.unit, quantity * (n.amount + n.error) / sharing[n.role])
+        total = round(quantity * (n.amount + n.error), 6)
+        found[n.module] = Wanted(material, total, n.unit, total / sharing[n.role])
     return found, reasons
 
 
@@ -399,6 +397,6 @@ def wanted_by(planner, order: Order, envs: list[dict], process: dict, roles: dic
     try:
         _, _, problem = planner._load()
         needed = needs(read_graph(process).graphs, read(merged(envs)), envs, roles, product, problem.requirement)
-        return wanted(order.quantity, needed, envs)
+        return wanted(order.quantity, needed)
     except Exception as e:  # noqa: BLE001 - as in Planner.plan: what cannot be read stops the order, and why is said
         return {}, [f"what the order uses up: {type(e).__name__}: {e}"]

@@ -52,6 +52,8 @@ from .stock import Stocked
 RESOURCE = "https://smartproductionlab.aau.dk/Resource"
 
 
+# What a check says of the modules' load is true until they are loaded: the release asks again and takes it back.
+NOT_YET, NOT_KNOWN = "not to be released yet: ", "what the modules hold is not known: "
 NOT_SAID = ("RESETTING", "IDLE", "STARTING")       # the backend's states in which its counts are not this batch's yet
 
 
@@ -191,9 +193,10 @@ class Manager(Queueing, Modules, Recovering):
         if not reasons:
             try:
                 stocked = self._stocked(order)
-                warnings += [f"not to be released yet: {r}" for r in stocked.reasons] + stocked.warnings
+                reasons += stocked.never
+                warnings += [] if reasons else [f"{NOT_YET}{r}" for r in stocked.reasons] + stocked.warnings
             except RuntimeError as e:                # asked again when it is released
-                warnings.append(f"what the modules hold is not known: {e}")
+                warnings.append(f"{NOT_KNOWN}{e}")
         with self.lock:
             order.warnings += warnings
             if reasons:
@@ -247,12 +250,13 @@ class Manager(Queueing, Modules, Recovering):
         envs = on_line(envs, line) if line else envs
         if missing := self._stored_away(roles, envs, line):
             return Stocked(missing, roles=roles)
-        away = in_storage(envs, line)
+        away, asked = in_storage(envs, line), roles
         roles = {r: [m for m in able if m not in away] for r, able in roles.items()}
         store = self._store()
         if store is None or not hasattr(self.planner, "stocked") or (process := self._process(order.process)) is None:
             return Stocked(roles=roles)
-        return self.planner.stocked(order, on_the_line(envs, line), process, roles, store)
+        found = self.planner.stocked(order, on_the_line(envs, line), process, roles, store)
+        return found if roles == asked else replace(found, never=[])            # what is in storage may take in the rest
 
     def release(self, number: int) -> Order:
         with self.lock:
@@ -286,7 +290,8 @@ class Manager(Queueing, Modules, Recovering):
                 raise OrderError(503, [str(e)]) from e
             if stocked.reasons:
                 raise OrderError(409, stocked.reasons)
-            order.warnings += [w for w in stocked.warnings if w not in order.warnings]
+            said = [w for w in order.warnings if not w.startswith((NOT_YET, NOT_KNOWN))]       # when it was checked; now it is loaded
+            order.warnings = said + [w for w in stocked.warnings if w not in said]
             if stocked.roles != (order.eligibility.get("roles") or {}):
                 order.eligibility = {**order.eligibility, "roles": stocked.roles}
                 self._keep(order)                 # the backend reads there who may fill a role

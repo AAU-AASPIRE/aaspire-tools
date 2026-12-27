@@ -22,7 +22,7 @@ from aas_model.resource_instances.modules.loading_module import loading_module
 from aas_model.resource_instances.modules.stoppering_module import stoppering_module
 from modorder import stock
 from modorder.manager import Manager
-from modorder.order import CHECKED, RUNNING, OrderError
+from modorder.order import CHECKED, REFUSED, RUNNING, OrderError
 from modorder.planning import BESIDE, LAB, STATE_GRAPH, merged
 from modplan.execution import read
 from modreg import model
@@ -111,26 +111,39 @@ def test_what_a_unit_takes_is_what_the_capabilities_say(line):
     graph = SimpleNamespace(processes={r: SimpleNamespace(capability=LAB + k, binding=SimpleNamespace(role=r)) for r, k in (
         ("LoadingModule", "Loading"), ("FillingModule", "Filling"), ("StopperingModule", "Stoppering"), ("InspectionModule", "Inspection"))})
     needed = stock.needs([graph], read(merged(line)), line, ROLES, line[0], problem.requirement)
-    # The empty vial the unit is made from, the volume the vial requires and how far the module's fill may be off, a stopper; what the
-    # module says has to be there beyond that, and the part the product's process uses there. An inspection takes nothing.
-    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 2.0, f"{AAS}Vial2R"),
-                      stock.Need("FillingModule", f"{AAS}FillingModule", 2.0, 0.05, "mL", 0.0, f"{AAS}DemoLiquid"),
-                      stock.Need("StopperingModule", f"{AAS}StopperingModule", 1.0, 0.0, "piece", 2.0, f"{AAS}RubberStopper13")]
+    # The empty vial the unit is made from, the volume the vial requires and how far the module's fill may be off, a stopper; the most that
+    # fits into the module, where it says so, and the part the product's process uses there. An inspection takes nothing.
+    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 25.0, f"{AAS}Vial2R"),
+                      stock.Need("FillingModule", f"{AAS}FillingModule", 2.0, 0.05, "mL", None, f"{AAS}DemoLiquid"),
+                      stock.Need("StopperingModule", f"{AAS}StopperingModule", 1.0, 0.0, "piece", None, f"{AAS}RubberStopper13")]
 
 
 def test_an_order_the_modules_hold_enough_for_is_not_stopped(line, facts):
-    found = asked(line, facts, 98)                          # 98 stoppers and two spare: all there are
-    assert (found.reasons, found.warnings, found.roles) == ([], [], ROLES)
+    found = asked(line, facts, 25)                          # every vial of the nest: nothing is kept in reserve
+    assert (found.reasons, found.warnings, found.roles, found.never) == ([], [], ROLES, [])
+
+
+def test_no_order_is_larger_than_what_fits_into_a_module(line, facts):
+    """The nest at the loading module has 25 places, and it is filled up between orders only: so not even full modules make 26."""
+    assert asked(line, facts, 26).never == ["LoadingModule takes 25 pieces of Vial2R at most; the order needs 26 pieces: make it as smaller orders"]
+    # A second one beside it: 50 together. Of one that does not say how much fits in, nothing is known.
+    second, roles = f"{AAS}LoadingModule2", {**ROLES, "LoadingModule": [f"{AAS}LoadingModule", f"{AAS}LoadingModule2"]}
+    line.append(twin(next(e for e in line if e["assetAdministrationShells"][0]["id"] == f"{AAS}LoadingModule"), "LoadingModule", "LoadingModule2"))
+    facts |= {(second, p): facts[f"{AAS}LoadingModule", p] for p in (stock.MATERIAL, stock.LOT, stock.AMOUNT)}
+    assert asked(line, facts, 50, roles).never == []
+    assert asked(line, facts, 51, roles).never == [
+        "LoadingModule, LoadingModule2 take 50 pieces of Vial2R at most; the order needs 51 pieces: make it as smaller orders"]
+    load = next(e for e in next(s for s in line[-1]["submodels"] if s["idShort"] == "Parameters")["submodelElements"] if e["idShort"] == "MaterialLoad")
+    load["value"] = [e for e in load["value"] if e["idShort"] != "Capacity"]
+    assert asked(line, facts, 51, roles).never == []
 
 
 def test_an_order_they_hold_too_little_for_says_how_much(line, facts):
-    assert asked(line, facts, 99).reasons == [
-        "Vial2R: 101 pieces needed (99 x 1 piece, 2 pieces in reserve), 100 pieces left in LoadingModule",
-        "RubberStopper13: 101 pieces needed (99 x 1 piece, 2 pieces in reserve), 100 pieces left in StopperingModule",
-        "CrimpCap13: 101 pieces needed (99 x 1 piece, 2 pieces in reserve), 100 pieces left in CappingModule"]
-    # What is left of an order that was begun may use the reserve up: a vial whose loading failed is taken anew, and was counted.
-    assert asked(line, facts, 100, goes_on=True).reasons == []
-    assert "Vial2R: 101 pieces needed (101 x 1 piece), 100 pieces left in LoadingModule" in asked(line, facts, 101, goes_on=True).reasons
+    assert asked(line, facts, 100).reasons == []
+    assert asked(line, facts, 101).reasons == [
+        "Vial2R: 101 pieces needed (101 x 1 piece), 100 pieces left in LoadingModule",
+        "RubberStopper13: 101 pieces needed (101 x 1 piece), 100 pieces left in StopperingModule",
+        "CrimpCap13: 101 pieces needed (101 x 1 piece), 100 pieces left in CappingModule"]
     # Every fill may be off the same way: 100 x 2 mL would be there, 100 x 2.05 mL are not.
     facts[AAS + "FillingModule", stock.AMOUNT] = 204.9
     assert next(r for r in asked(line, facts, 100).reasons if "DemoLiquid" in r) == \
@@ -211,7 +224,7 @@ class StockedPlanner(ReadyPlanner):
         self.given.append(roles)
         if isinstance(self.now, Exception):
             raise self.now
-        return stock.Stocked(self.now.reasons, self.now.warnings, {**roles, **self.now.roles})
+        return stock.Stocked(self.now.reasons, self.now.warnings, {**roles, **self.now.roles}, self.now.never)
 
 
 def test_an_order_waits_checked_until_the_modules_hold_what_it_needs(monkeypatch):
@@ -244,4 +257,20 @@ def test_an_order_waits_checked_until_the_modules_hold_what_it_needs(monkeypatch
     del backend.submit
     planner.now = stock.Stocked()
     assert m.release(1).state == RUNNING
+    assert not [w for w in o.warnings if "RubberStopper13" in w]                # said when it was checked, and no longer so
+    assert not [w for w in Manager(aas, backend, planner).get(1).warnings if "RubberStopper13" in w]
     assert planner.given[-1] == {"M": [f"{AAS}M1", f"{AAS}M2"]} == o.eligibility["roles"]
+
+
+def test_an_order_too_large_for_the_modules_is_refused_when_it_is_checked(monkeypatch):
+    import modorder.manager as manager
+    monkeypatch.setattr(manager, "resource_states", lambda store, resources: {})
+    aas = FakeAas()
+    aas.add(PRODUCT)
+    planner = StockedPlanner(aas)
+    m = Manager(aas, FakeBackend(), planner)
+    why = "LoadingModule takes 25 pieces of Vial2R at most; the order needs 26 pieces: make it as smaller orders"
+    planner.now = stock.Stocked(["Vial2R: 26 pieces needed, 25 pieces left"], never=[why])
+    o = m.check(m.submit({"product": PRODUCT, "quantity": 26}).number)
+    assert (o.state, o.reasons) == (REFUSED, [why])
+    assert not [w for w in o.warnings if "not to be released yet" in w]                    # it never is

@@ -201,7 +201,7 @@ class Planner:
             named = goal.materials(product)
         except Exception as e:  # noqa: BLE001 - as in plan: what cannot be read stops the order, and why is said
             return stock.Stocked(reasons=[f"what the order uses up: {type(e).__name__}: {e}"], roles=roles)
-        return stock.check(order.quantity, needed, roles, envs, named, store, goes_on=order.begun() > 0)
+        return stock.check(order.quantity, needed, roles, envs, named, store)
 
     def wanted(self, order: Order, envs: list[dict], process: dict, roles: dict[str, list[str]], now):
         """What the modules are to hold for the order (D85): ``changeover.wanted_by``."""
