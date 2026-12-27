@@ -910,7 +910,7 @@ class Describer:
     def images(self, asset: Module) -> None:
         """Where the images of the module's cameras are read (the target's ``images``, an S3 bucket): an HTTP
         interface with a property for each camera, whose address takes the ``ImageNo`` its capture skill
-        reported (a URI variable). The program has no part in it: the camera service sends them there."""
+        reported (a URI variable). The camera's driver sends them there (modpy.camera)."""
         store = self.spec.targets[self.target].images
         cameras = [item for item, eq in self.spec.equipment.items() if "camera" in eq.device]
         if not store or not cameras:

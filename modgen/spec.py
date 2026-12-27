@@ -240,7 +240,7 @@ class Equipment(Model):
     sim: dict = Field(default_factory=dict)   # kinematics for cell/sim/module_sim.py (not used by the generator)
     # How modpy reaches the device when it runs live: {c3bridge: {host, port}} for a KUKA controller,
     # {tcp: {host, port, messages: {<output>: <text>}, settle}} for a gripper's ESP32 (modpy.devices),
-    # {camera: {source, width, height}} for a USB camera (modpy.camera; ``python -m modpy camera``).
+    # {camera: {source, width, height}} for a USB camera (modpy.camera).
     device: dict = Field(default_factory=dict)
 
     short_commands = field_validator("commands", mode="before")(
@@ -610,7 +610,7 @@ class Target(Model):
     # GPIO19. A Raspberry Pi 5 numbers the same pins 2 and 3.
     board: Literal["pi4", "pi5"] = "pi4"
     # Where the images of the module's cameras are kept: a bucket of an S3 store, by its URL
-    # (http://<host>:8333/<bucket>; modpy.images). The camera service sends them there, and the module's AAS says it.
+    # (http://<host>:8333/<bucket>; modpy.images). modpy sends them there, and the module's AAS says it.
     images: str | None = Field(default=None, pattern=r"^https?://[^/]+/[a-z0-9][a-z0-9.-]+$")
 
     def pwm_channel(self, channel: int) -> int:

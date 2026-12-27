@@ -1,15 +1,12 @@
-"""The inspection module's camera (modpy.camera, images, modbus, camera_service): the points' logic, vials made to
-fail, the images kept and sent, the evaluation, and the points over Modbus as FORTE reads them."""
+"""The inspection module's camera (modpy.camera, images): the points' logic, vials made to
+fail, the images kept and sent, the USB camera driven live, and what the module's service says and shows of it."""
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import re
 import socket
-import struct
-import subprocess
-import sys
 import threading
+import sys
 import time
 import urllib.request
 
@@ -18,22 +15,22 @@ import pytest
 from modgen.spec import ModuleSpec
 from modgen.library import SKILL_STATES as S, STATES as M
 from modpy.camera import Camera, Look, SimEye, UsbEye, vial
-from modpy.camera_service import Cameras, health, http
+from modpy.devices import LivePoints
 from modpy.images import S3, Images, Numbers
-from modpy.modbus import ModbusServer, PointsRegisters
 from modpy.points import SimPoints
 from modpy.run import Runtime
+from modpy.service import ModuleService
 
 EVERY = {"minimum": 0, "maximum": 100, "default": 0}
 SPEC = {
     "module": "Inspection", "project": "InspectionModule", "package": "inspection", "opcua_root": "/Objects/Inspection",
     "equipment": {"SideCamera": {
         "kind": "Camera",
-        "inputs": {"Ready": {"modbus": "d0"}, "Done": {"modbus": "d1"}, "Passed": {"modbus": "d2"}, "Forced": {"modbus": "d3"},
-                   "Armed": {"modbus": "d4"}, "ImageNo": {"type": "LREAL", "modbus": "i0"},
-                   "FailingEvery": {"type": "LREAL", "modbus": "i1"}},
-        "outputs": {"Trigger": {"modbus": "c0"}, "FailNext": {"modbus": "c1"}, "SetEvery": {"modbus": "c2"},
-                    "Every": {"type": "LREAL", "modbus": "h0"}},
+        "inputs": {"Ready": {"var": "Ready"}, "Done": {"var": "Done"}, "Passed": {"var": "Passed"}, "Forced": {"var": "Forced"},
+                   "Armed": {"var": "Armed"}, "ImageNo": {"type": "LREAL", "var": "ImageNo"},
+                   "FailingEvery": {"type": "LREAL", "var": "FailingEvery"}},
+        "outputs": {"Trigger": {"var": "Trigger"}, "FailNext": {"var": "FailNext"}, "SetEvery": {"var": "SetEvery"},
+                    "Every": {"type": "LREAL", "var": "Every"}},
         "commands": {"Idle": {}, "Capture": ["Trigger"], "FailNext": ["FailNext"],
                      "SetEvery": [{"Every": "Arg", "for": "100ms"}, {"Every": "Arg", "SetEvery": True}]},
         "sim": {"camera": {"seconds": 0.4, "bad": [2]}}, "device": {"camera": {"source": 0}}}},
@@ -116,7 +113,7 @@ def test_fail_every_rejects_every_nth_vial_until_it_is_zero():
     assert not any(bench.run("Inspection")["Forced"] for _ in range(4))
 
 
-def test_a_look_cut_short_is_not_counted_and_done_waits_for_the_verdicts_points():
+def test_a_look_cut_short_is_not_counted_and_done_comes_with_the_verdict():
     eq = spec().equipment["SideCamera"]
     camera = Camera("SideCamera", eq, SimEye({"seconds": 1.0}))
     camera.write("Trigger", True)
@@ -128,9 +125,7 @@ def test_a_look_cut_short_is_not_counted_and_done_waits_for_the_verdicts_points(
     camera.write("Trigger", True)
     camera.tick(3.0)
     camera.tick(4.0)
-    assert camera.read("ImageNo") == 1 and camera.read("Passed") and not camera.read("Done")
-    camera.tick(4.11)
-    assert camera.read("Done")
+    assert camera.read("ImageNo") == 1 and camera.read("Passed") and camera.read("Done")
     camera.write("Trigger", False)
     assert not camera.read("Done") and camera.read("Passed")
 
@@ -266,67 +261,65 @@ def test_the_count_goes_on_after_what_the_store_holds_when_this_computer_has_non
 
 # Beside FORTE: over Modbus --------------------------------------------------------------------------------------
 
-class Client:
-    def __init__(self, port):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=3)
-        self.answers = self.sock.makefile("rb")
-
-    def ask(self, fc, address, value):
-        self.sock.sendall(struct.pack(">HHHBBHH", 1, 0, 6, 1, fc, address, value))
-        return self.answers.read(struct.unpack(">HHHB", self.answers.read(7))[2] - 1)
-
-    def bit(self, address):
-        return bool(self.ask(2, address, 1)[2] & 1)
-
-    def register(self, address):
-        return struct.unpack(">H", self.ask(4, address, 1)[2:4])[0]
-
-    def coil(self, address, on):
-        self.ask(5, address, 0xFF00 if on else 0)
+def unused() -> int:
+    """A port where nothing answers."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
-@pytest.fixture
-def service(tmp_path):
-    points = Cameras(spec(), tmp_path, simulate=True)
-    registers = PointsRegisters(points=points, spec=spec(), items=set(points.cameras))
-    with ModbusServer(registers, registers.step, port=0) as server:
-        client = Client(server.server_address[1])
-        yield points, client
-        client.sock.close()
-    points.close()
+class Eye(SimEye):
+    """In place of the USB camera: drawn vials."""
+
+    def __init__(self, cfg):
+        assert cfg == {"source": 0}
+        super().__init__({"seconds": 0.0}, draw=True)
 
 
-def test_the_points_over_modbus_as_forte_reads_and_writes_them(service):
-    _, client = service
-    assert client.bit(0) and not client.bit(1)                            # Ready, not Done
-    client.ask(6, 0, 2)                                                    # Every
-    client.coil(2, True)                                                   # SetEvery
-    assert client.register(1) == 2
-    client.coil(2, False)
-    verdicts = []
-    for _ in range(2):
-        client.coil(0, True)
-        soon(lambda: client.bit(1))
-        verdicts.append((client.bit(2), client.bit(3), client.register(0)))
-        client.coil(0, False)
-        assert not client.bit(1)
-    assert verdicts == [(True, False, 1), (False, True, 2)]                # the second: bad, and told to fail
-    assert client.ask(43, 0, 0) == bytes([43 | 0x80, 1])                   # a function it does not have
+def test_a_live_camera_is_driven_in_the_module_and_its_service_shows_it(tmp_path, monkeypatch):
+    """The module on its own computer: inspections run through its skills, their images on their way to the store, which
+    does not answer; its service says so, shows what the camera sees and names the computer's MAC for the registration."""
+    monkeypatch.setattr("modpy.camera.UsbEye", Eye)
+    monkeypatch.setattr("modpy.service.mac", lambda: "dc:a6:32:00:00:01")
+    data = tmp_path / "data"
+    (data / "SideCamera").mkdir(parents=True)
+    (data / "SideCamera" / "last").write_text("6")                         # this computer's count
+    points = LivePoints(spec(), images=f"http://127.0.0.1:{unused()}/inspection", data=data)
+    runtime = Runtime(spec(), points)
+    stop = threading.Event()
+    threading.Thread(target=runtime.loop, args=(stop,), daemon=True).start()
+    service = ModuleService([runtime], 0, data, host="127.0.0.1").start()
 
-
-def test_the_service_says_how_the_camera_is_and_shows_what_it_sees(service):
-    points, _ = service
-    assert health(spec(), points)["status"] == "ok"
-    server = http(spec(), points, 0, "127.0.0.1")
-    base = f"http://127.0.0.1:{server.server_port}"
+    def get(path):
+        with urllib.request.urlopen(f"http://127.0.0.1:{service.port}/{path}", timeout=5) as reply:
+            return reply.headers["Content-Type"], reply.read()
     try:
-        with urllib.request.urlopen(f"{base}/snapshot.jpg", timeout=5) as reply:
-            assert reply.headers["Content-Type"] == "image/jpeg" and reply.read(2) == b"\xff\xd8"
-        with urllib.request.urlopen(f"{base}/health", timeout=5) as reply:
-            assert json.loads(reply.read())["cameras"]["SideCamera"]["points"]["Ready"] is True
+        with runtime.lock:
+            runtime.module.occupation.occupy("test")
+            assert runtime.module.command("Reset", "test") == (True, 0)
+        soon(lambda: runtime.module.state == M["Idle"])
+        with runtime.lock:
+            assert runtime.module.command("Start", "test") == (True, 0)
+        soon(lambda: runtime.module.state == M["Execute"])
+        skill = runtime.offered["Inspection"]
+        with runtime.lock:
+            assert skill.start("test", {}) == (True, 0)
+        soon(lambda: skill.state == S["Succeeded"])
+        assert dict(skill.results) == {"Passed": True, "ImageNo": 7.0, "Forced": False}
+        assert sorted(p.name for p in (data / "SideCamera" / "waiting").iterdir()) == ["7.jpg", "7.json", "7.png"]
+        soon(lambda: points.devices["SideCamera"].images.trouble)
+        said = json.loads(get("health")[1])
+        assert said["status"] == "degraded" and "3 files wait for the image store" in said["problems"][0]
+        assert said["devices"]["SideCamera"]["driver"] == "camera" and said["devices"]["SideCamera"]["images"]["waiting"] == 3
+        assert json.loads(get("")[1])["mac"] == "dc:a6:32:00:00:01"
+        kind, shot = get("snapshot.jpg")
+        assert kind == "image/jpeg" and shot[:2] == b"\xff\xd8" and get("modules/Inspection/snapshot.jpg")[0] == kind
+        with urllib.request.urlopen(f"http://127.0.0.1:{service.port}/stream.mjpg", timeout=5) as live:
+            assert [live.readline() for _ in range(2)] == [b"--frame\r\n", b"Content-Type: image/jpeg\r\n"]
     finally:
-        server.shutdown()
-        server.server_close()
+        stop.set()
+        service.shutdown()
+        points.close()
 
 
 def test_an_eye_that_fails_does_not_pass_the_vial():
@@ -396,7 +389,7 @@ def test_a_usb_camera_takes_a_new_frame_and_passes_every_vial_it_has_an_image_of
 
 def test_the_modules_aas_says_where_an_image_is_read():
     """An HTTP interface beside the OPC UA one, whose address takes the ImageNo a capture reported, and is where the
-    camera service puts the image; without a store there is none."""
+    camera's driver puts the image; without a store there is none."""
     from modreg import model, profile
     found = spec(targets={"pc": {"images": "http://store:8333/inspection"}, "bare": {}})
 
@@ -416,9 +409,21 @@ def test_the_modules_aas_says_where_an_image_is_read():
     assert href.replace("{ImageNo}", "7") == "/Inspection/SideCamera/7.jpg"
 
 
-def test_the_camera_command_runs_without_opc_ua():
-    """The camera's image on the Pi has no asyncua: only `modpy serve` needs it."""
-    code = ("import sys; sys.modules['asyncua'] = None; import modpy.__main__, modpy.camera_service, modpy.modbus; "
-            "modpy.__main__.main(['camera', '--help'])")
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1])
-    assert run.returncode == 0 and "--simulate" in run.stdout, run.stderr
+def test_a_module_on_its_own_pi_is_announced_once_the_network_is_there(monkeypatch):
+    from types import SimpleNamespace
+    from modpy import __main__ as modpy
+    told, closed, network = [], [], [[], ["172.20.100.148", "172.20.100.147"]]
+
+    class Zeroconf:
+        register_service = staticmethod(told.append)
+        unregister_all_services = staticmethod(lambda: closed.append("goodbye"))
+        close = staticmethod(lambda: closed.append("closed"))
+    monkeypatch.setitem(sys.modules, "zeroconf", SimpleNamespace(
+        Zeroconf=Zeroconf, ServiceInfo=lambda kind, name, **more: SimpleNamespace(kind=kind, name=name, **more)))
+    monkeypatch.setattr(modpy, "addresses", lambda: network.pop(0) if len(network) > 1 else network[0])
+    announced = modpy.Announced([(modpy.MODULE_SERVICE, "inspection-module", 8000, {"module": "Inspection"})], retry=0.01)
+    announced.thread.join(5)
+    assert [(s.name, s.port, s.parsed_addresses[0]) for s in told] == [
+        ("inspection-module._aaspire-module._tcp.local.", 8000, "172.20.100.148")]
+    announced.close()
+    assert closed == ["goodbye", "closed"]

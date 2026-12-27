@@ -6,12 +6,14 @@ serves: what each module is, where it stands and how it is, over HTTP, for the r
     GET /modules/<Module>/health        ok, degraded or down, the problems, the module and its devices
     GET /modules/<Module>/position      where it stands (404 until the registration set it)
     PUT /modules/<Module>/position      ... as the registration found it; kept in ``data`` across restarts
+    GET /modules/<Module>/snapshot.jpg  what its camera sees now; stream.mjpg: live, as a moving JPEG
     GET /modules/<Module>/aas           its AASX file: its AAS and its components', with their pictures and CAD
 
-Serving one module, it answers at /health, /position and /aas too, as a Pi's service does. ``<Module>``
+Serving one module, it answers at /health, /position and /aas too, as a Pi's service does, and says its computer's
+MAC, by which the registration finds the switch port it is on. ``<Module>``
 is its object below /Objects of the OPC UA server (Loading). The module is read from the running
 program itself, not over OPC UA: its state, whether it is occupied, its offered skills' states, and
-each device: a robot's C3 Bridge connected or not, an item simulated. Plain HTTP, any origin may read
+each device: a robot's C3 Bridge connected or not, a camera's images and those not sent yet, an item simulated. Plain HTTP, any origin may read
 (the lab network is closed).
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ import logging
 import os
 from pathlib import Path
 import threading
+import time
 
 from modgen.library import SKILL_STATES, STATES
 
@@ -33,6 +36,7 @@ log = logging.getLogger(__name__)
 
 AASX = ".aasx"
 TROUBLED = {"Aborting", "Aborted"}       # a stopped module is as it should be when the line is not running
+HOT_C, FULL = 80.0, 0.9            # as on a Pi: its SoC, the share of the disk used
 
 
 def now() -> str:
@@ -43,8 +47,24 @@ def object_name(rt: Runtime) -> str:
     return rt.spec.opcua_root.rstrip("/").rsplit("/", 1)[-1]
 
 
+def mac() -> str | None:
+    """This computer's wired MAC, which the switch knows it by (in a container: with the host's network)."""
+    try:
+        return Path("/sys/class/net/eth0/address").read_text().strip()
+    except OSError:
+        return None
+
+
+def cameras(rt: Runtime) -> dict:
+    from .camera import Camera
+    from .devices import LivePoints
+    driven = rt.points.devices if isinstance(rt.points, LivePoints) else getattr(rt.points, "cameras", {})
+    return {name: drv for name, drv in driven.items() if isinstance(drv, Camera)}
+
+
 def devices(rt: Runtime) -> dict:
     """Each item: driven (its driver, where, connected or why not) or simulated."""
+    from .camera import Camera
     from .devices import C3Robot, Gripper, LivePoints        # (devices builds on run)
     driven = rt.points.devices if isinstance(rt.points, LivePoints) else {}
     found = {}
@@ -55,6 +75,12 @@ def devices(rt: Runtime) -> dict:
                            "connected": drv.connected, **({"trouble": drv.trouble} if drv.trouble else {})}
         elif isinstance(drv, Gripper):
             found[item] = {"driver": "tcp", "address": f"{drv.link.host}:{drv.link.port}"}
+        elif isinstance(drv, Camera):
+            kept = drv.images
+            found[item] = {"driver": "camera", "connected": not drv.trouble, **({"trouble": drv.trouble} if drv.trouble else {}),
+                           "images": None if kept is None else {
+                               "store": f"{kept.store.url}/{kept.prefix}/", "waiting": len(kept.waiting()),
+                               "keepPassedDays": kept.keep_passed_days, **({"trouble": kept.trouble} if kept.trouble else {})}}
         else:
             found[item] = {"driver": "simulated"}
     return found
@@ -70,8 +96,9 @@ def module(rt: Runtime) -> dict:
 
 
 def judge(found: dict) -> tuple[str, list[str]]:
-    """ok, degraded or down, and why: a robot not reached is down; a robot whose program waits for no
-    job and runs none, an item simulated while others are live, or an aborted module is degraded."""
+    """ok, degraded or down, and why: a robot not reached or a camera without an image is down; a robot whose program
+    waits for no job and runs none, images the store does not take, an item simulated while others are live, an
+    aborted module, a hot computer or a full disk is degraded."""
     down, degraded = [], []
     live = any(d["driver"] != "simulated" for d in found["devices"].values())
     for item, d in found["devices"].items():
@@ -81,15 +108,25 @@ def judge(found: dict) -> tuple[str, list[str]]:
             seen = found["module"]["inputs"].get(item, {})
             if {"Ready", "Busy"} <= set(seen) and not seen["Ready"] and not seen["Busy"]:
                 degraded.append(f"{item}: its program runs no job and waits for none (not Ready): select it on the smartPAD and run it")
+        elif d["driver"] == "camera":
+            if not d["connected"]:
+                down.append(f"{item}: {d['trouble']}")
+            if (kept := d["images"]) and kept.get("trouble"):
+                degraded.append(f"{item}: {kept['waiting']} files wait for the image store: {kept['trouble']}")
         elif d["driver"] == "simulated" and live:
             degraded.append(f"{item}: simulated")
     if found["module"]["state"] in TROUBLED:
         degraded.append(f"module {found['module']['state']}")
+    computer = found.get("pi", {})
+    if computer.get("temperature_c", 0) >= HOT_C:
+        degraded.append(f"the computer at {computer['temperature_c']:.0f} C")
+    if computer.get("disk_used", 0) >= FULL:
+        degraded.append(f"disk {computer['disk_used']:.0%} used")
     return ("down" if down else "degraded" if degraded else "ok"), down + degraded
 
 
 def host() -> dict:
-    """The computer the modules run on, as a Pi's service reports its Pi: load, memory, disk, uptime."""
+    """The computer the modules run on, as a Pi's service reports its Pi: load, memory, disk, uptime, temperature."""
     found = {}
     try:
         found["load"] = [float(v) for v in Path("/proc/loadavg").read_text().split()[:3]]
@@ -99,6 +136,10 @@ def host() -> dict:
         disk = os.statvfs("/")
         found["disk_used"] = round(1 - disk.f_bavail / disk.f_blocks, 3)
     except (OSError, ValueError, KeyError, AttributeError):
+        pass
+    try:
+        found["temperature_c"] = round(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000, 1)
+    except (OSError, ValueError):
         pass
     return found
 
@@ -182,7 +223,7 @@ class ModuleService:
             name, what = next(iter(self.runtimes)), parts[0]
         elif not parts and method == "GET":
             return self._send(request, 200, {"module": next(iter(self.runtimes)) if len(self.runtimes) == 1 else None,
-                                             "modules": list(self.runtimes), "mac": None,
+                                             "modules": list(self.runtimes), "mac": mac() if len(self.runtimes) == 1 else None,
                                              "endpoints": [f"/modules/<Module>/{e}" for e in ("health", "position", "aas")]})
         else:
             return self._send(request, 404, {"detail": "not found"})
@@ -210,7 +251,34 @@ class ModuleService:
             if self.packages is None:
                 return self._send(request, 404, {"detail": "no AASX file: modreg package writes it, --packages names its folder"})
             return send_package(request, self.packages / f"{name}{AASX}")
+        if what in ("snapshot.jpg", "stream.mjpg") and method == "GET":
+            return self._picture(request, next(iter(cameras(rt).values()), None), live=what == "stream.mjpg")
         return self._send(request, 404, {"detail": "not found"})
+
+    def _picture(self, request: BaseHTTPRequestHandler, camera, live: bool) -> None:
+        if camera is None:
+            return self._send(request, 404, {"detail": "the module has no camera"})
+        if (shot := camera.jpeg()) is None:
+            return self._send(request, 503, {"detail": camera.trouble or "no image"})
+        request.send_response(200)
+        request.send_header("Access-Control-Allow-Origin", "*")
+        request.send_header("Cache-Control", "no-store")
+        if not live:
+            request.send_header("Content-Type", "image/jpeg")
+            request.send_header("Content-Length", str(len(shot)))
+            request.end_headers()
+            request.wfile.write(shot)
+            return None
+        request.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        request.end_headers()
+        try:
+            while shot is not None:
+                request.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n%b\r\n" % (len(shot), shot))
+                time.sleep(0.1)
+                shot = camera.jpeg()
+        except OSError:                                    # the viewer has gone
+            pass
+        return None
 
     def _position(self, name: str) -> dict | None:
         try:

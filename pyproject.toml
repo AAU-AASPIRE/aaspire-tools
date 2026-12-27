@@ -28,7 +28,7 @@ motion = ["paho-mqtt>=2,<3"]
 learn = ["numpy>=1.26", "scipy>=1.11"]
 # modsim's state store; it also needs aaspire-mas and planar-controller beside this repository, and bt-controller.
 simulation = ["pyoxigraph>=0.5,<0.6"]
-# A module's camera (modpy camera): its images drawn, judged and saved; the USB camera itself.
+# A module's camera (modpy.camera): its images drawn, judged and saved; the USB camera itself.
 camera = ["pillow>=10,<13", "numpy>=1.26,<3", "opencv-python-headless>=4.9,<5"]
 test = ["pillow>=10,<13", "numpy>=1.26,<3", "pytest>=7,<9", "owlrl", "pyshacl"]
 

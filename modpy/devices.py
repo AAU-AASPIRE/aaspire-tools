@@ -22,11 +22,15 @@ gripper has moved, so the time stands for that. The lab's ESP32 (172.20.100.167:
 other on; it serves all the grippers over one connection, so the grippers of one process share one
 link per ESP32 (``link_for``). Nothing is sent when a link connects: a container held stays held.
 Simulated, a gripper answers the same way without a connection (``sim: {gripper: {seconds}}``).
+
+**Camera** (``device: {camera: {source, width, height, rotate, keep_passed_days}}``): a USB camera, its verdict and
+its images (modpy.camera).
 """
 from __future__ import annotations
 
 from collections import deque
 import logging
+from pathlib import Path
 import re
 import socket
 import threading
@@ -317,8 +321,9 @@ class Gripper(Device):
             self.sent = key
 
 
-def device(name: str, eq: Equipment) -> Device | None:
-    """The driver of an item's device, or None for an item without one."""
+def device(name: str, eq: Equipment, module: str = "", images: str = "", data: Path = Path("data")) -> Device | None:
+    """The driver of an item's device, or None for an item without one. ``images``, ``data``: where a camera's images
+    go, and where it keeps its count and those not sent yet."""
     if (c3 := eq.device.get("c3bridge")) is not None:
         return C3Robot(name, eq, **c3)
     if (tcp := eq.device.get("tcp")) is not None:
@@ -326,21 +331,24 @@ def device(name: str, eq: Equipment) -> Device | None:
         messages, settle = tcp.pop("messages"), tcp.pop("settle", 0.5)
         return Gripper(name, eq, messages, settle, link_for(name, **tcp))
     if "camera" in eq.device:
-        raise ValueError(f"{name}: a real camera is driven by the camera service (python -m modpy camera), beside FORTE")
+        from .camera import live
+        return live(name, eq, module, images, data)
     if eq.device:
         raise ValueError(f"{name}: a device modpy has no driver for: {sorted(eq.device)}")
     return None
 
 
 class LivePoints(Points):
-    """The items with a device driven, the others simulated (``only``: drive just these items)."""
+    """The items with a device driven, the others simulated (``only``: drive just these items; ``images``, ``data``: a
+    camera's, see ``device``)."""
 
-    def __init__(self, spec: ModuleSpec, speed: float = 1.0, only: set[str] | None = None):
+    def __init__(self, spec: ModuleSpec, speed: float = 1.0, only: set[str] | None = None, images: str = "",
+                 data: Path = Path("data")):
         self.sim = SimPoints(spec, speed)
         self.devices: dict[str, Device] = {}
         try:
             for name, eq in spec.equipment.items():
-                if (only is None or name in only) and (drv := device(name, eq)) is not None:
+                if (only is None or name in only) and (drv := device(name, eq, spec.module, images, data)) is not None:
                     self.devices[name] = drv
         except Exception:
             self.close()

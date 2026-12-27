@@ -1,11 +1,10 @@
 """A camera with its image evaluation, as an item of a module (``device: {camera: ...}``, simulated with
 ``sim: {camera: ...}``): its points are those of the inspection module's spec (aseptic-line,
-cell/modules/inspection.yaml).
+cell/modules/python/inspection.yaml).
 
 ``Camera`` holds the points' logic, the same for the real camera and the simulated one. On Trigger's
-rising edge the image is taken and judged; then Passed, Forced and ImageNo are set and, ``SETTLE`` seconds
-later, Done, so that a FORTE that reads each point on its own over Modbus never sees Done with the last
-vial's verdict. Done goes off with Trigger. Trigger off before the verdict: the image is not counted.
+rising edge the image is taken and judged; then Passed, Forced and ImageNo are set, and Done with them. Done
+goes off with Trigger. Trigger off before the verdict: the image is not counted.
 
 Made to fail (to show or test how the line handles a reject): FailNext's rising edge arms the next vial
 (Armed), SetEvery's takes Every over (FailingEvery: every nth vial counted from then, 0 for none) and drops
@@ -23,19 +22,20 @@ import hashlib
 import io
 import json
 import logging
+import os
+from pathlib import Path
 import threading
 import time
 
 from modgen.spec import Equipment
 
-from .images import Images, Numbers
+from .images import S3, Images, Numbers
 
 log = logging.getLogger(__name__)
 
 INPUTS = {"Ready", "Done", "Passed", "Forced", "Armed", "ImageNo", "FailingEvery"}
 OUTPUTS = {"Trigger", "FailNext", "SetEvery", "Every"}
 EVALUATION = "simulated"        # what an image's record says judged it
-SETTLE = 0.1                    # s between the verdict's points and Done (a Modbus point is read every 10 ms)
 
 
 @dataclass
@@ -58,7 +58,7 @@ class Camera:
         self.outputs: dict[str, object] = {name: False for name in OUTPUTS} | {"Every": 0.0}
         self.armed, self.every, self.counted = False, 0, 0
         self.passed, self.forced, self.number, self.done = False, False, 0, False
-        self._asked, self._look, self._done_at = False, None, None
+        self._asked, self._look = False, None
 
     # The points -----------------------------------------------------------------------------------------
 
@@ -82,7 +82,7 @@ class Camera:
             if rises:
                 self._asked = not self.trouble
             elif not value:
-                self._asked, self._look, self._done_at, self.done = False, None, None, False
+                self._asked, self._look, self.done = False, None, False
         elif name == "FailNext" and rises:
             self.armed = True
         elif name == "SetEvery" and rises:
@@ -94,9 +94,16 @@ class Camera:
         if self._look is not None and (look := self._look(now)) is not None:
             self._look = None
             self._judged(look)
-            self._done_at = now + SETTLE
-        if self._done_at is not None and now >= self._done_at:
-            self._done_at, self.done = None, True
+            self.done = True
+
+    def jpeg(self) -> bytes | None:
+        """What it sees now, for the person at the module; None without an image."""
+        image = self.eye.newest()
+        if image is None:
+            return None
+        data = io.BytesIO()
+        image.convert("RGB").save(data, "JPEG", quality=80)
+        return data.getvalue()
 
     def close(self) -> None:
         self.eye.close()
@@ -129,6 +136,18 @@ class Camera:
                 "evaluation": EVALUATION,
                 "sha256": hashlib.sha256(whole.getvalue()).hexdigest()}
         return {".png": whole.getvalue(), ".jpg": small.getvalue(), ".json": json.dumps(said, indent=1).encode()}
+
+
+def live(name: str, eq: Equipment, module: str, store: str, data: Path) -> Camera:
+    """The camera of an item with a ``device: {camera: ...}``. Its images go to ``store`` (an S3 bucket's URL) with the key
+    in IMAGE_STORE_KEY and IMAGE_STORE_SECRET; without a store they are not kept. ``data``: its count and what is not sent yet."""
+    cfg, folder = eq.device["camera"], data / name
+    numbers = Numbers(folder / "last")
+    if not store:
+        numbers.known = True                              # nothing kept anywhere: nothing to replace
+    images = Images(folder / "waiting", S3(store, os.environ.get("IMAGE_STORE_KEY", ""), os.environ.get("IMAGE_STORE_SECRET", "")),
+                    f"{module}/{name}", numbers, keep_passed_days=cfg.get("keep_passed_days")) if store else None
+    return Camera(name, eq, UsbEye(cfg), module, numbers, images)
 
 
 # The eyes -----------------------------------------------------------------------------------------------------
