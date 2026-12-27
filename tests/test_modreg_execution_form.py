@@ -17,6 +17,8 @@ from modreg.execution import validate
 from modreg.execution_form import Execution
 from modplan.execution import read as read_execution_model
 
+from aas_model.resource_template.resources import stock
+
 from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
 NAMES = ["filling", "capping", "stoppering", "filling-2"]
 RELATIONS = {"Subjects", "ConditionSet", "EffectSet", "Duration"}
@@ -81,10 +83,10 @@ def test_every_state_a_term_reads_or_changes_is_declared_in_the_aas_of_its_subje
                                                                  for e in k["value"] if e["idShort"] != "Target"] for env in new}
     # Its capabilities' states, then what its skills' Conditions read besides (ARSO 0.16): the home switch, whether it moves.
     assert declared[next(a for a in declared if a.endswith("LinearAxis"))] == ["Position", "Referenced", "AtHome", "Moving"]
-    # The module's own: whom it serves and its PackML state and mode (observed: the Occupation mapping sinks them, D64) and
-    # where its places are in the line's frame (observed: the Places mapping composes them).
+    # The module's own: whom it serves and its PackML state and mode (observed: the Occupation mapping sinks them, D64), what its
+    # type knows of what it is loaded with (D84), and where its places are in the line's frame (observed: the Places mapping composes them).
     spec = built(name)[0]
-    assert declared[next(a for a in declared if a.endswith("Module"))] == ["OccupiedBy", "PackMLState", "UnitMode", *(
+    assert declared[next(a for a in declared if a.endswith("Module"))] == ["OccupiedBy", "PackMLState", "UnitMode", *stock(), *(
         f"{p}{axis}" for p, point in spec.points.items() if point.meaning in ("TransferPoint", "ProcessingPoint")
         for axis in ("X", "Y", "Yaw"))]
 

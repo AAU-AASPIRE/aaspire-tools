@@ -19,34 +19,42 @@ from aas_model.submodel_templates.execution import (
     name_capability_terms, type_element, type_reference,
 )
 from aas_model.product_template.asset import LiquidProduct
+from aas_model.resource_template.resources import liquid_measured
 from aas_pydantic import Key, ModelReference
 
 from modgen import binding
 from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
 from modplan.bind import bind
 
+from . import typed
 from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
 from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, judgements, meaning, path
 
 SESSION = "Session"
+WEIGHT = "FillWeight"           # a result: the weight of what was filled in
 # Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z), the
 # unit's rim (its RimHeight) and a module constant (InsertDepth; vocabulary 0.23).
 FRAMED = {"InsertPosition": "AxisOrigin - Mount - RimHeight + InsertDepth"}
 CARRIER_TYPE = "Shuttle"
 
 
-def sent_as(relations, sent: dict[str, ModelReference]) -> None:
-    """An End effect that assigns a property of the capability itself (written before the SkillInvocation, from a constraint such as the
-    vocabulary's ``ContentVolume = FillVolume``) assigns what the SkillInvocation sends for it: the Operation's input of the property's
+def sent_as(relations, sent: dict[str, ModelReference], asked: dict[str, ModelReference] | None = None) -> None:
+    """An effect whose operand is a property of the capability itself (written before the SkillInvocation, from a constraint such as the
+    vocabulary's ``ContentVolume = FillVolume``) has what the SkillInvocation sends for it: the Operation's input of the property's
     meaning (``sent``: property name -> input). The property may be a Range, which as an operand would be a free choice
-    (section 9), while the SkillInvocation sends the requirement; the input is the one value both read."""
-    end = relations.EffectSet.End if relations.EffectSet is not None else None
-    for term in (end.term.values() if end is not None else ()):
-        operand = getattr(term, "Term_01", None)
-        keys = getattr(getattr(operand, "value", None), "key", ())
-        at = next((i for i, k in enumerate(keys) if k.type_ == SMC and k.value == "PropertySet"), None)
-        if at is not None and at + 2 < len(keys) and keys[at + 2].value == "Value" and keys[at + 1].value in sent:
-            term.Term_01 = TermValueReference(value=sent[keys[at + 1].value])
+    (section 9), while the SkillInvocation sends the requirement; the input is the one value both read. Likewise an effect whose
+    operand is what the product requires (a type's: it knows no call), by the name of that subject (``asked``)."""
+    effects = relations.EffectSet
+    for held in (effects.Start, effects.End) if effects is not None else ():
+        for term in held.term.values() if held is not None else ():
+            keys = getattr(getattr(getattr(term, "Term_01", None), "value", None), "key", ())
+            at = next((i for i, k in enumerate(keys) if k.type_ == SMC and k.value in ("PropertySet", "SubjectSet")), None)
+            if at is None or at + 1 >= len(keys):
+                continue
+            own = keys[at].value == "PropertySet" and at + 2 < len(keys) and keys[at + 2].value == "Value"
+            source = (sent if own else asked or {} if keys[at].value == "SubjectSet" else {}).get(keys[at + 1].value)
+            if source is not None:
+                term.Term_01 = TermValueReference(value=source)
 
 
 def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subject, variable) -> None:
@@ -57,6 +65,8 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
       the run);
     - what its steps' capabilities say of the product as a literal, in the order the steps run (Dosing: Weighed false, then
       Weighing: Weighed true), unless the End says it already;
+    - the weight of what it filled in corrects how much liquid it has left, counted by the volume when the call started
+      (aas-model's ``liquid_measured``, D84);
     - a property that classifies a measured one (vocabulary 0.18: FillResult of FillWeight): InTolerance where the output lies
       within what the product requires of it, as it normally does, else OutOfTolerance (D40: a OneOf whose outcomes have
       Conditions; D77 (3): the expected one);
@@ -70,6 +80,11 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
 
     def said(meant: str) -> bool:
         return any(meant in (getattr(getattr(t, "Term_00", None), "supplemental_semantic_ids", None) or []) for t in end.term.values())
+
+    def judged(meant: str) -> bool:
+        """Whether the End has the outcomes that tell apart what becomes of the property (a type's)."""
+        return any(isinstance(t, OneOfEffects) and any(meant in (e.Term_00.supplemental_semantic_ids or [])
+                                                       for o in t.outcome.values() for e in o.term.values()) for t in end.term.values())
 
     def put(term) -> None:
         end.term[f"Term_{len(end.term):02d}"] = term
@@ -90,9 +105,17 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
             text = str(value).lower() if isinstance(value, bool) else str(float(value))
             put(effect(f"{LAB}{prop}", unit(), "assign", TermValue(value=text, value_type="xs:boolean" if isinstance(value, bool) else "xs:double"),
                        description=f"Unit {prop} {text}"))
+    if WEIGHT in measured and not said(f"{LAB}MaterialAmount"):
+        start = effects.Start.term.values() if effects.Start is not None else ()
+        counted = next((t.Term_01.value for t in start if f"{LAB}MaterialAmount" in (t.Term_00.supplemental_semantic_ids or [])
+                        and isinstance(t.Term_01.value, ModelReference)), None)              # by volume; a stopper is counted as one
+        if counted is not None:
+            density = subject("RequiredDensity", RequirementSubject.of(f"{LAB}Density", display_name={"en": "Density of the liquid"}),
+                              lambda s: isinstance(s, RequirementSubject) and s.value.key[0].value == f"{LAB}Density")
+            put(liquid_measured(subject("Resource", None, lambda s: False), variable(WEIGHT), density, counted))
     for result in measured:
         for classifier in voc.classifying(result):
-            if said(f"{LAB}{classifier}"):
+            if said(f"{LAB}{classifier}") or judged(f"{LAB}{classifier}"):
                 continue
             iri = f"{LAB}{result}"
             required = subject(f"Required{result}", RequirementSubject.of(iri, display_name={"en": f"Required {result}"}),
@@ -110,6 +133,8 @@ def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subjec
             continue
         iri = f"{LAB}{prop}"
         put(effect(iri, unit(), "assign", variable(prop), description=f"Unit's {prop} from {result}"))
+        if judged(iri):
+            continue
         put(OneOfEffects(description=f"{prop} of the unit", outcome={
             value: Outcome(supplemental_semantic_ids=[f"{LAB}{value}"], qualifiers=[expected_outcome()] if value == good else [],
                            Condition=OutcomeCondition(term={"Term_00": condition(iri, unit(), "eq", individual(f"{LAB}{value}"),
@@ -205,11 +230,14 @@ def held_by_aas(components: list[dict]) -> dict[str, list[tuple[str, str]]]:
 
 
 def write_call(container, id_short: str, cls: str, composite_name: str, spec: ModuleSpec, parts: dict[str, ModelReference],
-               held: dict[str, list[tuple[str, str]]] | None = None, axes: set[str] | None = None) -> None:
+               held: dict[str, list[tuple[str, str]]] | None = None, axes: set[str] | None = None, of_type: bool = False,
+               own: dict[str, ModelReference] | None = None) -> None:
     """Give the offered capability ``container`` (``id_short`` in the offered set, of the class ``cls``) the SkillInvocation of the composite
     ``composite_name`` that realizes it; ``parts``: what the composite is made of (``capabilities.composition``); ``held``: the
     properties with a value of each part (``held_by_aas``; by default ``held_by_spec``); ``axes``: the equipment with an origin
-    coordinate (``axes_by_aas``; by default ``axes_by_spec``)."""
+    coordinate (``axes_by_aas``; by default ``axes_by_spec``); ``of_type``: what it needs and changes is its type's
+    (``typed.give``), which says where the shuttle stands too; ``own``: the capability's own fixed value of what a type says the product
+    requires, by the name of that subject, for what the composite does not take as an input (a skill planned for 2 mL)."""
     held = held_by_spec(spec) if held is None else held
     axes = axes_by_spec(spec) if axes is None else axes
     from .capabilities import vocabulary
@@ -222,8 +250,9 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     subjects = container.SubjectSet.SubjectContainer
 
     def subject(name: str, made, same) -> ModelReference:
-        """The subject ``same`` finds, else ``made`` added as ``name``."""
-        found = next((n for n, s in subjects.items() if same(s.Subject)), None)
+        """The subject of that name (the lab's names are the same in every capability, D75), else the one ``same`` finds, else
+        ``made`` added as ``name``."""
+        found = name if name in subjects else next((n for n, s in subjects.items() if same(s.Subject)), None)
         if found is None:
             subjects.update(SubjectSet.of(**{name: made}).SubjectContainer)
             found = name
@@ -297,9 +326,9 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             on_it = condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle")
             sets = relations.ConditionSet or ConditionSet()
             pre = sets.Pre or PreTerms()
-            if not any(t == on_it for t in pre.term.values()):
+            if not typed.states(relations, on_it):
                 pre.term[f"Term_{len(pre.term):02d}"] = on_it
-            sets.Pre, relations.ConditionSet = pre, sets
+                sets.Pre, relations.ConditionSet = pre, sets
         elif source.kind == "property":
             inputs.append((variable(name), source.handle))
         else:
@@ -315,24 +344,28 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     serves = condition(f"{LAB}OccupiedBy", this, "eq", occupant(), description="Serves the task")
     sets = relations.ConditionSet or ConditionSet()
     held = sets.Invariant or InvariantTerms()
-    if not any(t == serves for t in held.term.values()):
+    if not typed.states(relations, serves):
         held.term[f"Term_{len(held.term):02d}"] = serves
-    sets.Invariant, relations.ConditionSet = held, sets
+        sets.Invariant, relations.ConditionSet = held, sets
     relations.SkillInvocation = SkillInvocation.of(inputs, error_code=variable("ErrorID"))
-    sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()})
+    sent_as(relations, {meaning(source.meaning).rsplit("/", 1)[-1]: variable(name) for name, source in found.items()},
+            {**(own or {}), **{source.key[-1].value: sent for sent, source in inputs[1:] if isinstance(source, ModelReference)
+                               and source.key[-2].value == "SubjectSet"}})
     what_it_makes(relations, spec, composite_name, unit, subject, variable)
     stated = spec.capabilities.get(id_short)
     if stated is not None and stated.at is not None:
-        # The unit at the module's point (vocabulary 0.17: a unit is where the resource holding it is): the shuttle holding it there.
         held_by = carrier()
         place = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, stated.at))
+        # The unit at the module's point (vocabulary 0.17: a unit is where the resource holding it is): the shuttle holding it there.
+        there = [] if of_type else [condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle"),
+                                    condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}")]
+        if stated.landed:                            # of this machine, also where its type does not ask for it
+            there.append(condition(f"{LAB}Landed", held_by, "eq", TermValue(value="true", value_type="xs:boolean"), description="Shuttle landed"))
         sets = relations.ConditionSet or ConditionSet()
         pre = sets.Pre or PreTerms()
-        landed = [condition(f"{LAB}Landed", held_by, "eq", TermValue(value="true", value_type="xs:boolean"),
-                            description="Shuttle landed")] if stated.landed else []
-        for term in (condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle"),
-                     condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}"), *landed):
-            if not any(t == term for t in pre.term.values()):
+        for term in there:
+            if not typed.states(relations, term):
                 pre.term[f"Term_{len(pre.term):02d}"] = term
-        sets.Pre, relations.ConditionSet = pre, sets
+        if pre.term:
+            sets.Pre, relations.ConditionSet = pre, sets
     name_capability_terms(relations, container.SubjectSet)                # what was added after the build: named as the validator names terms

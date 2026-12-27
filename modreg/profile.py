@@ -62,7 +62,7 @@ from modsync.device import Snapshot, literal
 
 from modgen import binding
 
-from . import model
+from . import model, typed
 from .conditions import skill_conditions
 from .authoring import (
     delegated, mapping_configuration, operation_log, put, record_field, response_sink, response_source, sink, source,
@@ -1146,7 +1146,8 @@ class Describer:
         self.written = Execution(posted(self.spec, classes - {None}), identity(self.spec)[1])
         components = component_descriptions(self.spec, self.written)
         parts = composition(self.spec, realized_in(components), {item: component_identity(self.spec, item)[1] for item in components})
-        return capability_description(found, stated, parts=parts, execution=self.written, spec=self.spec), components
+        return capability_description(found, stated, parts=parts, execution=self.written, spec=self.spec,
+                                    type_aas=model.type_aas(self.spec.aas.derived_from)), components
 
     def control_configuration(self) -> model.ModuleControlConfiguration:
         snap, drift, t = self.snap, self.drift, self.spec.targets[self.target]
@@ -1246,7 +1247,7 @@ class Describer:
         if asset.capability_description is not None:
             # What the line plans before and after what it offers: serving a unit (Occupying) and letting it go (Releasing).
             from .capabilities import module_control
-            control = module_control(sorted({c.at for c in (spec.capabilities or {}).values() if c.at}))
+            control = module_control(derived_from, sorted({c.at for c in (spec.capabilities or {}).values() if c.at}))
             asset.capability_description.CapabilitySet[control.id_short] = control
         for item, part in parts.items():
             part.capability_description = described.get(item)
@@ -1269,8 +1270,14 @@ class Describer:
         asset.variables.Knowledge = asset.variables.Knowledge or Knowledge(variable={})
         asset.variables.Knowledge.variable["OccupiedBy"] = occupied_by()
         asset.variables.Knowledge.variable.update(readiness())          # its PackML state and unit mode (D64)
+        for name, variable in typed.knowledge(derived_from).items():    # what else its type knows of it: what it is loaded with (D84)
+            asset.variables.Knowledge.variable.setdefault(name, variable)
         asset.asset_interfaces_mapping_configuration = self.mappings()
         asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(self.occupation())
+        if (load := typed.loaded(derived_from)) is not None:            # with nothing yet: a person says what was put in
+            from aas_model.submodel_templates.parameters import ResourceParameters
+            asset.parameters = ResourceParameters(id_short="Parameters", parameter={typed.LOAD: load[0]})
+            asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(load[1])
         if (state := self.observed(None)) is not None:
             asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(state)
         if (found := self.places()) is not None:
@@ -1314,7 +1321,7 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
                            parts: dict[str, dict[str, ModelReference]] | None = None,
                            *, execution, spec: ModuleSpec | None = None,
                            held: dict[str, list[tuple[str, str]]] | None = None,
-                           axes: set[str] | None = None) -> model.ModuleCapabilityDescription | None:
+                           axes: set[str] | None = None, type_aas: str | None = None) -> model.ModuleCapabilityDescription | None:
     """The capabilities ``found`` (derived from the skills), each with its meaning (marked Derived),
     the properties its skill sets (marked Derived), the facts ``stated`` for its class (meaning ->
     (name, what is stated)), and the skill realizing it (CapabilityRealizedBy, a reference into the
@@ -1325,7 +1332,8 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
     of (``capabilities.composition``); a capability only a plan would realize says it itself
     (``Offer.composed_of``). Every capability it uses is named, also a single one, where IDTA 02020 has
     a composition of two at least. ``execution`` (``execution_form.Execution``): what writing what each needs and changes in the
-    execution model needs, and where the declarations its terms make are collected."""
+    execution model needs, and where the declarations its terms make are collected. ``type_aas``: the id of the module's Type AAS, whose
+    capability of that class says what it needs and changes (``typed``); where it has none, the vocabulary does."""
     from .capabilities import constrain_offer, vocabulary            # it builds on this module's helpers
     containers, count, named = {}, Counter(o.capability for o in found), named or {}
     # A name stays taken while the skill it names still offers its capability.
@@ -1375,11 +1383,22 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
             PropertySet={"PropertySet": model.StatedPropertySet(id_short="PropertySet", PropertyContainer=properties)} if properties else {},
             CapabilityRelations=model.ModuleCapabilityRelations(id_short="CapabilityRelations", CapabilityRealizedBy=realized,
                                                                 ComposedOfSet=composed))
-        constrain_offer(containers[id_short], OFFERED_SET, local(offer.capability), execution)
+        source = typed.offered(type_aas, offer.capability)
+        if source is not None:
+            typed.give(containers[id_short], source, cap.at if cap else None)
+        else:
+            constrain_offer(containers[id_short], OFFERED_SET, local(offer.capability), execution)
+        from .call_form import sent_as, write_call
+        # What a type says the product requires is, where no call sends it, the value of the capability's own.
+        ranged = {prop for prop, value in properties.items() if next(iter(value.PropertyRange or {}), None)}
+        own = {f"Required{prop}": path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, prop),
+                                       ("Range" if prop in ranged else "Property", "Value")) for prop in properties}
         if spec is not None and offer.keys and offer.skill_name in spec.composites:
-            # D40: what the composite is sent, bound by meaning (``call_form``)
-            from .call_form import write_call
-            write_call(containers[id_short], id_short, local(offer.capability), offer.skill_name, spec, used, held, axes)
+            # D40: what the composite is sent, bound by meaning (``call_form``); a constant of the skill is sent nothing
+            write_call(containers[id_short], id_short, local(offer.capability), offer.skill_name, spec, used, held, axes,
+                       of_type=source is not None, own={k: v for k, v in own.items() if k.removeprefix("Required") not in ranged})
+        elif source is not None:                     # no call yet
+            sent_as(containers[id_short].CapabilityRelations, {}, own)
     if not containers:
         return None
     return model.ModuleCapabilityDescription(id_short="CapabilityDescription", CapabilitySet={

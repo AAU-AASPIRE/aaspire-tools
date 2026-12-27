@@ -356,7 +356,8 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
     for key in ("Weigh_Result_Weight", "Filling_Result_FillWeight"):
         assert at(properties, key, "unit")["value"] == spec.equipment["Scale"].inputs["Weight"].unit == "g"
         assert at(properties, key, "type")["value"] == "number"
-    assert "Parameters" not in [s["idShort"] for s in module_aas["submodels"]]
+    # Its Parameters are what a person loads it with (D84), nothing of its skills.
+    assert names(submodel(module_aas, "Parameters")) == ["MaterialLoad"]
 
 
 def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_after():
@@ -679,7 +680,7 @@ def test_equipment_data_points_and_mappings(stoppering, stoppering_aas):
     assert sum(len(children(at(c, "Sources"))) for c in rows) == len(points)
     # A skill parameter of the current or last run is a field as well, not a Parameters entry.
     assert ids(points["MoveAxis_Parameter_Position"])[1] == f"{BASE}/skills/MoveAxis/Parameters/Position"
-    assert "Parameters" not in [s["idShort"] for s in stoppering_aas["submodels"]]
+    assert names(submodel(stoppering_aas, "Parameters")) == ["MaterialLoad"]
 
 
 def test_the_dmp_reads_the_mappings_as_written(stoppering_all):

@@ -3,9 +3,9 @@ component's in its own AAS, a Capability Description with one set named after it
 capabilities its primitives realize (role NotAssigned: no product asks for them); the module's
 offered ones composed of them (``composition``); and the constraints of every capability.
 
-A capability's conditions and effects are what the vocabulary says of its class wherever it is used and, for a
-component's capability, what the module spec says holds on this module (a skill's ``capability``:
-named values, conditions on another item's state). They are written in the execution model (``execution_form``,
+What an offered capability needs and changes is what the module's type says (``typed``: aas-model's), or, where that says nothing, what
+the vocabulary says of its class. A component's capability has what the vocabulary says of its class wherever it is used and what
+the module spec says holds on this module (a skill's ``capability``: named values, conditions on another item's state). They are written in the execution model (``execution_form``,
 docs/execution-model.md): ConditionSet, EffectSet and Duration in the capability's CapabilityRelations, no state
 among its properties, and the states declared in the Knowledge of their subject's AAS. What stays in the ConstraintSet (a
 BasicConstraint about a property of the capability, IDTA 02020) is what is for matching: a requirement on the capability's own
@@ -19,11 +19,9 @@ from collections.abc import Iterable
 
 from aas_model.constants import LAB
 from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES as MODULE_CONTROL
-from aas_model.resource_template.operational import ready_for_production
-from aas_model.submodel_templates.execution import (
-    SkillInvocation, ConditionSet, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, Not, PreTerms, SubjectSet, TermValue,
-    condition, effect, name_capability_terms, type_reference,
-)
+from aas_model.resource_template.operational import left, releasing
+from aas_model.resource_template.references import coordinate_ref
+from aas_model.submodel_templates.execution import SkillInvocation, name_capability_terms
 from aas_pydantic import Capability, Key, ModelReference, Qualifier
 from aas_pydantic.submodel_templates import capability_description as cd
 
@@ -31,8 +29,8 @@ from modgen.spec import CapabilityProperty, ModuleSpec, Skill, walk
 from modplan.expression import parse
 from modplan.vocabulary import Vocabulary
 
-from . import model
-from .execution_form import SELF, TASK_REF, UNIT, UNIT_TYPE, Execution, Form, property_meaning, skill_start
+from . import model, typed
+from .execution_form import SELF, UNIT, Execution, Form, property_meaning, skill_start
 from .profile import (CAPABILITIES, CAPABILITY, SKILLS, SMC, capability_property, field_ref, identity, meaning,
                       path)
 
@@ -270,50 +268,38 @@ def constrain_offer(container: model.ModuleCapabilityContainer, set_name: str, c
     name_capability_terms(container.CapabilityRelations, container.SubjectSet)             # set after the build, so the validator that names the terms did not run
 
 
-def module_control(points: Iterable[str] = ()) -> model.ModuleCapabilitySet:
+def module_control(type_aas: str | None = None, points: Iterable[str] = ()) -> model.ModuleCapabilitySet:
     """Occupying (realized by Occupy) and Releasing (Release): the module starts serving the task of the unit on a shuttle and
-    stops. Both calls send the task's IRI as the Session (D50) and fail where they answer an error code. Who the module serves
-    (OccupiedBy) is observed: the module publishes its occupant's session (Occupation/OccupiedBy) and the AAS's Occupation mapping sinks it
-    into the state store, so the tree waits for the End effect rather than writing it (D36, D37). Custody stays at the
-    shuttle (D39). ``points``: where a shuttle stands for what the module offers (a capability's ``at``); it is released once
-    the shuttle has left them (D86), as aas-model's modules are."""
-    # aas-model's ``left``, written here: the images take an older aas-model, which has none
-    left = lambda shuttle, point: Not(description="Shuttle has left the point", term={"Term_00": condition(       # noqa: E731
-        f"{LAB}Location", shuttle, "eq", path("{aas_id}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, point)),
-        description="Shuttle at the point")})
+    stops. What they need and change is the type's (``typed``); how they are called is written here. Both calls send the task's IRI as
+    the Session (D50) and fail where they answer an error code. Who the module serves (OccupiedBy) is observed: the module publishes
+    its occupant's session (Occupation/OccupiedBy) and the AAS's Occupation mapping sinks it into the state store, so the tree waits
+    for the End effect rather than writing it (D36, D37). Custody stays at the shuttle (D39). ``points``: where a shuttle stands for
+    what the module offers (a capability's ``at``); a module whose units leave it on their shuttle is released once that has left them
+    (D86)."""
+    points, stated = tuple(points), typed.control(type_aas)
+    if points and typed.said(stated["Releasing"]) == typed.said(releasing()):     # the unit is taken away again, from a point the type knows none of
+        stated = {**stated, "Releasing": releasing(coordinate_ref(typed.POINT))}
 
-    def container(name: str, skill: str, carrier: str, unit: str, pre, end) -> model.ModuleCapabilityContainer:
+    def container(name: str, skill: str) -> model.ModuleCapabilityContainer:
         at = lambda *steps: path(CAPABILITIES, (SMC, MODULE_CONTROL), (SMC, name), *steps)                   # noqa: E731
-        subject = lambda s: at((SMC, "SubjectSet"), (SMC, s))                                                  # noqa: E731
         start = lambda v: ModelReference(key=(*skill_start(skill), Key(type_="Property", value=v)))           # noqa: E731
-        this, shuttle, held, task = (subject(s) for s in ("Resource", "Shuttle", "Unit", "Task"))
-        subjects = SubjectSet.of(
-            Resource=ExecutionSubject(display_name={"en": "This module"}, description="The resource owning the capability.",
-                                      value=ModelReference(key=(Key(type_="AssetAdministrationShell", value="{aas_id}"),))),
-            Shuttle=ExecutionSubject(display_name={"en": carrier}, description="A carrier.", value=type_reference("Shuttle")),
-            Unit=ExecutionSubject(display_name={"en": unit}, description="A unit of a product.", value=type_reference(UNIT_TYPE)),
-            Task=ExecutionSubject(display_name={"en": "Task served"}, description="The task occupying the resource.", value=TASK_REF))
-        relations = model.ModuleCapabilityRelations(
-            id_short="CapabilityRelations",
-            CapabilityRealizedBy={"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=at(("Capability", "Capability")),
-                                                                      second=path(SKILLS, (SMC, skill)))},
-            ConditionSet=ConditionSet(Pre=PreTerms(term={f"Term_{i:02d}": t for i, t in enumerate(pre(this, shuttle, held, task))})),
-            EffectSet=EffectSet(End=EndTerms(term={f"Term_{i:02d}": t for i, t in enumerate(end(this, shuttle, held, task))})),
-            Duration=ExecutionDuration(Value=TermValue(value="2.0", value_type="xs:double")),      # nominal, s
-            SkillInvocation=SkillInvocation.of([(start("Session"), task)], error_code=start("ErrorID")))
-        capability = Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[f"{LAB}{name}"],
-                                display_name={"en": name}, description=f"{name}, realized by {skill}")
-        return model.ModuleCapabilityContainer(id_short=name, Capability=capability, SubjectSet=subjects, CapabilityRelations=relations)
-
-    occupying = container(
-        "Occupying", "Occupy", "Delivering shuttle", "Unit received",
-        lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
-                                           *ready_for_production(this).values()],             # ready, in Production (D64)
-        lambda this, shuttle, unit, task: [effect(f"{LAB}OccupiedBy", this, "assign", task, description="Serves the task")])
-    releasing = container(
-        "Releasing", "Release", "Collecting shuttle", "Unit released",
-        lambda this, shuttle, unit, task: [condition(f"{LAB}HeldBy", unit, "eq", shuttle, description="Unit on the shuttle"),
-                                           condition(f"{LAB}OccupiedBy", this, "eq", task, description="Serves the task"),
-                                           *(left(shuttle, p) for p in points)],
-        lambda this, shuttle, unit, task: [effect(f"{LAB}OccupiedBy", this, "clear", description="Free again")])
-    return model.ModuleCapabilitySet(id_short=MODULE_CONTROL, CapabilityContainer={"Occupying": occupying, "Releasing": releasing})
+        made = model.ModuleCapabilityContainer(
+            id_short=name,
+            Capability=Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[f"{LAB}{name}"],
+                                  display_name={"en": name}, description=f"{name}, realized by {skill}"),
+            CapabilityRelations=model.ModuleCapabilityRelations(
+                id_short="CapabilityRelations",
+                CapabilityRealizedBy={"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=at(("Capability", "Capability")),
+                                                                          second=path(SKILLS, (SMC, skill)))}))
+        waits = any(typed.of_the_place(t) for t in stated[name].CapabilityRelations.ConditionSet.Pre.term.values())
+        typed.give(made, (name, stated[name]), points[0] if points else None, MODULE_CONTROL)
+        if waits:                                                              # for each of the points its capabilities are done at
+            pre = made.CapabilityRelations.ConditionSet.Pre
+            for point in points[1:]:
+                pre.term[f"Term_{len(pre.term):02d}"] = left(at((SMC, "SubjectSet"), (SMC, "Shuttle")), coordinate_ref(point))
+        made.CapabilityRelations.SkillInvocation = SkillInvocation.of(
+            [(start("Session"), at((SMC, "SubjectSet"), (SMC, "Task")))], error_code=start("ErrorID"))
+        name_capability_terms(made.CapabilityRelations, made.SubjectSet)
+        return made
+    return model.ModuleCapabilitySet(id_short=MODULE_CONTROL, CapabilityContainer={
+        "Occupying": container("Occupying", "Occupy"), "Releasing": container("Releasing", "Release")})

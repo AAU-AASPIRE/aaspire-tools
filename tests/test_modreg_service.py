@@ -159,9 +159,9 @@ def test_registering_a_module_publishes_its_aas(service, aas_server, stoppering)
     profile = stoppering
     status, answer = send(url, profile)
     assert status == 201 and answer["id_short"] == "StopperingModule" and not answer["unchanged"]
-    assert len(answer["submodels"]) == 7      # with the Capability Description, without what was built
+    assert len(answer["submodels"]) == 8      # with the Capability Description and what it is loaded with, without what was built
     # Created on the AAS server: every submodel, then the shell.
-    assert aas_server.calls.count("POST submodels") == 7 and aas_server.calls[-1] == "POST shells"
+    assert aas_server.calls.count("POST submodels") == 8 and aas_server.calls[-1] == "POST shells"
     shell = aas_server.items[("shells", b64(answer["id"]))]
     assert shell["assetInformation"]["globalAssetId"] == profile["global_asset_id"]
     # Kept by the service: the profile as sent and the AAS built from it.
@@ -191,11 +191,11 @@ def test_registering_a_module_publishes_its_aas(service, aas_server, stoppering)
     changed["nameplate"] = {"SerialNumber": {"value": "STOP-0002"}}
     status, renewed = send(url, changed)
     assert status == 201 and renewed["digest"] != answer["digest"]
-    assert aas_server.calls[before:].count("PUT submodels") == 7 and "POST submodels" not in aas_server.calls[before:]
+    assert aas_server.calls[before:].count("PUT submodels") == 8 and "POST submodels" not in aas_server.calls[before:]
 
     request = urllib.request.Request(f"{url}/profiles/StopperingModule", method="DELETE")
     with urllib.request.urlopen(request, timeout=30) as response:
-        assert len(json.loads(response.read())["published"]) == 8
+        assert len(json.loads(response.read())["published"]) == 9
     assert aas_server.items == {} and get(f"{url}/profiles") == []
     with pytest.raises(urllib.error.HTTPError):                    # the record goes with it
         get(f"{url}/build/StopperingModule")
@@ -291,7 +291,7 @@ def test_the_command_line(service, tmp_path, capsys):
     written = tmp_path / "profiles" / "StopperingModule.json"
     assert json.loads(written.read_text(encoding="utf-8"))["aas_type"] == "Module"
     assert main(["build", str(written), "--out", str(tmp_path / "aas")]) == 0
-    assert len(json.loads((tmp_path / "aas" / "StopperingModule.json").read_text(encoding="utf-8"))["submodels"]) == 7
+    assert len(json.loads((tmp_path / "aas" / "StopperingModule.json").read_text(encoding="utf-8"))["submodels"]) == 8
     assert main(["register", str(written), "--service", url]) == 0
     assert "registered: StopperingModule" in capsys.readouterr().out
     assert main(["register", str(written), "--service", url]) == 0
@@ -361,6 +361,11 @@ def test_the_skill_editor_has_a_flow_checked_and_a_skill_planned(service, aas_se
     volume = next(v for p in next(c for c in two["value"] if c["idShort"] == "PropertySet")["value"] if p["idShort"] == "FillVolume"
                   for v in p["value"] if v["idShort"] == "Value")
     assert (volume["modelType"], volume.get("valueType"), volume.get("value")) == ("Property", "xs:double", "2.0")
+    # The call sends no volume: what it fills in and takes from the liquid left is that number, not what the product requires (a skill
+    # that fills another volume is not matched).
+    changes = json.dumps(next(c for c in next(c for c in two["value"] if c["idShort"] == "CapabilityRelations")["value"]
+                              if c["idShort"] == "EffectSet"))
+    assert "RequiredFillVolume" not in changes and changes.count('{"type": "SubmodelElementCollection", "value": "FillVolume"}') == 3
     status, answer = post(f"{url}/check/FillingModule")
     assert answer["skills"] == {"Filling": [], "FillTwo": []}
     assert post(f"{url}/plan/FillingModule", {"capability": "Filling", "values": {"FillVolume": 2.0},

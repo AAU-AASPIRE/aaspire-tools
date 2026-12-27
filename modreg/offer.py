@@ -34,12 +34,15 @@ from modgen.spec import Capability as CapabilitySpec, CapabilityProperty, Compos
 from modsync.aasjson import at, children, submodel
 from modsync.described import described
 
-from . import model
+from . import model, typed
 from .derive import Offer, Property, local, offers as derived_offers
 from .model import Module
 from aas_model.submodel_templates.arso import skills as arso
+from aas_model.submodel_templates.knowledge import Knowledge
+from aas_model.submodel_templates.parameters import ResourceParameters
+from aas_model.submodel_templates.variables import Variables
 from .call_form import axes_by_aas, held_by_aas
-from .profile import OFFERED_SET, Describer, capability_description, prop, put
+from .profile import OFFERED_SET, Aimc, AimcMappingConfigurations, Describer, capability_description, prop, put
 from .projection import project, target
 
 
@@ -225,15 +228,15 @@ def stated_facts(description: dict | None) -> tuple[dict, dict, list[dict]]:
         old = stated.get(iri, (name, CapabilitySpec()))[1]
         stated[iri] = (name, CapabilitySpec(
             description=old.description or ("" if ", realized by " in about else about),
-            properties={**old.properties, **facts}, at=old.at or point_of(box)))
+            properties={**old.properties, **facts}, at=old.at or point_of(box), landed=old.landed or landed(box)))
     return stated, named, by_hand
 
 
 def point_of(box: dict) -> str | None:
-    """The point of the module a capability needs its unit's carrier at (the spec's `at`): the coordinate a Pre on Location
-    compares with."""
-    pre = at(box, "CapabilityRelations", "ConditionSet", "Pre")
-    for term in children(pre):
+    """The point of the module a capability needs its unit's carrier at (the spec's `at`): the coordinate a Pre or an Invariant on
+    Location compares with."""
+    held = at(box, "CapabilityRelations", "ConditionSet")
+    for term in [t for phase in ("Pre", "Invariant") for t in children(at(held, phase))]:
         fluent, operand = at(term, "Term_00"), at(term, "Term_01")
         if fluent is None or operand is None or operand.get("modelType") != "ReferenceElement":
             continue
@@ -242,6 +245,14 @@ def point_of(box: dict) -> str | None:
             if len(keys) >= 2 and keys[-2] == "Coordinates":
                 return keys[-1]
     return None
+
+
+def landed(box: dict) -> bool:
+    """Whether a capability needs that carrier set down at the point (the spec's `landed`)."""
+    held = at(box, "CapabilityRelations", "ConditionSet")
+    return point_of(box) is not None and any(
+        k["value"] == typed.LANDED for phase in ("Pre", "Invariant") for t in children(at(held, phase))
+        for r in (at(t, "Term_00") or {}).get("supplementalSemanticIds", []) for k in r["keys"])
 
 
 def has_capabilities(module: dict, components: list[dict]) -> bool:
@@ -330,6 +341,39 @@ def written(module: dict, components: list[dict], found: list[Offer]):
     return Execution(posted(spec, classes - {None}), module["assetAdministrationShells"][0]["id"])
 
 
+def declare(module: dict, asset: Module) -> None:
+    """Give an AAS written before its type said what a module of its kind is loaded with (D84) what it lacks of that: the state
+    variables, which its capabilities' conditions and effects are about, what a person loads it with, and the mapping between them."""
+    variables = {name: v for name, v in typed.knowledge(asset.derived_from).items() if name not in typed.knowledge(None)}
+    held = [at(submodel(module, "Variables"), "Knowledge"), at(submodel(module, "AssetInterfacesMappingConfiguration"), "MappingConfigurations")]
+    if not variables or None in held:
+        return
+    holder = Module(id_short=asset.id_short, id=asset.id, asset_type=asset.asset_type, derived_from=asset.derived_from,
+                    variables=Variables(id_short="Variables", Knowledge=Knowledge(variable=variables)))
+    if (load := typed.loaded(asset.derived_from)) is not None:
+        holder.parameters = ResourceParameters(id_short="Parameters", parameter={typed.LOAD: load[0]})
+        holder.asset_interfaces_mapping_configuration = Aimc(id_short="AssetInterfacesMappingConfiguration",
+                                                             MappingConfigurations=AimcMappingConfigurations(value=[load[1]]))
+    model.inject_ids(holder)
+    made = model.environment(holder)
+    knowledge, mappings = held
+    add(knowledge, [v for v in children(at(submodel(made, "Variables"), "Knowledge")) if v["idShort"] in variables])
+    if load is None:
+        return
+    # A mapping's idShort may be absent in a list of the server's: it is told by what it writes.
+    mine = {t for config in children(mappings) for t in targets(config, "Sinks")}
+    mappings["value"] += [config for config in children(at(submodel(made, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
+                          if not set(targets(config, "Sinks")) <= mine]
+    parameters = submodel(module, "Parameters")
+    if parameters is None:
+        parameters = submodel(made, "Parameters")
+        module["submodels"].append(parameters)
+        module["assetAdministrationShells"][0].setdefault("submodels", []).append(
+            {"type": "ModelReference", "keys": [{"type": "Submodel", "value": parameters["id"]}]})
+    else:
+        add(parameters, children(submodel(made, "Parameters")), "submodelElements")
+
+
 def capabilities(module: dict, components: list[dict]) -> dict:
     """The module's AAS with its offered capabilities derived anew from its skills and those of its
     components (``modreg.derive``): what a skill sets is replaced, the facts the description states
@@ -345,7 +389,7 @@ def capabilities(module: dict, components: list[dict]) -> dict:
     spec = spec.model_copy(update={"capabilities": {**(spec.capabilities or {}), **{n: s for n, s in stated.values() if s.at}}})  # where each needs its unit
     description = capability_description(found, stated, named, composed(module, components), execution=written(module, components, found),
                                          spec=spec, held=held_by_aas(components),
-                                         axes=axes_by_aas(module))
+                                         axes=axes_by_aas(module), type_aas=model.derived(module["assetAdministrationShells"][0]))
     derived = {o.capability for o in found}
     kept = [box for box in by_hand if at(box, "Capability")["supplementalSemanticIds"][0]["keys"][0]["value"] not in derived]
     # Sets the module's own description holds besides (its components', in an AAS written before the
@@ -374,6 +418,7 @@ def capabilities(module: dict, components: list[dict]) -> dict:
         at(new, OFFERED_SET)["value"] += [box for box in kept if box["idShort"] not in {b["idShort"] for b in children(at(new, OFFERED_SET))}]
     have = {s.get("idShort") for s in children(new)}
     new["submodelElements"] += [s for s in others if s.get("idShort") not in have]
+    declare(module, asset)
     if old is not None:
         new["id"] = old["id"]
         if bare(new) == bare(old):                     # only the ids aas-model draws anew differ
