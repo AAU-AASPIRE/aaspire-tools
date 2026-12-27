@@ -42,6 +42,9 @@ from .expression import NAME, Expression, formula
 from .vocabulary import Vocabulary, local
 
 OFFERED_SET = "OfferedCapabilities"
+# What a capability says of the module as a whole that is the line's to plan, not the module's: whom it serves (its occupation,
+# Occupying), and how much is left of what it is loaded with (D84).
+OF_THE_LINE = frozenset({"OccupiedBy", "MaterialAmount"})
 RESET = "Resetting"
 
 
@@ -212,20 +215,16 @@ class _Terms:
         found, cap = self.found, self.cap
         for phase, kind in (("pre", "Pre"), ("invariant", "Invariant")):
             for term in self.atoms(getattr(found, phase)):
-                if isinstance(term, model.Condition) and (
-                        isinstance(term.operand, model.SubjectRef) and self.carrier(term.operand)
-                        or isinstance(term.fluent.subject, model.SubjectRef) and self.carrier(term.fluent.subject)
-                        or local(term.property) == "OccupiedBy"):
-                    continue                     # what holds the unit (a shuttle, D40), where it is and whom the module serves (its
-                                                 # occupation, Occupying): the line's, not the module's to plan
-                self.condition(term, kind)
+                if not self.of_the_line(term):
+                    self.condition(term, kind)
         for term in self.atoms(found.during):                    # a definition that holds while it runs: an Invariant "="
             self.effect(term, "Invariant", during=True)
         for term in self.atoms([t for t in found.end if not isinstance(t, model.OneOf)]):
-            self.effect(term, "Post")            # an outcome (in or out of tolerance) classifies a result: the line's to plan on, not modplan's
+            if not self.of_the_line(term):
+                self.effect(term, "Post")        # an outcome (in or out of tolerance) classifies a result: the line's to plan on, not modplan's
         for term in self.atoms(found.post):
             self.post_condition(term)
-        if found.start:
+        if any(not self.of_the_line(term) for term in found.start):
             raise self.refuse("a Start effect")
         if found.duration is not None:
             cap.after, cap.stated = self.expression("=", found.duration, "Duration"), True      # an explicit Duration wins (spec 5.7)
@@ -237,6 +236,13 @@ class _Terms:
         # A property that is the rate of what a Post changes: the change goes at that rate (0.10), as the End effect's Rate says.
         for c, rate in self.rated:
             cap.rates[c.var] = rate
+
+    def of_the_line(self, term) -> bool:
+        """What the line plans, not the module: ``OF_THE_LINE``, and what holds the unit (a shuttle, D40; a nest) and where that is."""
+        return isinstance(term, (model.Condition, model.Effect)) and (
+            isinstance(term.operand, model.SubjectRef) and self.carrier(term.operand)
+            or isinstance(term.fluent.subject, model.SubjectRef) and self.carrier(term.fluent.subject)
+            or local(term.property) in OF_THE_LINE)
 
     def atoms(self, terms):
         """The atoms of a phase: a conjunction is its terms; the negation of a boolean `eq` is an atom too (not known to be that value)."""
