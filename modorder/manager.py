@@ -425,12 +425,13 @@ class Manager(Queueing, Modules, Recovering):
                 moved = before != (order.progress, order.tasks)
                 recovered = order.recovery.get("result") == WAITING        # it was stopped for the line to be brought back
                 ended_now = bool(found.get("done") or found.get("aborted"))
-                if found.get("aborted") and recovered:
+                early = found.get("done") and found.get("units") and (recovered or order.to_come())
+                if (found.get("aborted") and recovered) or early:
                     try:                                  # each unit it halted on the line has its deviation by now
                         left = self.backend.deviations(order.batches())
                     except RuntimeError:
                         continue                          # which were begun is not known: at the next poll
-                    order.halted(found.get("units") or [], {d["task"] for ds in left.values() for d in ds}, first)
+                    order.sorted_out(found.get("units") or [], {d["task"] for ds in left.values() for d in ds}, first)
                 if (found.get("done") or (found.get("aborted") and recovered)) and order.to_come():
                     ended_now, moved = False, True
                     self._interrupted(order, ". ".join(filter(None, [

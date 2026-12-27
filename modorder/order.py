@@ -274,19 +274,21 @@ class Order:
         ended = [t["status"] for t in self.tasks]
         self.progress = {**self.progress, "delivered": ended.count("Delivered"), "rejected": ended.count("Rejected")}
 
-    def halted(self, units: list[dict], about: set[str], first: int) -> None:
-        """The backend's batch, from task ``first`` on, was stopped (D88). A unit that was under way is not finished: Aborted. One
-        of which nothing was on the line yet (none of the tasks in ``about``, those that left something in question, is its) was not
-        begun, and is made when the order goes on: its task comes after the others."""
-        ended = {u["unit"]: u["placed"] for u in units if u.get("placed")}              # it had come to its end, but for its release
-        begun, to_come = self.tasks[:first], []
+    def sorted_out(self, units: list[dict], about: set[str], first: int) -> None:
+        """The backend's batch, from task ``first`` on, was stopped or ended early (D88): what became of each unit that did not end. One
+        that had come to its end, but for its release, is done. One that still waits where units come from was not begun, nor was one
+        that was stopped and left nothing in question (its task is none of ``about``): such a unit is made when the order goes on, after the
+        others. Any other that was under way is not finished: Aborted."""
+        now_, begun, to_come = {u["unit"]: u for u in units}, self.tasks[:first], []
         for i, task in enumerate(self.tasks[first:], first):
-            if task["status"] in ("Released", "Running") and task.get("unit") in ended:
-                task["status"] = ended[task["unit"]]
-            elif i >= self.begun() or (task["status"] == "Running" and task.get("task") and task["task"] not in about):
+            unit, under_way = now_.get(task.get("unit")) or {}, task["status"] in ("Released", "Running")
+            stopped = task["status"] == "Running" and bool(task.get("task"))
+            if under_way and unit.get("placed"):
+                task["status"] = unit["placed"]
+            elif i >= self.begun() or unit.get("waiting") or (stopped and task["task"] not in about):
                 to_come.append({k: v for k, v in task.items() if k not in ("unit", "task")} | {"status": "Scheduled"})
                 continue
-            elif task["status"] in ("Released", "Running"):
+            elif under_way:
                 task["status"] = "Aborted"
             begun.append(task)
         self.tasks = [*begun, *to_come]

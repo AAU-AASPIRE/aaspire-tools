@@ -549,6 +549,23 @@ def test_a_unit_that_had_come_to_its_end_when_it_was_stopped_is_done(aas, store)
     assert o.state == FINISHED and [t["status"] for t in o.tasks] == ["Delivered", "Aborted"] and o.recovery["result"] == "Asked"
 
 
+@pytest.mark.parametrize("ends", [{"state": "STOPPED", "aborted": True}, {"state": "COMPLETE", "done": True, "running": 0, "failed": 2}])
+def test_a_unit_still_in_its_nest_is_made_when_the_order_goes_on(aas, store, ends):  # noqa: F811
+    """The first is on a shuttle that failed; the second waits for it, claims held, or its own shuttle failed on the way to it."""
+    m, backend, o, units = begun(aas, store, 2)
+    m.recover(1, stop="aborted" in ends)
+    for u in units:
+        u["status"] = "Running" if "aborted" in ends else "Failed"
+    units[1]["waiting"] = True
+    backend.raised = {o.id: [{"id": f"urn:t{n}/deviation", "state": "Open", "raisedAt": "2026-12-22T12:00:00+00:00", "task": f"urn:t{n}",
+                              "unit": f"urn:{n}", "concerns": [SHUTTLE]} for n in (1, 2)]}
+    backend.now.update(ends)
+    m.poll()
+    assert o.state == INTERRUPTED and o.recovery["result"] == "Asked"
+    assert [(t["index"], t["status"]) for t in o.tasks] == [(0, "Aborted" if "aborted" in ends else "Failed"), (1, "Scheduled")]
+    assert [o.progress[k] for k in ("admitted", "finished", "failed")] == [1, 0, 1]
+
+
 def test_which_units_were_begun_is_not_guessed_while_the_store_does_not_answer(aas, store):  # noqa: F811
     m, backend, o, _ = begun(aas, store)
     m.recover(1, stop=True)

@@ -171,22 +171,25 @@ INSERT DATA {{ GRAPH <{STATE}/provenance> {{ <{record}> <{RECORD}subject> <{unit
   <{RECORD}writer> "modorder" ; <{RECORD}time> "{at}"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}""")
 
     def units(self, process: str, since: str) -> list[dict]:
-        """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status, and placed:
-        Delivered or Rejected where it has come to its end, also while its tree still runs."""
-        rows = self.select(f"""SELECT ?unit ?admitted ?result ?task ?delivered ?rejected WHERE {{
+        """The units of ``process`` admitted from ``since`` (ISO 8601) on, in the order admitted: unit, task, status; placed:
+        Delivered or Rejected where it has come to its end, also while its tree still runs; and waiting: it is still in what it
+        comes from (nothing of the line that runs: a nest)."""
+        rows = self.select(f"""SELECT ?unit ?admitted ?result ?task ?delivered ?rejected ?holder ?runs WHERE {{
   GRAPH <{JOURNAL}> {{ ?unit <{J}process> <{process}> ; <{J}admittedAt> ?admitted .
     OPTIONAL {{ ?unit <{J}result> ?result }} }}
   FILTER(?admitted >= "{since}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)
   OPTIONAL {{ GRAPH <{STATE}> {{ ?task <{LAB}Serves> ?unit }} }}
   OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}Delivered> ?delivered }} }}
   OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}Rejected> ?rejected }} }}
+  OPTIONAL {{ GRAPH <{STATE}> {{ ?unit <{LAB}HeldBy> ?holder }} OPTIONAL {{ GRAPH <{STATE}> {{ ?holder <{LAB}PackMLState> ?runs }} }} }}
 }} ORDER BY ?admitted ?unit""")
         units, seen = [], set()
         for row in rows:
             if row["unit"] not in seen:
                 seen.add(row["unit"])
                 placed = next((k for k in ("Delivered", "Rejected") if row.get(k.lower()) == "true"), None)
-                units.append({"unit": row["unit"], "task": row.get("task"), "status": _unit_status(row), "placed": placed})
+                units.append({"unit": row["unit"], "task": row.get("task"), "status": _unit_status(row), "placed": placed,
+                              "waiting": placed is None and "holder" in row and "runs" not in row})
         return units
 
     def deviations(self, batches: list[str]) -> dict[str, list[dict]]:
