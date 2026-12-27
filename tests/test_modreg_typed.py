@@ -90,7 +90,7 @@ def test_a_spec_that_says_no_point_says_nothing_of_the_place():
     """The type's point has another name in every spec: which it is, the spec's capability says (`at`)."""
     placed, free = offered(built("stoppering"), "Stoppering"), offered(built("stoppering", placed=False), "Stoppering")
     assert {"Location", "Landed"} <= set(names(placed, "invariant")) and not {"Location", "Landed"} & set(names(free, "invariant"))
-    assert names(placed, "pre") == names(free, "pre") == ["ContentVolume", "Stoppered", "MaterialAmount"]
+    assert names(placed, "pre") == names(free, "pre") == ["ContentVolume", "Closed", "MaterialAmount", "Incorporated"]
     box = lambda envs: at(submodel(envs[0], "CapabilityDescription"), "OfferedCapabilities", "Stoppering")     # noqa: E731
     assert point_of(box(built("stoppering"))) is not None and point_of(box(built("stoppering", placed=False))) is None
 
@@ -175,10 +175,10 @@ def test_a_machine_that_needs_the_shuttle_landed_says_so_where_its_type_does_not
 
 
 def test_what_is_left_of_the_material_is_the_lines_to_plan_not_the_modules():
-    """modplan plans the module's skills; its stock it leaves alone, as whom the module serves."""
+    """modplan plans the module's skills; its stock it leaves alone, as whom the module serves and what is in the unit."""
     module, *components = built("stoppering")
     stoppering = read(module, components).capabilities["Stoppering"]
-    assert {c.var.meaning for c in stoppering.pre} == {"ContentVolume", "Stoppered"}
+    assert {c.var.meaning for c in stoppering.pre} == {"ContentVolume"}
     assert {c.var.meaning for c in stoppering.post} == {"Stoppered"}
 
 

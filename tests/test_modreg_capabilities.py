@@ -148,18 +148,18 @@ def test_a_capability_says_what_it_needs_does_and_keeps(filling):
         ("end", "Weighed", "assign", "true"), ("end", "Weight", "measured", ""), ("invariant", "Position", "unchanged", ""),
         ("pre", "Position", "eq", "0.0"), ("pre", "Tared", "eq", "true")]
     offered = at(submodel(filling[0], "CapabilityDescription"), "OfferedCapabilities", "Filling")
-    # What its type says (aas-model's FillingModule): an empty container on a shuttle that stands still at the Fill point, and enough liquid
-    # left. It ends with what
+    # What its type says (aas-model's FillingModule): an open container, without what the step puts in, on a shuttle that stands still at the
+    # Fill point, and enough liquid left. It ends with that in it, with what
     # the SkillInvocation sends Filling's Volume (the required FillVolume), what Weigh measured (FillWeight, Weighed) and whether that is in
     # the required tolerance (FillResult, which classifies FillWeight). The weight corrects how much liquid is left.
     assert terms(filling, "OfferedCapabilities", "Filling") == [
-        ("end", "ContentVolume", "assign", "Volume"), ("end", "FillWeight", "assign", "FillWeight"),
+        ("end", "ContentVolume", "assign", "Volume"), ("end", "FillWeight", "assign", "FillWeight"), ("end", "Incorporated", "add", "What the step puts in"),
         ("end", "MaterialAmount", "decrease", "Weight / Density - Volume"), ("end", "Weighed", "assign", "true"),
         ("end InTolerance", "FillResult", "assign", "InTolerance"), ("end InTolerance", "FillWeight", "in", "Required FillWeight"),
         ("end OutOfTolerance", "FillResult", "assign", "OutOfTolerance"), ("end OutOfTolerance", "FillWeight", "notin", "Required FillWeight"),
         ("invariant", "HeldBy", "eq", "Shuttle holding it"), ("invariant", "Landed", "eq", "true"), ("invariant", "Location", "eq", "Coordinates"),
-        ("invariant", "OccupiedBy", "eq", "Task served"), ("pre", "ContentVolume", "eq", "0.0"),
-        ("pre", "MaterialAmount", "geq", "Required fill volume")]
+        ("invariant", "OccupiedBy", "eq", "Task served"), ("pre", "Closed", "eq", "false"),
+        ("pre", "Incorporated", "notin", "What the step puts in"), ("pre", "MaterialAmount", "geq", "Required fill volume")]
     assert at(offered, "CapabilityRelations", "ConstraintSet") is None
     (classified,) = [t for t in read(merged(filling)).capability("CapabilityDescription/OfferedCapabilities/Filling").end
                      if isinstance(t, execution.OneOf)]

@@ -59,7 +59,7 @@ def test_the_products_state_and_what_a_result_needs(vocabulary):
     assert (weighed.prop, str(weighed.expression)) == ("Weighed", "= true")
     # A process capability is defined by what it does to the product.
     assert [(s.kind, s.prop, str(s.expression)) for s in vocabulary.constraints("Filling")] == [
-        ("Pre", "ContentVolume", "= 0.0"), ("Post", "ContentVolume", "= FillVolume")]
+        ("Post", "ContentVolume", "= FillVolume")]
 
 
 STANDARDS = {"http://www.w3id.org/hsu-aut/VDI2860": "VDI2860", "http://www.w3id.org/hsu-aut/DIN8580": "DIN8580"}

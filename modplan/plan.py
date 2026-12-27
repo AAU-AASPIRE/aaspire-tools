@@ -73,7 +73,8 @@ def goals(domain: Domain, capability: str, values: dict, results: tuple[str, ...
 def start_state(domain: Domain, capability: str, values: dict, start: dict | None = None) -> dict:
     """The state a planned skill starts from: the module at rest, the product as the capability
     needs it (what its preconditions say it is) and as the requirement states it (its container's
-    geometry: a value of a property of the product a capability names)."""
+    geometry: a value of a property of the product a capability names). What of the product is added to
+    and nothing says how much of is there starts from nothing, as in the check: how much this skill adds."""
     cap = domain.capabilities[capability]
     state = dict(domain.rest if start is None else start)
     for c in cap.pre:
@@ -82,6 +83,9 @@ def start_state(domain: Domain, capability: str, values: dict, start: dict | Non
     for var in {v for c in domain.capabilities.values() for v in c.variables.values() if v.subject == PRODUCT}:
         if var not in state and isinstance(values.get(var.meaning), (int, float, bool)):
             state[var] = values[var.meaning]
+    for c in (c for other in domain.capabilities.values() for c in other.post):
+        if c.expression.op == "+=" and c.var.subject == PRODUCT:
+            state.setdefault(c.var, 0.0)
     return state
 
 

@@ -67,7 +67,8 @@ def test_an_operator_the_domain_cannot_hold_is_refused_by_name(filling):
     done = []
 
     def contains(x):
-        if _symbol(x) == OM_EQ and x.get("semanticId", {}).get("keys", [{}])[0].get("value") == EXECUTION_RELATION and not done:
+        if _symbol(x) == OM_EQ and x.get("semanticId", {}).get("keys", [{}])[0].get("value") == EXECUTION_RELATION and not done \
+                and "semantics/Tared" in str(x):                        # the module's own to plan: what is the line's it does not read
             x["supplementalSemanticIds"] = [_reference(OM_IN)]          # the operator is the relation's supplemental semanticId
             done.append(x)
     found = refuse(filling, contains)

@@ -11,6 +11,9 @@ unless the planner is meant to.
 effects' Rates imply (the old form took the longer of the two). `Capability.stated` marks a Duration read from the execution model. On
 the four modules of the line they do not differ: where both exist (Dispensing: `after: Volume / FlowRate`, the rate FlowRate of
 ContentVolume) they give the same time, so every plan and timing is as recorded.
+
+**What changed since.** Filling no longer needs an empty container (27 Dec 2026, plan D91): from 1 mL it is planned to the 2 mL asked for,
+where it was refused before.
 """
 from __future__ import annotations
 
@@ -94,7 +97,8 @@ EXPECTED = {'filling': {'plans': [('plan',
                        ('no plan',
                         "FillingModule has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
                         "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': 0.0, 'MaxImmersion': 1.0}")],
-             'reach': ([('Referencing', {}), ('Taring', {})], ('no plan', 'Filling needs ContentVolume = 0.0, and it is 1.0')),
+             'reach': ([('Referencing', {}), ('Taring', {})],
+                      ('plan', [('Positioning', {'Position': 40.0}, []), ('Dosing', {'FlowRate': 1.0, 'Volume': 1.0}, []), ('Referencing', {}, []), ('Weighing', {}, [])])),
              'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "
                          "args={'Position': 40.0}, along=()), Planned(capability='Dosing', args={'FlowRate': 1.0, 'Volume': 0.5}, "
                          "along=()), Planned(capability='Referencing', args={}, along=())])]",
@@ -152,7 +156,8 @@ EXPECTED = {'filling': {'plans': [('plan',
                          ('no plan',
                           "Filling2Module has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
                           "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': 0.0, 'MaxImmersion': 1.0}")],
-               'reach': ([('Referencing', {}), ('Taring', {})], ('no plan', 'Filling needs ContentVolume = 0.0, and it is 1.0')),
+               'reach': ([('Referencing', {}), ('Taring', {})],
+                      ('plan', [('Positioning', {'Position': 40.0}, []), ('Dosing', {'FlowRate': 1.0, 'Volume': 1.0}, []), ('Referencing', {}, []), ('Weighing', {}, [])])),
                'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "
                            "args={'Position': 40.0}, along=()), Planned(capability='Dosing', args={'FlowRate': 1.0, 'Volume': 0.5}, "
                            "along=()), Planned(capability='Referencing', args={}, along=())])]",
