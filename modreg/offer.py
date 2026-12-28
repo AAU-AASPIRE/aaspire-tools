@@ -354,16 +354,19 @@ def declare(module: dict, asset: Module) -> None:
         holder.parameters = ResourceParameters(id_short="Parameters", parameter={typed.LOAD: load[0]})
         holder.asset_interfaces_mapping_configuration = Aimc(id_short="AssetInterfacesMappingConfiguration",
                                                              MappingConfigurations=AimcMappingConfigurations(value=[load[1]]))
+    elif (nest := typed.nest(asset.derived_from)) is not None:
+        holder.parameters = ResourceParameters(id_short="Parameters", parameter={typed.NEST: nest})
     model.inject_ids(holder)
     made = model.environment(holder)
     knowledge, mappings = held
     add(knowledge, [v for v in children(at(submodel(made, "Variables"), "Knowledge")) if v["idShort"] in variables])
-    if load is None:
+    if holder.parameters is None or not holder.parameters.parameter:
         return
-    # A mapping's idShort may be absent in a list of the server's: it is told by what it writes.
-    mine = {t for config in children(mappings) for t in targets(config, "Sinks")}
-    mappings["value"] += [config for config in children(at(submodel(made, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
-                          if not set(targets(config, "Sinks")) <= mine]
+    if load is not None:
+        # A mapping's idShort may be absent in a list of the server's: it is told by what it writes.
+        mine = {t for config in children(mappings) for t in targets(config, "Sinks")}
+        mappings["value"] += [config for config in children(at(submodel(made, "AssetInterfacesMappingConfiguration"), "MappingConfigurations"))
+                              if not set(targets(config, "Sinks")) <= mine]
     parameters = submodel(module, "Parameters")
     if parameters is None:
         parameters = submodel(made, "Parameters")

@@ -24,7 +24,7 @@ from aas_pydantic import Key, ModelReference
 from pydantic import BaseModel
 
 POINT = "Process"                       # aas-model's AtAProcessingPoint
-LOAD = "MaterialLoad"
+LOAD, NEST = "MaterialLoad", "NestPlaces"
 STATES = ("ConditionSet", "EffectSet", "Duration", "Cost")       # of the CapabilityRelations: what the capability needs and does
 PHASES = (("ConditionSet", ("Pre", "Invariant", "Post")), ("EffectSet", ("Start", "During", "End")))
 LANDED = f"{LAB}Landed"
@@ -49,6 +49,13 @@ def loaded(identifier: str | None):
     parameters = _type(identifier).parameters
     found = parameters.parameter.get(LOAD) if parameters is not None else None
     return None if found is None else (found.model_copy(deep=True), load_mapping())
+
+
+def nest(identifier: str | None):
+    """The nest a module of the type puts units into (D92): its NestPlaces; None for a type that has none."""
+    parameters = _type(identifier).parameters
+    found = parameters.parameter.get(NEST) if parameters is not None else None
+    return None if found is None else found.model_copy(deep=True)
 
 
 def offered(identifier: str | None, meaning: str):

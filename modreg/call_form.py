@@ -19,6 +19,7 @@ from aas_model.submodel_templates.execution import (
     name_capability_terms, type_element, type_reference,
 )
 from aas_model.product_template.asset import LiquidProduct
+from aas_model.resource_template.references import parameter_ref
 from aas_model.resource_template.resources import liquid_measured
 from aas_pydantic import Key, ModelReference
 
@@ -27,6 +28,7 @@ from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
 from modplan.bind import bind
 
 from . import typed
+from .model import type_aas
 from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
 from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, judgements, meaning, path
 
@@ -35,6 +37,11 @@ WEIGHT = "FillWeight"           # a result: the weight of what was filled in
 # Meanings read through the frame chain: the formula over the axis's origin and the carrier's mount (both as absolute Z), the
 # unit's rim (its RimHeight) and a module constant (InsertDepth; vocabulary 0.23).
 FRAMED = {"InsertPosition": "AxisOrigin - Mount - RimHeight + InsertDepth"}
+# Which place of a nest a call is about (D92), from 1. The places are taken in turn, and what is counted as the call starts says how many
+# are gone: the pieces left of a full nest, or the places taken. A call's Start effects are written before its inputs are read (5.6), so
+# the piece or place it takes itself is counted already.
+SLOT = "Slot"
+PLACE = {"MaterialAmount": "Capacity - Counted", "PlacesTaken": "Counted"}
 CARRIER_TYPE = "Shuttle"
 
 
@@ -55,6 +62,24 @@ def sent_as(relations, sent: dict[str, ModelReference], asked: dict[str, ModelRe
             source = (sent if own else asked or {} if keys[at].value == "SubjectSet" else {}).get(keys[at + 1].value)
             if source is not None:
                 term.Term_01 = TermValueReference(value=source)
+
+
+def place_of(relations, own: ModelReference, derived_from: str | None) -> FormulaOperand | None:
+    """Which place of the module's nest the call is about, where the capability takes one piece or one place as it starts (``PLACE``)
+    and its type says how many there are; None where it says neither. ``own``: the capability's subject that is the module."""
+    start = relations.EffectSet.Start if relations.EffectSet is not None else None
+    for term in start.term.values() if start is not None else ():
+        counted = next((n for n in PLACE if f"{LAB}{n}" in (getattr(term.Term_00, "supplemental_semantic_ids", None) or [])), None)
+        if counted is None or getattr(term.Term_01, "value", None) not in ("1", "1.0"):
+            continue
+        arguments = {"Counted": SubjectElement(own, type_element("Module", "Variables", "Knowledge", counted), f"{LAB}{counted}")}
+        if counted == "MaterialAmount":
+            load = typed.loaded(derived_from)
+            if load is None or load[0].Capacity is None:
+                return None
+            arguments = {"Capacity": parameter_ref(typed.LOAD, "Capacity"), **arguments}
+        return FormulaOperand.of(PLACE[counted], **arguments)
+    return None
 
 
 def what_it_makes(relations, spec: ModuleSpec, composite_name: str, unit, subject, variable) -> None:
@@ -299,7 +324,9 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     inputs = [(variable(SESSION), occupant())]           # the task's IRI, as it is (D50)
     for name, source in found.items():
         iri = meaning(source.meaning)
-        if source.kind == "unit":
+        if source.meaning == SLOT and (place := place_of(relations, subject("Resource", None, lambda s: False), type_aas(spec.aas.derived_from))):
+            inputs.append((variable(name), place))
+        elif source.kind == "unit":
             inputs.append((variable(name), fluent(iri, unit())))
         elif source.kind == "requirement":
             inputs.append((variable(name), subject(f"Required{source.meaning}", RequirementSubject.of(iri, display_name={"en": f"Required {source.meaning}"}),

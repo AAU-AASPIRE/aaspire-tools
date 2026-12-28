@@ -165,6 +165,19 @@ def test_a_module_that_uses_up_a_material_can_be_loaded_and_holds_nothing_yet(na
     assert sum("'MaterialLot'" in str(m) for m in mappings) == 1
 
 
+def test_a_module_is_told_which_place_of_its_nest_a_call_is_about():
+    """An input that means ``Slot`` follows from what the type counts (D92): the pieces gone from a full nest, or the places taken,
+    this call's own among them: its Start effects are written before its inputs are read."""
+    from modreg.call_form import place_of
+    from aas_model.resource_template.references import subject_ref
+    for kind, capability, text in (("LoadingModule", "Loading", "Capacity - Counted"), ("UnloadingModule", "Unloading", "Counted")):
+        relations = typed.offered(type_id(kind), f"{LAB}{capability}")[1].CapabilityRelations
+        place = place_of(relations, subject_ref(OFFERED_CAPABILITIES, capability, "Resource"), type_id(kind))
+        assert place.text == text
+    relations = typed.offered(type_id("StopperingModule"), f"{LAB}Stoppering")[1].CapabilityRelations
+    assert place_of(relations, subject_ref(OFFERED_CAPABILITIES, "Stoppering", "Resource"), type_id("StopperingModule")) is None   # a magazine
+
+
 def test_a_machine_that_needs_the_shuttle_landed_says_so_where_its_type_does_not():
     spec = load(SPECS / "capping.yaml")
     points = {**spec.points, "Crimp": Point(meaning="ProcessingPoint", location={"x": 360.0, "y": 120.0})}

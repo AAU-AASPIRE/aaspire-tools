@@ -1278,6 +1278,9 @@ class Describer:
             from aas_model.submodel_templates.parameters import ResourceParameters
             asset.parameters = ResourceParameters(id_short="Parameters", parameter={typed.LOAD: load[0]})
             asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(load[1])
+        elif (nest := typed.nest(derived_from)) is not None:            # how many places are taken is state
+            from aas_model.submodel_templates.parameters import ResourceParameters
+            asset.parameters = ResourceParameters(id_short="Parameters", parameter={typed.NEST: nest})
         if (state := self.observed(None)) is not None:
             asset.asset_interfaces_mapping_configuration.MappingConfigurations.value.append(state)
         if (found := self.places()) is not None:
