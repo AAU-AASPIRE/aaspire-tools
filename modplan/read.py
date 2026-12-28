@@ -43,9 +43,9 @@ from .vocabulary import Vocabulary, local
 
 OFFERED_SET = "OfferedCapabilities"
 # What a capability says of the module as a whole that is the line's to plan, not the module's: whom it serves (its occupation,
-# Occupying), how much is left of what it is loaded with (D84), and what is in the unit already and whether that closes it, which its
+# Occupying), how much is left of what it is loaded with (D84), how full its nest is (D92), and what is in the unit already and whether that closes it, which its
 # product's steps say (D91).
-OF_THE_LINE = frozenset({"OccupiedBy", "MaterialAmount", "Incorporated", "Closed"})
+OF_THE_LINE = frozenset({"OccupiedBy", "MaterialAmount", "PlacesTaken", "Incorporated", "Closed"})
 RESET = "Resetting"
 
 

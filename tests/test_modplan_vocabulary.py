@@ -48,7 +48,7 @@ def test_what_is_set_up_between_orders_is_marked():
     """D88: a recovery brings a resource back to the values it starts with, but not these (``lab:setUp``)."""
     from modplan.execution.vocabulary import Vocabulary as Execution
     execution = Execution.default()
-    assert all(execution.is_set_up(f"{LAB}{p}") for p in ("MountedAt", "Material", "MaterialAmount"))
+    assert all(execution.is_set_up(f"{LAB}{p}") for p in ("MountedAt", "Material", "MaterialAmount", "PlacesTaken"))
     assert not any(execution.is_set_up(f"{LAB}{p}") for p in ("Occupancy", "PackMLState", "UnitMode", "Unknown"))
 
 
