@@ -17,6 +17,7 @@ from modsim.line import Line, Store                                    # noqa: E
 
 PLACES = {"stoppering": [60, 360, 90], "capping": [120, 840, 0], "filling": [360, 900, 0], "inspection": [600, 360, -90]}
 UNIT = "https://smartproductionlab.aau.dk/aas/Order0001Process/tasks/1"
+RUN = "https://smartproductionlab.aau.dk/aas/Order0001Process/runs/1"
 
 
 def line(**more) -> dict:
@@ -32,9 +33,9 @@ def collection(name, *value):
     return {"modelType": "SubmodelElementCollection", "idShort": name, "value": list(value)}
 
 
-def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule") -> tuple[Line, dict]:
+def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule", kept: bool = False) -> tuple[Line, dict]:
     """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the module
-    that takes a rejected one."""
+    that takes a rejected one; ``kept``: the run occupies the modules, from before the vial to after it (D93), not the vial."""
     names = {m["id"]: describe.KIND[m["kind"]][0] for m in line_["modules"]}
     env = {"modules": names, "ends": list(dict.fromkeys(("LoadingModule", "UnloadingModule", rejects)))}
     sim = Line(line_, env, Store(""), seed)
@@ -44,7 +45,7 @@ def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule") -> 
 
     def call(at: str, skill: str, **given) -> dict:
         submodel = base64.urlsafe_b64encode(f"{describe.AAS}{at}/submodels/Skills".encode()).decode().rstrip("=")
-        body = {"inoutputArguments": [], "inputArguments": [{"value": {"idShort": k, "value": str(v)}} for k, v in {"Uuid": UNIT, **given}.items()]}
+        body = {"inoutputArguments": [], "inputArguments": [{"value": {"idShort": k, "value": str(v)}} for k, v in {"Uuid": RUN if kept and not at.startswith("PlanarShuttle") else UNIT, **given}.items()]}
         sim.call({"id": next(ids), "url": f"http://x/submodels/{submodel}/submodel-elements/{skill}.Start/invoke", "body": json.dumps(body)})
         answer = sim.go_on(sim.now + 60)
         assert answer, f"{at} {skill} is not answered"
@@ -53,17 +54,23 @@ def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule") -> 
         return found
 
     said = {}
+    for at in env["ends"] + list(names.values()) if kept else ():
+        call(at, "Occupy")
     call("PlanarShuttle1", "Occupy")
     for at, skill in (("LoadingModule", "Loading"), ("FillingModule", "Filling"), ("StopperingModule", "Stoppering"),
                       ("CappingModule", "Capping"), ("InspectionModule", "Inspection"), ("UnloadingModule", "Unloading")):
         if skill == "Unloading" and said["Inspection"].get("Result", "").endswith("Failed"):
             at, skill = rejects, "Rejecting"
-        call(at, "Occupy")
+        if not kept:
+            call(at, "Occupy")
         x, y, theta = describe.place(docks[at])
         call("PlanarShuttle1", "MoveToPosition", X=x, Y=y, Theta=theta)
         said[skill] = call(at, skill)
-        call(at, "Release")
+        if not kept:
+            call(at, "Release")
     call("PlanarShuttle1", "Release")
+    for at in env["ends"] + list(names.values()) if kept else ():
+        call(at, "Release")
     return sim, env
 
 
@@ -86,6 +93,14 @@ def test_a_run_is_told_as_the_agents_runs_are():
     ends = {m["from"] for m in log["messages"]} | {m["to"] for m in log["messages"]}
     assert ends == {"Controller", "Table", "Loading", "Unloading", *(m["id"] for m in given["modules"])}
     assert told["messages"] == len(log["messages"]) and "log" not in run.told(given, 1, "", env, sim, False)
+
+
+def test_a_module_the_run_keeps_is_told_with_the_vial_that_stands_there():
+    told = run.told(line(), 1, "", *reversed(controlled(line(), kept=True)), True)
+    assert told["ok"] and [u["n"] for u in told["log"]["units"]] == [1], "the run's own calls are of no vial"
+    assert [s["at"] for s in told["log"]["units"][0]["steps"]] == ["Filling", "Stoppering", "Capping", "Inspection"]
+    assert told["parts"]["work"] == pytest.approx(20.0) and told["parts"]["handling"] == pytest.approx(4.0)
+    assert [s["unit"] for m in told["log"]["moduleSteps"] for s in m["steps"]] == [1] * 4
 
 
 def test_a_run_is_told_as_far_as_it_is_while_it_is_computed():

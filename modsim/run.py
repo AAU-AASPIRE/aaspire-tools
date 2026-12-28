@@ -222,7 +222,8 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool, parti
     all_calls = [{**c, "t1": c["until"], "ok": True, "open": True} if partial and "until" in c and "t1" not in c else c for c in sim.log]
     opened = lambda c: {"open": True} if c.get("open") else {}                   # noqa: E731
     for call in all_calls:
-        calls.setdefault(call["unit"], []).append(call)
+        if call["unit"]:                                                         # (else the run's own: what it keeps, taken and given back)
+            calls.setdefault(call["unit"], []).append(call)
     moves: dict[int, list] = {x: [] for x in sim.driver.xbots}
     for xid, *row in sim.driver.log:
         moves[xid].append(row)
@@ -262,7 +263,7 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool, parti
     if why:
         why = f"{why}: {len(whole)} of {line['vials']} vials done"
     elif lost and not partial:
-        failed = next((c for c in sim.log if not c.get("ok", True)), None)
+        failed = next((c for c in sim.log if not c.get("ok", True) and c["unit"] in n_of), None)
         why = f"{lost} of {line['vials']} vials given up" + (
             f" (vial {n_of[failed['unit']]}: {page.get(failed['at'], failed['at'])}, {failed['what']}: {failed['error']})" if failed else "")
     ends = sorted(v["t1"] for v in whole)
@@ -287,7 +288,7 @@ def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool, parti
             "docks": {name: [d["point"][0], d["point"][1], d["point"][2] or 0] for name, d in sim.docks.items()},
             "units": units, "messages": messages(sim.log, page, at),
             "moduleSteps": [{"id": page[name], "kind": kind[name], "steps": [
-                {"unit": n_of[c["unit"]], "t0": at(c["t0"]), "t1": at(c["t1"]), **opened(c)} for c in done[name]]} for name in sim.steps],
+                {"unit": n_of[c["unit"]], "t0": at(c["t0"]), "t1": at(c["t1"]), **opened(c)} for c in done[name] if c["unit"] in n_of]} for name in sim.steps],
             "shuttles": [{"id": x, "start": [round(v, 1) for v in sim.stand[x]], "moves": [
                 {"t0": at(t0), "t1": at(t1), "a": simulate._mm(a), "b": simulate._mm(b), "h": simulate._quarter(h),
                  "g": simulate._quarter(g), **({"corner": simulate._mm(corner[0]), "radius": round(1000 * corner[1], 1)} if corner else {})}

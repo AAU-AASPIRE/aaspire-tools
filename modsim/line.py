@@ -37,6 +37,8 @@ TICK = 0.02                          # s: the table's control period
 START_NS = 1_800_000_000 * 10**9
 #: A call's delay through the AAS server and the DMP, [median, 95th percentile] in s: orders 67 and 68, 24 Dec 2026
 DELAY = {"module": [0.06, 0.107], "shuttle": [0.025, 0.037]}
+RUN = "/runs/"                      # in the session a run's own calls are made in, and those to the modules it keeps
+AT_DOCK = 30.0                       # mm: how near a module's dock the shuttle it works on stands
 IRI = ox.NamedNode
 log = logging.getLogger("modsim")
 
@@ -252,7 +254,7 @@ class Line:
         request = json.loads(call["body"])
         given = {a["value"]["idShort"]: a["value"].get("value") for kind in ("inputArguments", "inoutputArguments") for a in request[kind]}
         session = given.get("Uuid") or given.get("Session")
-        entry = {"at": name, "what": skill, "unit": session, "sent": self.now, "inputs": given}
+        entry = {"at": name, "what": skill, "unit": None if RUN in (session or "") else session, "sent": self.now, "inputs": given}
         self.log.append(entry)
         delay = simulate.delay(self.delays, self.network["shuttle" if name.startswith("PlanarShuttle") else "module"])
 
@@ -310,6 +312,14 @@ class Line:
         extra = {"Outcome": 0, "ProductID": given.get("ProductID")} if skill == "MoveToPosition" else {}
         self.running.append((shuttle.skills[skill], lambda ok, error: end(ok, error, **extra)))
 
+    def there(self, name: str) -> str | None:
+        """Whose shuttle stands at the module: a module the run keeps is told the run, not which of its units it works on (D93)."""
+        dock = self.steps[name]["id"] if name in self.steps else "Infeed" if name == "LoadingModule" else "Outfeed"
+        x, y, *_ = self.docks[dock]["point"]
+        near = min(self.driver.xbots, key=lambda k: math.dist((x, y), (self.driver.xbots[k].x * 1000, self.driver.xbots[k].y * 1000)))
+        at = (self.driver.xbots[near].x * 1000, self.driver.xbots[near].y * 1000)
+        return self.table.shuttles[near].occupation.holder or None if math.dist((x, y), at) < AT_DOCK else None
+
     def module(self, name, skill, session, given, end, entry) -> None:
         held = self.modules[name]
         if skill == "Occupy":
@@ -346,7 +356,7 @@ class Line:
             seconds = self.line.get("load" if name == "LoadingModule" else "unload", 2)
             if skill == "Loading":
                 outputs = {"Outcome": 1}
-        entry["until"] = self.now + seconds
+        entry["until"], entry["unit"] = self.now + seconds, entry["unit"] or self.there(name)
         self.at(entry["until"], lambda: end(True, **outputs))
 
 
