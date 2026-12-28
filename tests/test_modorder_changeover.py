@@ -33,7 +33,8 @@ if not (BESIDE / "pddl_planner").is_dir():
 
 AAS = "https://smartproductionlab.aau.dk/aas/"
 LINE, VIAL = f"{AAS}AAUFillingLine", f"{AAS}Vial2mL"
-FILLING, STOPPERING, CAPPING, INSPECTION, LOADING = (f"{AAS}{m}Module" for m in ("Filling", "Stoppering", "Capping", "Inspection", "Loading"))
+FILLING, STOPPERING, CAPPING, INSPECTION, LOADING, UNLOADING = (
+    f"{AAS}{m}Module" for m in ("Filling", "Stoppering", "Capping", "Inspection", "Loading", "Unloading"))
 PARTS = {LOADING: "Vial2R", FILLING: "DemoLiquid", STOPPERING: "RubberStopper13", CAPPING: "CrimpCap13"}
 
 
@@ -93,7 +94,8 @@ class Executor(FakeBackend):
         self.now = {**self.now, "state": "EXECUTE", "done": False, "aborted": False, "finished": 0, "admitted": 0, "failed": 0}
 
 
-STEPS = {"LoadingModule": "Loading", "FillingModule": "Filling", "StopperingModule": "Stoppering", "CappingModule": "Capping", "InspectionModule": "Inspection"}
+STEPS = {"LoadingModule": "Loading", "FillingModule": "Filling", "StopperingModule": "Stoppering", "CappingModule": "Capping", "InspectionModule": "Inspection",
+         "UnloadingModule": "Unloading"}
 
 
 def vials_process(process_id: str, modules: list[str]) -> dict:
@@ -145,7 +147,7 @@ class LinePlanner(Planner):
         moved, short = changeover.question(now, layout, holds, changeover.barred_lots(now, holds, envs, lot_states))
         short_ = lambda i: i.rsplit("/", 1)[-1]                                                            # noqa: E731
         return Planned(process_id, {"assetAdministrationShells": []}, {"assetAdministrationShells": []}, steps=[
-            *(f"{short_(m)} to {p}" for m, _, p in moved), *(f"{short_(m)}: {amount:g} {short_(material)}" for m, material, amount, *_ in short)])
+            *(f"{short_(m)} to {p}" for m, _, p in moved), *(f"{short_(m)}: {amount:g} {short_(material or 'places')}" for m, material, amount, *_ in short)])
 
 
 @pytest.fixture(scope="module")
@@ -159,19 +161,20 @@ def built():
         asset = make()
         inject_ids(asset)
         found.append(model.environment(asset))
+    _capacity(found, UNLOADING, "1000.0", "NestPlaces")
     _capacity(found, LOADING, "1000.0")          # the numbers here are larger than a nest of 25; the most an order can be has its own test
     return found
 
 
-def _capacity(envs: list[dict], module: str, most: str) -> None:
+def _capacity(envs: list[dict], module: str, most: str, of: str = "MaterialLoad") -> None:
     parameters = next(s for e in envs if e["assetAdministrationShells"][0]["id"] == module for s in e["submodels"] if s["idShort"] == "Parameters")
-    load = next(e for e in parameters["submodelElements"] if e["idShort"] == "MaterialLoad")
+    load = next(e for e in parameters["submodelElements"] if e["idShort"] == of)
     next(e for e in load["value"] if e["idShort"] == "Capacity")["value"] = most
 
 
 @pytest.fixture
 def store():
-    facts = {}
+    facts = {(UNLOADING, stock.TAKEN): 0.0}
     for module, amount in ((LOADING, 1000.0), (FILLING, 250.0), (STOPPERING, 100.0), (CAPPING, 100.0)):
         lot = f"{AAS}{PARTS[module]}LotA"
         facts |= {(module, stock.MATERIAL): AAS + PARTS[module], (module, stock.LOT): lot, (module, stock.AMOUNT): amount,
@@ -206,6 +209,7 @@ def finish(m: Manager, order, store, took: int | None = None):
     took = order.quantity if took is None else took
     for module, each in ((LOADING, 1.0), (FILLING, 2.0), (STOPPERING, 1.0), (CAPPING, 1.0)):
         store.facts[module, AMOUNT] -= took * each
+    store.facts[UNLOADING, stock.TAKEN] += took
     m.backend.ends(admitted=took, finished=took)
     m.poll()
     m.backend.begins()
@@ -224,7 +228,7 @@ def test_the_line_is_as_the_store_says_and_as_its_aass_say_where_it_does_not(bui
 
 def test_the_products_process_says_what_a_module_uses(built):
     assert {k: stock.material_of(built[0], LAB + k) for k in STEPS.values()} == {
-        "Loading": None, "Filling": AAS + "DemoLiquid", "Stoppering": AAS + "RubberStopper13", "Capping": AAS + "CrimpCap13", "Inspection": None}
+        "Loading": None, "Filling": AAS + "DemoLiquid", "Stoppering": AAS + "RubberStopper13", "Capping": AAS + "CrimpCap13", "Inspection": None, "Unloading": None}
     assert stock.material_of(built[0], None, stock.WORKPIECE) == AAS + "Vial2R"       # no step brings it: they work on it
 
 
@@ -247,6 +251,25 @@ def test_what_an_order_leaves_is_what_it_was_given_less_what_it_takes():
     assert left.places == {"m": "Place_N2", "n": "Storage"}
     assert left.holds == {"m": {"material": "s", "lot": None, "amount": 2}, "n": {"material": "c", "lot": "c1", "amount": 40.0}}
     assert changeover.used(now, wants).holds["m"]["amount"] == 0.0          # nothing was filled in: it runs on what there is
+
+
+def test_a_nest_is_exchanged_whole_and_a_magazine_topped_up(built):
+    states = {UNLOADING: {"values": {stock.TAKEN: "10"}}}
+    now = changeover.present(built, states, LINE)
+    assert now.holds[UNLOADING] == {"material": None, "lot": None, "amount": 990.0, "places": 1000.0}
+    assert changeover.present(built, {}, LINE).holds[UNLOADING]["amount"] == 0.0            # not counted: not taken to be free
+    now.holds[UNLOADING] |= {"amount": 15.0, "places": 25.0}
+    needed = [stock.Need("Off", UNLOADING, 1.0, 0.0, stock.PLACE, 25.0, nest=True), stock.Need("On", LOADING, 1.0, 0.0, "piece", 25.0, "v", nest=True),
+              stock.Need("S", STOPPERING, 1.0, 0.0, "piece", 200.0, "s")]
+    now.holds |= {LOADING: {"material": "v", "lot": "v1", "amount": 15.0}, STOPPERING: {"material": "s", "lot": "s1", "amount": 15.0}}
+    fits, reasons = changeover.wanted(15, needed)
+    assert reasons == [] and changeover.question(now, {}, fits, {}) == ()
+    assert {m: h["amount"] for m, h in changeover.after(now, {}, fits).holds.items() if m in fits} == {UNLOADING: 0.0, LOADING: 0.0, STOPPERING: 0.0}
+    larger, _ = changeover.wanted(20, needed)
+    _, short = asked = changeover.question(now, {}, larger, {})
+    assert {m: amount for m, _, amount, *_ in short} == {UNLOADING: 25.0, LOADING: 25.0, STOPPERING: 20.0}
+    assert "the nest of UnloadingModule is not known to be empty" in changeover.not_as_wanted(asked)
+    assert {m: h["amount"] for m, h in changeover.after(now, {}, larger).holds.items() if m in larger} == {UNLOADING: 5.0, LOADING: 5.0, STOPPERING: 0.0}
 
 
 # ── The queue ────────────────────────────────────────────────────────────────
@@ -298,7 +321,7 @@ def test_what_the_orders_before_leave_is_what_a_changeover_starts_from(manager, 
     assert second["changeover"]["steps"] == ["CappingModule: 60 CrimpCap13", "StopperingModule: 60 RubberStopper13"]
     assert second["end"]["holds"][STOPPERING] == {"material": AAS + "RubberStopper13", "lot": None, "amount": 0.0}
     assert {h["module"]: (h["amount"], h["unit"]) for h in second["changeover"]["holds"]} == {
-        LOADING: (60.0, "piece"), FILLING: (123.0, "mL"), STOPPERING: (60.0, "piece"), CAPPING: (60.0, "piece")}
+        LOADING: (60.0, "piece"), FILLING: (123.0, "mL"), STOPPERING: (60.0, "piece"), CAPPING: (60.0, "piece"), UNLOADING: (60.0, "place")}
     planned = manager.planner.changeovers
     manager.forecast()
     assert manager.planner.changeovers == planned           # the same question has the same plan
@@ -310,8 +333,55 @@ def test_the_empty_vials_are_brought_as_every_other_material(manager, store):
     manager.queue(ordered(manager, 10).number)
     manager.forecast()
     first, = manager.queue_body()["orders"]
-    assert first["changeover"]["steps"] == ["LoadingModule: 10 Vial2R"]
-    assert first["end"]["holds"][LOADING]["amount"] == 0.0
+    assert first["changeover"]["steps"] == ["LoadingModule: 1000 Vial2R"]       # a full nest: which vial is next is counted from that
+    assert first["end"]["holds"][LOADING]["amount"] == 990.0
+
+
+def test_a_nest_is_put_in_full_and_the_other_emptied_before_the_order_runs(manager, store):
+    """What is asked for, what the operator is told and what is looked for afterwards are the whole nest: which place is next is counted
+    from it. What the changeover is to leave survives a restart, the nest without a material too."""
+    store.facts |= {(LOADING, stock.AMOUNT): 5.0, (UNLOADING, stock.TAKEN): 990.0}
+    order = ordered(manager, 20)
+    manager.queue(order.number)
+    manager.forecast()
+    assert sorted(order.changeover["steps"]) == ["LoadingModule: 1000 Vial2R", "UnloadingModule: 1000 places"]
+    holds = {h["module"]: (h["material"], h["amount"]) for h in order.changeover["holds"]}
+    assert (holds[LOADING], holds[UNLOADING], holds[STOPPERING][1]) == ((AAS + "Vial2R", 1000.0), (None, 1000.0), 20.0)
+    again = Manager(manager.aas, manager.backend, manager.planner).orders[order.number]
+    assert {h["module"]: (h["material"], h["amount"]) for h in again.changeover["holds"]} == holds
+    manager.approve_changeover(order.number, order.changeover["plannedAt"])
+    manager.start_queue()
+    assert manager.advance() is order and order.state == CHANGING
+    assert store.facts[LOADING, changeover.AMOUNT_WANTED] == 1000.0
+    with pytest.raises(OrderError) as refused:
+        manager.load("LoadingModule", AAS + "Vial2RLotA", 20)
+    assert refused.value.reasons == ["LoadingModule counts the places of its nest from a full one: put in a full nest, 1000 pieces"]
+    store.facts[LOADING, stock.AMOUNT] = 20.0
+    assert len(manager._not_ready(order)) == 2              # 20 would do for the order, and the slots would be wrong
+    manager.load("LoadingModule", AAS + "Vial2RLotA", 1000)
+    assert manager._not_ready(order) == ["the nest of UnloadingModule is not known to be empty"]
+    manager.empty("UnloadingModule")
+    assert manager._not_ready(order) == []
+    manager.backend.task = "done"
+    manager.poll()
+    assert order.state == RUNNING
+
+
+def test_a_nest_of_a_lot_that_may_not_stay_is_exchanged_for_a_full_one():
+    now = changeover.Line({}, {"m": {"material": "v", "lot": "v1", "amount": 15.0}})
+    left = changeover.after(now, {}, {"m": changeover.Wanted("v", 10, "piece", 10, 25.0)}, {"m": "v1"})
+    assert left.holds["m"] == {"material": "v", "lot": None, "amount": 15.0}
+
+
+def test_a_units_place_is_free_until_it_is_delivered(manager, store):
+    """Behind an order that runs: all its units are in, four are out, so six places are still to be taken."""
+    order = ordered(manager, 10)
+    manager.release(order.number)
+    order.progress = {**order.progress, "admitted": 10, "finished": 4}
+    store.facts[UNLOADING, stock.TAKEN] = 4.0
+    seen = manager._seen(LINE)
+    left = manager._leaves(order, seen, seen[3])
+    assert left.holds[UNLOADING]["amount"] == 990.0 and left.holds[STOPPERING]["amount"] == store.facts[STOPPERING, stock.AMOUNT]
 
 
 def test_an_order_larger_than_the_nest_is_refused_at_once(manager, server):
@@ -613,7 +683,7 @@ def test_an_order_is_planned_on_the_configuration_it_asks_for(manager):
     assert made["id"] == f"{AAS}LineConfiguration01" and made["modules"] == {FILLING: "Place_W3", STOPPERING: "Place_N2", CAPPING: "Place_E3"}
     assert manager.configurations() == [made]
     ordered(manager, 10, configuration=made["id"]), ordered(manager, 10)
-    assert manager.planner.vials == [(1, ["LoadingModule", "FillingModule", "StopperingModule", "CappingModule"]), (2, list(STEPS))]
+    assert manager.planner.vials == [(1, ["LoadingModule", "FillingModule", "StopperingModule", "CappingModule", "UnloadingModule"]), (2, list(STEPS))]
     with pytest.raises(OrderError) as refused:
         manager.release(1)
     assert refused.value.reasons == ["the line is not set up as Without inspection: queue the order, and the changeover is planned"]
@@ -632,7 +702,7 @@ def test_the_configuration_goes_on_to_the_orders_behind(manager, store):
         "CappingModule to Place_E3", "InspectionModule to Storage", "StopperingModule to Place_N2"]
     # The third is made on it as well, so its own process is planned again, without the inspection.
     assert three.changeover["result"] == "NotNeeded" and three.changeover["configuration"] == made["id"]
-    assert manager.planner.vials[-1] == (3, ["LoadingModule", "FillingModule", "StopperingModule", "CappingModule"])
+    assert manager.planner.vials[-1] == (3, ["LoadingModule", "FillingModule", "StopperingModule", "CappingModule", "UnloadingModule"])
     manager.approve_changeover(2, two.changeover["plannedAt"])
     manager.start_queue()
     manager.advance()
@@ -713,6 +783,20 @@ def test_a_module_is_emptied_loaded_and_counted(manager, store, server):
     assert manager.count("StopperingModule", 77)["left"] == 77.0 == store.facts[STOPPERING, stock.AMOUNT]
 
 
+def test_the_nest_of_what_is_made_is_counted_and_emptied(manager, store):
+    listed = lambda: next(m for m in manager.modules()["modules"] if m["id"] == UNLOADING)            # noqa: E731
+    assert (listed()["places"], listed()["taken"]) == (1000.0, 0.0)
+    del store.facts[UNLOADING, stock.TAKEN]
+    assert listed()["taken"] is None                        # nobody has looked
+    assert manager.count("UnloadingModule", 7) == {"module": UNLOADING, "places": 1000.0, "taken": 7.0}
+    assert listed()["taken"] == 7.0 == store.facts[UNLOADING, stock.TAKEN]
+    for wrong in (1001, 2.5):
+        with pytest.raises(OrderError) as refused:
+            manager.count("UnloadingModule", wrong)
+        assert refused.value.reasons == ["the nest of UnloadingModule has 1000 places"]
+    assert manager.empty("UnloadingModule", "Operator1")["taken"] == 0.0 == store.facts[UNLOADING, stock.TAKEN]
+
+
 def test_one_lot_at_a_time_and_none_nobody_knows(manager, store):
     lot = AAS + "RubberStopper13LotA"
     del store.facts[STOPPERING, stock.LOT]
@@ -775,6 +859,23 @@ def test_what_is_of_a_lot_nobody_knows_is_taken_out_first(built):
         pytest.skip(found.reasons[0])
     assert (found.reasons, found.steps) == ([], ["Take what is left of it out of StopperingModule",
                                                  "Load StopperingModule with RubberStopper13: at least 52 pieces in it"])
+
+
+def test_a_full_nest_is_emptied_before_the_order(built):
+    from modorder.order import requested
+    now = changeover.present(built, {UNLOADING: {"values": {stock.TAKEN: "10"}}}, LINE)
+    now.holds[LOADING] = {"material": AAS + "Vial2R", "lot": f"{AAS}Vial2RLotA", "amount": 5.0}
+    lots = {f"{AAS}Vial2RLotA": {"values": {stock.LOT_STATUS: stock.LOT_RELEASED}}}
+    wants = {UNLOADING: changeover.Wanted(None, 20, stock.PLACE, 20, 25.0), LOADING: changeover.Wanted(AAS + "Vial2R", 20, "piece", 20, 25.0)}
+    try:
+        found = Planner().changeover(requested(1, f"{AAS}Order0001", {"product": VIAL, "quantity": 20}), copy.deepcopy(built), {}, lots, now, dict(now.places),
+                                     wants, f"{AAS}Order0001Changeover01Process")
+    except RuntimeError as e:
+        pytest.skip(str(e))
+    if any("unified_planning is already imported" in r for r in found.reasons):
+        pytest.skip(found.reasons[0])
+    assert (found.reasons, sorted(found.steps)) == ([], ["Empty the nest of UnloadingModule, or put an empty one in",
+                                                         "Load LoadingModule with Vial2R: a full nest, 25 pieces"])
 
 
 # ── The HTTP API ─────────────────────────────────────────────────────────────

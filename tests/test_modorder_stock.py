@@ -113,7 +113,7 @@ def test_what_a_unit_takes_is_what_the_capabilities_say(line):
     needed = stock.needs([graph], read(merged(line)), line, ROLES, line[0], problem.requirement)
     # The empty vial the unit is made from, the volume the vial requires and how far the module's fill may be off, a stopper; the most that
     # fits into the module, where it says so, and the part the product's process uses there. An inspection takes nothing.
-    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 25.0, f"{AAS}Vial2R"),
+    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 25.0, f"{AAS}Vial2R", nest=True),
                       stock.Need("FillingModule", f"{AAS}FillingModule", 2.0, 0.05, "mL", None, f"{AAS}DemoLiquid"),
                       stock.Need("StopperingModule", f"{AAS}StopperingModule", 1.0, 0.0, "piece", None, f"{AAS}RubberStopper13")]
 
@@ -136,6 +136,33 @@ def test_no_order_is_larger_than_what_fits_into_a_module(line, facts):
     load = next(e for e in next(s for s in line[-1]["submodels"] if s["idShort"] == "Parameters")["submodelElements"] if e["idShort"] == "MaterialLoad")
     load["value"] = [e for e in load["value"] if e["idShort"] != "Capacity"]
     assert asked(line, facts, 51, roles).never == []
+
+
+def unloaded(line, facts, quantity, roles=None):
+    """The check of an order of ``quantity`` vials that are taken off the line, into the unloading module's nest."""
+    from aas_model.resource_instances import unloading_module
+    _, problem = pddl_planner()
+    asset = unloading_module()
+    inject_ids(asset)
+    line = [*line, model.environment(asset)]
+    graph = SimpleNamespace(processes={"Off": SimpleNamespace(capability=f"{LAB}Unloading", binding=SimpleNamespace(role="Off"))})
+    roles = {"Off": [f"{AAS}UnloadingModule"]}
+    needed = stock.needs([graph], read(merged(line)), line, roles, line[0], problem.requirement)
+    return needed, stock.check(quantity, needed, roles, line, set(), Store(facts), TODAY)
+
+
+def test_what_is_made_needs_a_place_in_the_nest_it_goes_into(line, facts):
+    """The other end of the line (D92): a place for every vial, and how many are taken is the store's."""
+    taken = (f"{AAS}UnloadingModule", stock.TAKEN)
+    needed, found = unloaded(line, {**facts, taken: 5.0}, 20)
+    assert needed == [stock.Need("Off", f"{AAS}UnloadingModule", 1.0, 0.0, stock.PLACE, 25.0, nest=True)]
+    assert (found.reasons, found.never) == ([], [])
+    assert unloaded(line, {**facts, taken: 6.0}, 20)[1].reasons == [
+        "20 places needed in the nest of UnloadingModule, 19 places free: what was delivered has to be taken out"]
+    assert unloaded(line, {**facts, taken: 0.0}, 26)[1].never == [
+        "the nest of UnloadingModule has 25 places; the order needs 26 places: make it as smaller orders"]
+    (why,) = unloaded(line, facts, 1)[1].reasons            # nobody counted: not taken to be empty
+    assert "UnloadingModule" in why
 
 
 def test_an_order_they_hold_too_little_for_says_how_much(line, facts):

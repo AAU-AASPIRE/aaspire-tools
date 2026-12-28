@@ -12,6 +12,7 @@ a Process AAS run as any task: what does not wait for anything else is asked of 
 A person approves each; it is planned again from the store when its turn comes (``modorder.manager``)."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 import copy
 from dataclasses import dataclass, field
 from datetime import date
@@ -21,7 +22,7 @@ from modsync.aasjson import at, submodel
 
 from .order import Order
 from .planning import LAB, Planned, merged, plan_task, task_skeleton
-from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, Need, _lot_unfit, _meanings, _name, _said, too_much
+from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, PLACE, TAKEN, Need, _lot_unfit, _meanings, _name, _said, nest_places, too_much
 
 INSTALLED_AT, AMOUNT_WANTED = f"{LAB}InstalledAt", f"{LAB}AmountWanted"
 OCCUPIED_BY, AVAILABLE = f"{LAB}OccupiedBy", f"{LAB}Available"
@@ -33,16 +34,27 @@ CHANGEOVER_SET = "ChangeoverCapabilities"
 class Line:
     """How the line is, or is expected to be."""
     places: dict[str, str] = field(default_factory=dict)       # a module that can be moved -> the line's coordinate it is at
-    holds: dict[str, dict] = field(default_factory=dict)       # a module that uses a material up -> material, lot, amount
+    # a module that uses a material up -> material, lot, amount; one that fills a nest -> the free places as its amount, of so many "places"
+    holds: dict[str, dict] = field(default_factory=dict)
 
 
 @dataclass
 class Wanted:
-    """What a module is to hold for an order."""
-    material: str
+    """What a module is to hold for an order; of a module that fills a nest (unit ``PLACE``, no material): the places to be free."""
+    material: str | None
     amount: float
     unit: str = ""
     per_order: float = 0.0                      # what the order is expected to take of it
+    full: float | None = None                   # of a nest: what it holds once exchanged. It is put in full, not topped up: the module counts its places
+
+    def asked(self, has: dict | None, lot_barred: bool = False) -> float:
+        """How much is to be in it: once it is refilled, all of a nest; otherwise what the order takes."""
+        return self.full if self.full is not None and self.short(has, lot_barred) else self.amount
+
+    def short(self, has: dict | None, lot_barred: bool = False) -> bool:
+        """Whether something is to be done, where it holds ``has``."""
+        has = has or {"material": None, "amount": 0.0}
+        return lot_barred or has["amount"] < self.amount or (has["material"] if has["amount"] > 0 else None) != self.material
 
 
 def _id(env: dict) -> str:
@@ -202,6 +214,9 @@ def present(envs: list[dict], states: dict[str, dict], line: str) -> Line:
             known = bool(material and lot)          # what is in it of a lot nobody knows may not be used: it is taken out, not filled up
             found.holds[_id(env)] = {"material": material if known else None, "lot": lot if known else None,
                                      "amount": float(values.get(AMOUNT) or 0.0)}
+        elif (nest := nest_places(env)) is not None:             # what nobody has counted is not taken to be free
+            taken = float((states.get(_id(env)) or {}).get("values", {}).get(TAKEN, nest))
+            found.holds[_id(env)] = {"material": None, "lot": None, "amount": max(nest - taken, 0.0), "places": nest}
     return found
 
 
@@ -234,28 +249,30 @@ def wanted(quantity: int, needed: list[Need], now: Line | None = None) -> tuple[
     sharing = {n.role: sum(1 for o in needed if o.role == n.role) for n in needed}
     for n in needed:
         material = n.material
-        if material is None:
+        if material is None and n.unit != PLACE:
             reasons.append(f"the product's process does not say what {_name(n.module)} uses for it")
             continue
         if why := too_much([n], quantity):
             reasons.append(why)
             continue
         total = round(quantity * (n.amount + n.error), 6)
-        found[n.module] = Wanted(material, total, n.unit, total / sharing[n.role])
+        found[n.module] = Wanted(material, total, n.unit, total / sharing[n.role], n.capacity if n.nest else None)
     return found, reasons
 
 
-def after(now: Line, layout: dict[str, str], holds: dict[str, Wanted]) -> Line:
+def after(now: Line, layout: dict[str, str], holds: dict[str, Wanted], lots: Iterable[str] = ()) -> Line:
     """How an order is expected to leave the line: laid out as it needed it, each module holding what it was given or had, less
-    what the order takes of it."""
+    what the order takes of it. ``lots``: the modules whose lot may not stay in them."""
     left = Line(dict(layout), {m: dict(h) for m, h in now.holds.items()})
     for module, want in holds.items():
         has = left.holds.setdefault(module, {"material": None, "lot": None, "amount": 0.0})
+        stays = has["material"] == want.material and module not in lots
+        then = max(has["amount"] if stays else 0.0, want.asked(has, module in lots))
         if has["material"] != want.material:
             has |= {"material": want.material, "lot": None, "amount": 0.0}
-        elif has["amount"] < want.amount:
+        elif module in lots or has["amount"] < want.amount:
             has["lot"] = None                   # topped up from the same lot, or emptied and loaded from another: not known yet
-        has["amount"] = round(max(has["amount"], want.amount) - want.per_order, 6)
+        has["amount"] = round(then - want.per_order, 6)
     return left
 
 
@@ -275,9 +292,8 @@ def question(now: Line, layout: dict[str, str], holds: dict[str, Wanted], lots: 
     short = []
     for module, want in sorted(holds.items()):
         has = now.holds.get(module) or {"material": None, "amount": 0.0}
-        inside = has["material"] if has["amount"] > 0 else None
-        if inside != want.material or has["amount"] < want.amount or module in lots:
-            short.append((module, want.material, want.amount, inside or "", module in lots))
+        if want.short(has, module in lots):
+            short.append((module, want.material, want.asked(has, module in lots), has["material"] if has["material"] and has["amount"] > 0 else "", module in lots))
     return (moved, tuple(short)) if moved or short else ()
 
 
@@ -285,7 +301,8 @@ def not_as_wanted(asked: tuple) -> list[str]:
     """What of a ``question`` is still open, in words."""
     moved, short = asked or ((), ())
     return [f"{_name(m)} is not known to be {'in storage' if p == 'Storage' else f'at {said_place(p)}'}" for m, _, p in moved] + [
-        f"{_name(m)} is not known to hold {round(amount, 3):g} of {_name(material)} from a lot that may be used" for m, material, amount, *_ in short]
+        f"{_name(m)} is not known to hold {round(amount, 3):g} of {_name(material)} from a lot that may be used" if material
+        else f"the nest of {_name(m)} is not known to be empty" for m, material, amount, *_ in short]
 
 
 # ── The plan ─────────────────────────────────────────────────────────────────
@@ -297,7 +314,7 @@ def concerned(envs: list[dict], line: str) -> list[dict]:
         kind = (env["assetAdministrationShells"][0].get("assetInformation") or {}).get("assetType") or ""
         parameters = submodel(env, "Parameters")
         return (_id(env) == line or not kind.startswith(RESOURCE_TYPE) or at(parameters, "Installation") is not None
-                or at(parameters, "MaterialLoad") is not None or at(submodel(env, "CapabilityDescription"), CHANGEOVER_SET) is not None)
+                or at(parameters, "MaterialLoad") is not None or nest_places(env) is not None or at(submodel(env, "CapabilityDescription"), CHANGEOVER_SET) is not None)
     return [e for e in envs if kept(e)]
 
 
@@ -314,7 +331,7 @@ def serving(asked: tuple, states: dict[str, dict]) -> list[str]:
             if (task := ((states.get(m) or {}).get("values") or {}).get(OCCUPIED_BY))]
 
 
-def _expected(states: dict[str, dict], envs: list[dict], line: str, now: Line, holds: dict[str, Wanted]) -> dict[str, dict]:
+def _expected(states: dict[str, dict], envs: list[dict], line: str, now: Line, holds: dict[str, Wanted], lots: dict[str, str]) -> dict[str, dict]:
     """The state the changeover is planned from: ``now``, everybody free (at its turn ``serving`` has seen to that), whoever does it
     there to do it."""
     where, found = places(envs, line), {}
@@ -323,13 +340,15 @@ def _expected(states: dict[str, dict], envs: list[dict], line: str, now: Line, h
         values = {p: v for p, v in ((states.get(module) or {}).get("values") or {}).items() if p != OCCUPIED_BY}
         if module in now.places:
             values[INSTALLED_AT] = where[now.places[module]]["iri"]
-        if module in now.holds:
+        if "places" in now.holds.get(module, ()):
+            values[TAKEN] = str(now.holds[module]["places"] - now.holds[module]["amount"])
+        elif module in now.holds:
             has = now.holds[module]
             for prop, value in ((MATERIAL, has["material"]), (LOT, has["lot"])):
                 values.pop(prop, None)
                 if value:
                     values[prop] = value
-            values |= {AMOUNT: str(has["amount"]), AMOUNT_WANTED: str(float(holds[module].amount)) if module in holds else "0.0"}
+            values |= {AMOUNT: str(has["amount"]), AMOUNT_WANTED: str(float(holds[module].asked(has, module in lots))) if module in holds else "0.0"}
         if AVAILABLE in values or module in people(envs):
             values[AVAILABLE] = "true"
         found[module] = {"values": values}
@@ -349,7 +368,9 @@ def barred_lots(now: Line, holds: dict[str, Wanted], envs: list[dict], lot_state
 
 
 SAID = {"MountModule": "Put {module} at {place} and start it", "DismountModule": "Stop {module} and take it from {place} to the storage",
-        "Replenish": "Load {module} with {material}: at least {amount} in it", "RemoveMaterial": "Take what is left of {material} out of {module}"}
+        "Replenish": "Load {module} with {material}: at least {amount} in it", "RemoveMaterial": "Take what is left of {material} out of {module}",
+        "EmptyNest": "Empty the nest of {module}, or put an empty one in"}
+A_NEST = "Load {module} with {material}: a full nest, {amount}"         # where the module counts the places of its nest
 
 
 def in_words(steps, holds: dict[str, Wanted], now: Line) -> list[str]:
@@ -364,8 +385,8 @@ def in_words(steps, holds: dict[str, Wanted], now: Line) -> list[str]:
         if does == "Replenish":
             inside[module] = of.get("Part")
         want = holds.get(module)
-        said.append(SAID[does].format(module=_name(module), place=said_place(place), material=_name(inside.get(module) or "it"),
-                                      amount=_said(want.amount, want.unit) if want else "enough"))
+        said.append((A_NEST if does == "Replenish" and want and want.full is not None else SAID[does]).format(module=_name(module), place=said_place(place), material=_name(inside.get(module) or "it"),
+                                      amount=_said(want.full or want.amount, want.unit) if want else "enough"))
     return said
 
 
@@ -388,9 +409,10 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], lot_s
     envs = concerned(envs, line)
     # Everything it is to be, not only what changes: a module that stays is not to be moved on the way.
     task = changeover_task(task_id, task_id.rsplit("/", 1)[-1], line, layout,
-                           {m: Hold(w.material, w.amount, lots.get(m)) for m, w in holds.items()})
+                           {m: Hold(w.material, w.asked(now.holds.get(m), m in lots), lots.get(m)) for m, w in holds.items() if w.unit != PLACE},
+                           {m: (w.full or w.amount) - w.amount for m, w in holds.items() if w.unit == PLACE})
     try:
-        planned = plan_task(planner, product, envs, _expected(states, envs, line, now, holds), task,
+        planned = plan_task(planner, product, envs, _expected(states, envs, line, now, holds, lots), task,
                             task_skeleton(process_id, task_id, line, f"Make the line ready for {order.id_short}"),
                             goal_by_goal=True, changeover=True)
     except Exception as e:  # noqa: BLE001 - as in Planner.plan: what cannot be planned stops the order, and why is said
@@ -398,7 +420,7 @@ def plan(planner, order: Order, envs: list[dict], states: dict[str, dict], lot_s
     if planned is None:
         return Planned(reasons=["no way was found to make the line ready for the order: " + "; ".join(
             [*(f"{_name(m)} to {said_place(p)}" for m, p in moved.items()),
-             *(f"{_name(m)} with {_said(w.amount, w.unit)} of {_name(w.material)}" for m, w in missing.items())])])
+             *(f"{_name(m)} with {_said(w.amount, w.unit)} {f'of {_name(w.material)}' if w.material else 'free'}" for m, w in missing.items())])])
     exported, task_env = planned
     return Planned(process=process_id, environment=exported.environment, task=task_env, steps=in_words(exported.plan, holds, now),
                    warnings=[f"{f.code} {f.path}" for f in exported.findings])

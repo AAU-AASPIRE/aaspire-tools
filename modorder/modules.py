@@ -5,7 +5,8 @@ line can be given.
               MaterialLoad, from where a mapping puts part and lot into the store), how much is left into the store. A lot that is
               not released, has expired or is of no part known is not taken, nor a second lot on top of another
     emptied   what was left taken out
-    counted   how much is left corrected, at any time
+    emptied   also: the nest a module puts units into, so that all its places are free again (plan D92)
+    counted   (of a nest, by the last place used: a place left out by a failed call stays left out) how much is left corrected, or how many places of the nest are taken, at any time
     placed    the module put at a place of the line, or into the storage: Parameters/Installation and its base's pose
 
 The first, second and fourth only between orders, or while the line is changed over for one. On the operator's page they are the
@@ -23,9 +24,16 @@ from modsync.aasjson import at, submodel
 from . import changeover as c
 from .order import ACTIVE, CHANGING, INTERRUPTED, OrderError, now
 from .planning import line_environments, on_line, resource_states
-from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, _lot_unfit, _name, _said
+from .stock import AMOUNT, LOT, LOT_STATUS, MATERIAL, TAKEN, _lot_unfit, _name, _said, nest_places
 
 BASE = ("Measurements", "Coordinates", "ModuleBase")
+
+
+def _in_a_nest(env: dict, load: dict) -> bool:
+    """Whether what a module is loaded with stands in a nest it takes units from: its Capacity then says how many places that has, and
+    how many are gone which one is next (plan D92)."""
+    from modplan.execution import read, takes_in
+    return bool(_text(at(load, "Capacity"))) and any(takes_in(cap) is not None for cap in read(env).capabilities)
 
 
 def _text(element: dict | None) -> str:
@@ -57,7 +65,8 @@ class Modules:
         line, envs = self._the_line()
         store, where = self._store(), c.places(envs, line)
         movable, by_iri = c.movable(envs), {p["iri"]: name for name, p in where.items()}
-        mine = [e for e in envs if c._id(e) in movable or at(submodel(e, "Parameters"), "MaterialLoad") is not None]
+        mine = [e for e in envs if c._id(e) in movable or at(submodel(e, "Parameters"), "MaterialLoad") is not None
+                or nest_places(e) is not None]
         kept = [e for e in envs if at(submodel(e, "Variables"), "Knowledge", "LotStatus") is not None]
         states = resource_states(store, sorted(c._id(e) for e in (*mine, *kept))) if store is not None else {}
         values = lambda i: (states.get(i) or {}).get("values") or {}                                  # noqa: E731
@@ -71,7 +80,10 @@ class Modules:
                 entry |= {"material": has.get(MATERIAL) or None, "lot": has.get(LOT) or None,
                           "left": float(has[AMOUNT]) if AMOUNT in has else None, "unit": _text(at(load, "Unit")),
                           "capacity": float(_text(at(load, "Capacity")) or 0) or None, "loaded": float(_text(at(load, "Amount")) or 0),
+                          "nest": _in_a_nest(env, load),
                           "loadedAt": _text(at(load, "LoadedAt")) or None, "loadedBy": _text(at(load, "LoadedBy")) or None}
+            elif (places := nest_places(env)) is not None:
+                entry |= {"places": places, "taken": float(values(i)[TAKEN]) if TAKEN in values(i) else None}
             found.append(entry)
         lots = []
         for env in kept:
@@ -126,9 +138,9 @@ class Modules:
         except RuntimeError as e:
             raise OrderError(503, [f"the AAS server did not take it: {e}"]) from e
 
-    def _set_amount(self, module: str, amount: float) -> None:
+    def _set_amount(self, module: str, amount: float, of: str = AMOUNT) -> None:
         try:
-            self._store().set_amount(module, AMOUNT, amount)
+            self._store().set_amount(module, of, amount)
         except RuntimeError as e:
             raise OrderError(503, [f"the state store did not take the amount: {e}"]) from e
         self._look_again()
@@ -161,6 +173,8 @@ class Modules:
             most = _text(at(load, "Capacity"))
             if most and amount > float(most):
                 raise OrderError(409, [f"{_name(module)} takes {_said(float(most), unit)} at most"])
+            if amount != float(most or 0) and _in_a_nest(env, load):
+                raise OrderError(409, [f"{_name(module)} counts the places of its nest from a full one: put in a full nest, {_said(float(most), unit)}"])
             for key, value in {"Material": part, "Lot": lot, "Amount": amount, "LoadedAt": now(), "LoadedBy": by}.items():
                 c._set(load, key, value)
             self._write(env, "Parameters", ("MaterialLoad",))
@@ -168,10 +182,13 @@ class Modules:
             return {"module": module, "material": part, "lot": lot, "left": amount, "unit": unit}
 
     def empty(self, name: str, by: str = "") -> dict:
-        """What was left in ``name`` was taken out."""
+        """What was left in ``name`` was taken out, or what it had put into its nest."""
         with self.lock:
             self._between_orders("emptied")
-            env, load, _ = self._loadable(name, self._the_line()[1])
+            _, envs = self._the_line()
+            if nest_places(env := self._module(name, envs)) is not None:
+                return self._nest(env, 0.0)
+            env, load, _ = self._loadable(name, envs)
             for key, value in {"Material": "", "Lot": "", "Amount": 0.0, "LoadedAt": now(), "LoadedBy": by}.items():
                 c._set(load, key, value)
             self._write(env, "Parameters", ("MaterialLoad",))
@@ -179,14 +196,27 @@ class Modules:
             return {"module": c._id(env), "material": None, "lot": None, "left": 0.0, "unit": _text(at(load, "Unit"))}
 
     def count(self, name: str, amount) -> dict:
-        """``name`` was looked into and holds ``amount`` of what it is loaded with."""
+        """``name`` was looked into and holds ``amount`` of what it is loaded with, or has so many places of its nest taken."""
         amount = self._number(amount)
         with self.lock:
-            env, load, has = self._loadable(name, self._the_line()[1])
+            _, envs = self._the_line()
+            if nest_places(env := self._module(name, envs)) is not None:
+                return self._nest(env, amount)
+            env, load, has = self._loadable(name, envs)
             if not has.get(LOT) and amount > 0:
                 raise OrderError(409, [f"{_name(c._id(env))} is loaded with nothing known: say from which lot it is"])
             self._set_amount(c._id(env), amount)
             return {"module": c._id(env), "material": has.get(MATERIAL), "lot": has.get(LOT), "left": amount, "unit": _text(at(load, "Unit"))}
+
+    def _nest(self, env: dict, taken: float) -> dict:
+        """So many places of the nest a module fills are taken."""
+        module, places = c._id(env), nest_places(env)
+        if taken != int(taken) or taken > places:
+            raise OrderError(409, [f"the nest of {_name(module)} has {places:g} places"])
+        if self._store() is None:
+            raise OrderError(409, ["no state store: how many places are taken is kept there"])
+        self._set_amount(module, taken, TAKEN)
+        return {"module": module, "places": places, "taken": taken}
 
     def place(self, name: str, place, by: str = "") -> dict:
         """``name`` was put at ``place``, a place of the line or its storage."""

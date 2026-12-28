@@ -18,6 +18,7 @@ from __future__ import annotations
 from . import changeover as c
 from .order import ABORTED, ACTIVE, CHANGING, CHECKED, ENDED, FULFILLED, QUEUED, Order, OrderError, now
 from .planning import line_environments, on_line, resource_states
+from .stock import PLACE
 
 NOT_NEEDED, PLANNED, IMPOSSIBLE, APPROVED = "NotNeeded", "Planned", "Impossible", "Approved"
 RUNS, SUCCEEDED, FAILED = "Running", "Succeeded", "Failed"
@@ -223,11 +224,14 @@ class Queueing:
             return {**found, "record": {**record, "reasons": reasons}}
         laid, process = c.laid_out(envs, line, layout), self._process(order.process)
         holds, reasons = self.planner.wanted(order, laid, process, self._roles(order), is_now) if process else ({}, [])
-        record["holds"] = [{"module": m, "material": w.material, "amount": w.amount, "unit": w.unit} for m, w in sorted(holds.items())]
+        barred = c.barred_lots(is_now, holds, envs, lot_states)
+        # What it is to hold then: of a nest that is exchanged, all of it, which is asked for and looked for afterwards.
+        record["holds"] = [{"module": m, "material": w.material, "amount": w.asked(is_now.holds.get(m), m in barred), "unit": w.unit}
+                           for m, w in sorted(holds.items())]
         if reasons:
             return {**found, "record": {**record, "reasons": reasons}}
-        found["end"] = c.after(is_now, layout, holds)
-        asked = c.question(is_now, layout, holds, c.barred_lots(is_now, holds, envs, lot_states))
+        found["end"] = c.after(is_now, layout, holds, barred)
+        asked = c.question(is_now, layout, holds, barred)
         last = order.changeover
         if not ahead and (reasons := c.serving(asked, states)):
             self.questions.pop(order.number, None)
@@ -294,9 +298,9 @@ class Queueing:
         if order.state == CHANGING and (coming := self.outlook.get(order.number)):
             return coming["end"]
         holds, _ = self.planner.wanted(order, c.on_the_line(seen[0], line), process, self._roles(order), is_now)
-        left = max(order.quantity - order.progress.get("admitted", 0), 0) / order.quantity
-        for want in holds.values():
-            want.per_order *= left
+        come, gone = order.progress.get("admitted", 0), order.progress.get("finished", 0) + order.progress.get("failed", 0)
+        for want in holds.values():                     # a unit takes its place in the nest when it leaves, the materials soon after it came
+            want.per_order *= max(order.quantity - (gone if want.unit == PLACE else come), 0) / order.quantity
         return c.used(is_now, holds)
 
     def _note(self, order: Order, ready: dict) -> None:

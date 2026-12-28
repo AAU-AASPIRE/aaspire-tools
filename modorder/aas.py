@@ -186,7 +186,7 @@ def _changeover(v: dict) -> c.Changeover:
         Process=c.ChangeoverProcess(value=_shell(v["process"])) if v.get("process") else None,
         Steps=c.ChangeoverSteps(value=[Property(value=s) for s in v["steps"]]) if v.get("steps") else None,
         Holds=c.ChangeoverHolds(value=[c.ModuleHolds(
-            Module=c.HoldsModule(value=_shell(h["module"])), Material=c.HoldsMaterial(value=h["material"]),
+            Module=c.HoldsModule(value=_shell(h["module"])), Material=c.HoldsMaterial(value=h["material"] or ""),
             Amount=c.HoldsAmount(value=str(h["amount"])), Unit=c.HoldsUnit(value=h.get("unit") or "")) for h in v.get("holds") or []]),
         Forecast=c.ChangeoverForecast(value=str(bool(v.get("forecast"))).lower()), Result=c.ChangeoverResult(value=v["result"]),
         Reasons=c.ChangeoverReasons(value=[Property(value=r) for r in v["reasons"]]) if v.get("reasons") else None,
@@ -202,7 +202,7 @@ def _read_changeover(submodel: dict | None) -> dict:
     holds = [_by_name(i.get("value")) for i in text("Holds") or []]
     found = {"configuration": _target(fields.get("Configuration")), "process": _target(fields.get("Process")),
              "steps": said("Steps"), "reasons": said("Reasons"), **{k: text(_capital(k)) for k in CHANGED},
-             "holds": [{"module": _target(h.get("Module")), "material": h["Material"].get("value"), "amount": float(h["Amount"].get("value") or 0),
+             "holds": [{"module": _target(h.get("Module")), "material": h["Material"].get("value") or None, "amount": float(h["Amount"].get("value") or 0),
                         "unit": (h.get("Unit") or {}).get("value") or ""} for h in holds]}
     return {**{k: v for k, v in found.items() if v}, "forecast": text("Forecast") == "true", "result": text("Result") or "Planned"}
 

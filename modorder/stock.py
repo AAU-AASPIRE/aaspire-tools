@@ -10,7 +10,9 @@ up needs nothing. The empty containers are such a material too, the loading modu
 
 A module is filled up between orders only, so what fits into it (its load's Capacity) is the most an order can take: a larger one
 is refused when it is checked.
-"""
+
+The other end is counted the same way (D92): a module that puts units into a nest takes one of its places for each
+(``lab:PlacesTaken``), and an order needs as many free as it has units. A person empties the nest, between orders only."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,15 +24,16 @@ from .planning import LAB, resource_states
 
 MATERIAL, LOT, AMOUNT = f"{LAB}Material", f"{LAB}MaterialLot", f"{LAB}MaterialAmount"
 LOT_STATUS, LOT_RELEASED = f"{LAB}LotStatus", f"{LAB}LotReleased"
+TAKEN = f"{LAB}PlacesTaken"                     # places of the nest a module puts units into
 FILL_ERROR = f"{LAB}AbsoluteFillError"          # how far a fill may be off, as the capability states it
-PIECE = "piece"
+PIECE, PLACE = "piece", "place"
 # What a step of a product's process does with a material (ProcessParameters' Role): puts it into the unit, or works on it.
 INCORPORATED, WORKPIECE = "incorporated", "workpiece"
 
 
 @dataclass
 class Need:
-    """What a module that may fill a role takes of its material for one unit."""
+    """What a module that may fill a role takes of its material for one unit, or of the places free in its nest (unit ``PLACE``)."""
     role: str
     module: str
     amount: float
@@ -38,6 +41,7 @@ class Need:
     unit: str = ""
     capacity: float | None = None               # the most that fits in (its load's Capacity); None where nobody has said
     material: str | None = None                 # the part the product's process uses here; None where it does not say
+    nest: bool = False                          # it stands in a nest, or goes into one: exchanged whole, never topped up
 
 
 @dataclass
@@ -55,7 +59,7 @@ def _name(iri: str) -> str:
 
 
 def _said(amount: float, unit: str) -> str:
-    return f"{round(amount, 3):g} {unit}{'s' if unit == PIECE and amount != 1 else ''}".rstrip()
+    return f"{round(amount, 3):g} {unit}{'s' if unit in (PIECE, PLACE) and amount != 1 else ''}".rstrip()
 
 
 def _amount(operand, capability, product: dict, requirement, within: str | None = None) -> float:
@@ -74,8 +78,9 @@ def _amount(operand, capability, product: dict, requirement, within: str | None 
     raise ValueError(f"{_name(capability.aas)}, {_name(capability.path)}: what one unit takes is not known before the call")
 
 
-def _using(capability) -> list:
-    """The Start effects with which a call uses its module's material up (what it measured corrects them at its end)."""
+def _using(capability, what: str = AMOUNT, op: str = "decrease") -> list:
+    """The Start effects with which a call uses its module's material up (what it measured corrects them at its end), or (``TAKEN``,
+    increased) the places of its nest."""
     from modplan.execution import model as m
 
     def effects(terms):
@@ -84,7 +89,7 @@ def _using(capability) -> list:
                 yield from effects(t.terms)
             elif isinstance(t, m.Effect):
                 yield t
-    return [e for e in effects(capability.start) if e.property == AMOUNT and e.op == "decrease"]
+    return [e for e in effects(capability.start) if e.property == what and e.op == op]
 
 
 def uses_up(capability) -> bool:
@@ -95,6 +100,12 @@ def uses_up(capability) -> bool:
 def _taken(capability, product: dict, requirement, within: str | None = None) -> float:
     """What one call uses up of its module's material, for the step whose required capability is at ``within``."""
     return sum(_amount(e.operand, capability, product, requirement, within) for e in _using(capability))
+
+
+def nest_places(env: dict) -> float | None:
+    """How many places the nest has that a module puts units into; None for a module that has none."""
+    said = (at(submodel(env, "Parameters"), "NestPlaces", "Capacity") or {}).get("value")
+    return float(said) if said else None
 
 
 def required_at(product: dict, node: str) -> str | None:
@@ -175,18 +186,22 @@ def needs(graphs, reading, envs: list[dict], roles: dict[str, list[str]], produc
             wanted = [(p.capability, described.get(getattr(p, "refines", None))) for p in graph.processes.values()
                       if p.binding is not None and p.binding.role == role]
             for module in modules:
-                amount, error, itself = 0.0, 0.0, False
+                amount, error, itself, places = 0.0, 0.0, False, 0.0
                 for c, within in ((c, within) for w, within in wanted for c in reading.capabilities if c.aas == module and c.meaning == w):
                     if taken := _taken(c, product, requirement, within):
                         amount, itself = amount + taken, itself or takes_in(c) is not None
                         error += sum(float(p.value.value) for p in c.properties if p.meaning == FILL_ERROR and p.value is not None)
+                    places += sum(_amount(e.operand, c, product, requirement, within) for e in _using(c, TAKEN, "increase"))
+                if places:
+                    found.append(Need(role, module, places, 0.0, PLACE, nest_places(by_id[module]), nest=True))
                 if amount:
                     load = lambda name: (at(submodel(by_id[module], "Parameters"), "MaterialLoad", name) or {}).get("value") or ""  # noqa: E731, B023
                     parts = dict.fromkeys(m for w, within in wanted if (m := material_of(product, w, within=within)))
                     if len(parts) > 1 and not itself:
                         raise ValueError(f"{_name(module)} would be needed for {' and '.join(_name(p) for p in parts)}, and it is loaded with one of them")
                     part = material_of(product, None, WORKPIECE) if itself else next(iter(parts), None)     # the workpiece: no step brings it
-                    found.append(Need(role, module, amount, error, load("Unit"), float(load("Capacity")) if load("Capacity") else None, part))
+                    found.append(Need(role, module, amount, error, load("Unit"), float(load("Capacity")) if load("Capacity") else None, part,
+                                      nest=itself and bool(load("Capacity"))))
     return found
 
 
@@ -197,6 +212,9 @@ def too_much(of: list[Need], quantity: int) -> str | None:
         return None
     most = max(of, key=lambda n: n.amount + n.error)
     total, room = round(quantity * (most.amount + most.error), 6), sum(n.capacity for n in of)
+    if most.unit == PLACE and total > room:
+        return (f"the nest{'s' if len(of) > 1 else ''} of {', '.join(_name(n.module) for n in of)} ha{'ve' if len(of) > 1 else 's'} {_said(room, PLACE)}; "
+                f"the order needs {_said(total, PLACE)}: make it as smaller orders")
     return None if total <= room else (f"{', '.join(_name(n.module) for n in of)} take{'s' if len(of) == 1 else ''} {_said(room, most.unit)} of "
                                        f"{_name(most.material or 'the material')} at most; the order needs {_said(total, most.unit)}: make it as smaller orders")
 
@@ -236,7 +254,9 @@ def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: 
         for n in (n for n in needed if n.role == role):
             has = held.get(n.module) or {}
             material, lot = has.get(MATERIAL), has.get(LOT)
-            if not material:
+            if n.unit == PLACE:
+                why = None if TAKEN in has and n.capacity is not None else "does not say how many places of its nest are free"
+            elif not material:
                 why = "is loaded with nothing"
             elif material not in materials:
                 why = f"is loaded with {_name(material)}, which the product's bill of material does not name"
@@ -250,13 +270,17 @@ def check(quantity: int, needed: list[Need], roles: dict[str, list[str]], envs: 
                 unfit.append(f"{_name(n.module)} {why}")
             else:
                 fit.append(n)
-                left[n.module] = float(has[AMOUNT])
+                left[n.module] = n.capacity - float(has[TAKEN]) if n.unit == PLACE else float(has[AMOUNT])
         if not fit:
             found.reasons += unfit
             continue
         most = max(fit, key=lambda n: n.amount + n.error)
         total, has = quantity * (most.amount + most.error), sum(left.values())
         able = [n for n in fit if left[n.module] >= n.amount + n.error]
+        if most.unit == PLACE and (has < total or not able):
+            found.reasons.append(f"{_said(total, PLACE)} needed in the nest of {', '.join(_name(n.module) for n in fit)}, {_said(max(has, 0.0), PLACE)} free: "
+                                 "what was delivered has to be taken out")
+            continue
         if has < total or not able:
             parts = [f"{quantity} x {_said(most.amount, most.unit)}"]
             parts += [f"each up to {_said(most.error, most.unit)} more"] if most.error else []
