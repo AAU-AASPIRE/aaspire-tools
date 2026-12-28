@@ -99,7 +99,7 @@ def lay_out(ecc) -> None:
     sizes = {n: state_size(s) for n, s in states.items()}
     widths = [sum(sizes[n][0] for n in row) + COL_GAP * (len(row) - 1) for row in rows]
     widest = max(widths)
-    centre, y = {}, 0
+    y = 0
     for row, width in zip(rows, widths):
         x = (widest - width) / 2
         height = max(sizes[n][1] for n in row)

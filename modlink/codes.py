@@ -1,6 +1,6 @@
 """The numbers a module publishes: PackML module states and unit modes, skill states and ErrorIDs.
 
-The same tables as the controller's ModLib (iec61499-mgmt-py: MOD_StateLogic,
+The same tables as the controller's ModLib (MOD_StateLogic,
 SKILL_Control). They are IntEnums, so they compare equal to the plain values
 read over OPC UA.
 """

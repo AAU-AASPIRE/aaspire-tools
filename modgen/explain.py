@@ -277,7 +277,7 @@ def comment_application(net, spec) -> None:
     for sub in net.findall("SubApp"):
         inner = sub.find("SubAppNetwork")
         if inner is not None:
-            comment_sequence(inner, sub.get("Name"), spec, root, [sub.get("Name")])
+            comment_sequence(inner, spec, root, [sub.get("Name")])
 
 
 def params(block) -> dict[str, str]:
@@ -318,7 +318,7 @@ def top_level(block, spec, root: str, module: str) -> str:
     return ""
 
 
-def comment_sequence(net, path: str, spec, root: str, trail: list[str]) -> None:
+def comment_sequence(net, spec, root: str, trail: list[str]) -> None:
     """The blocks inside a module level skill, a sequence or a procedure (recursively)."""
     steps = [b for b in net.findall("FB") if kind(b).startswith("SK_")]
     wires = [(c.get("Source"), c.get("Destination")) for c in net.iterfind("DataConnections/Connection")]
@@ -373,4 +373,4 @@ def comment_sequence(net, path: str, spec, root: str, trail: list[str]) -> None:
     for sub in net.findall("SubApp"):
         inner = sub.find("SubAppNetwork")
         if inner is not None:
-            comment_sequence(inner, sub.get("Name"), spec, root, [*trail, sub.get("Name")])
+            comment_sequence(inner, spec, root, [*trail, sub.get("Name")])

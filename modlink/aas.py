@@ -1,6 +1,6 @@
 """A resource's AAS as a client reads it: where the module is, what it offers, how to reach it.
 
-A module's AAS (iec61499-mgmt-py: ``modreg``) splits the description over submodels that refer to
+A module's AAS (``modreg``) splits the description over submodels that refer to
 each other:
 
 - **Capability Description** (IDTA 02020): the capabilities it offers, with their values and

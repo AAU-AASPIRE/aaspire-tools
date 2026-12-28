@@ -19,7 +19,7 @@ from .library import LIB, make_library
 from .module import make_module
 from .spec import ModuleSpec, load
 
-LIBRARY_ROOT = Path(__file__).resolve().parents[1]      # iec61499-skill-lib
+LIBRARY_ROOT = Path(__file__).resolve().parents[1]      # this repository
 
 
 def _cell() -> Path:

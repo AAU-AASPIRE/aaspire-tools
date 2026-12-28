@@ -27,7 +27,7 @@ import operator
 import re
 from dataclasses import dataclass, field
 
-from .spec import Decision, ModuleSpec, Parallel, Step
+from .spec import ModuleSpec, Parallel, Step
 
 Term = float | str                     # a number of seconds, or an expression over the skill's parameters
 

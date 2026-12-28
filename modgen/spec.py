@@ -807,7 +807,7 @@ class ModuleSpec(Model):
                     raise ValueError(f"{name}.capability: {kind} on {about}: not <Item>.<meaning> of an item of the module, nor a property")
         if isinstance(skill.after, str):
             used = names(skill.after)
-            if not used or (bad := {n for n in used if n not in skill.parameters or skill.parameters[n].type != "LREAL"}):
+            if not used or any(n not in skill.parameters or skill.parameters[n].type != "LREAL" for n in used):
                 raise ValueError(f"{name}.after: {skill.after} is not an expression over LREAL parameters (seconds)")
             # A divisor that may be zero would give an endless or negative time.
             for divisor in re.findall(r"/\s*([A-Za-z_][A-Za-z0-9_]*)", skill.after):

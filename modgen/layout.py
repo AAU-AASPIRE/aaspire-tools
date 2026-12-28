@@ -241,9 +241,9 @@ def settle(items, before):
                     continue
                 oa, ob = before[id(one[0])], before[id(two[0])]
                 if ob[1] >= oa[3] or (oa[1] < ob[3] and ob[0] >= oa[0]):
-                    first, second, (fa, sb), below = one, two, (a, b), ob[1] >= oa[3]
+                    second, (fa, sb), below = two, (a, b), ob[1] >= oa[3]
                 else:
-                    first, second, (fa, sb), below = two, one, (b, a), oa[1] >= ob[3]
+                    second, (fa, sb), below = one, (b, a), oa[1] >= ob[3]
                 el = second[0]
                 if below:
                     el.set("y", num(float(el.get("y")) + fa[3] + GROUP_GAP - sb[1]))

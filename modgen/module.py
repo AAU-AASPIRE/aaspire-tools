@@ -264,7 +264,7 @@ def make_equipment(p: Project, pkg: str, name: str, eq: Equipment):
               folder="Equipment/Base")
     # Position (an item that has one). A move runs from MoveFrom towards MoveGoal since MoveSince;
     # MoveStart: it has been told to, and begins once the outputs are written.
-    where, stop_move, move, sample_position, driven = [], [], [], [], []
+    where, stop_move, move, sample_position = [], [], [], []
     if pos:
         where = [f"{ACTUAL} := MoveFrom + MoveDir * {num(pos.speed)} * TIME_IN_MS_TO_LREAL(NOW_MONOTONIC() - MoveSince) / 1000.0;",
                  f"IF MoveDir * ({ACTUAL} - MoveGoal) > 0.0 THEN", f"  {ACTUAL} := MoveGoal;", "END_IF;"]
