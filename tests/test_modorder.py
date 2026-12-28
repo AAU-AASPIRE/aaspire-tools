@@ -845,7 +845,8 @@ def test_an_orders_process_aas_is_planned_from_the_bill_of_process_and_its_nests
         vial = next(e for e in envs if e["assetAdministrationShells"][0]["id"] == PRODUCT)
         needed = stock.needs([graph], read(merged(envs)), envs, o.eligibility["roles"], vial, m.planner._load()[2].requirement)
         assert {(n.role, n.amount, n.unit) for n in needed} == {
-            ("LoadingModule", 1.0, "piece"), ("FillingModule", 2.0, "mL"), ("StopperingModule", 1.0, "piece"), ("CappingModule", 1.0, "piece")}
+            ("LoadingModule", 1.0, "piece"), ("FillingModule", 2.0, "mL"), ("StopperingModule", 1.0, "piece"), ("CappingModule", 1.0, "piece"),
+            ("UnloadingModule", 1.0, "place")}                                    # and a place in the nest it goes into (D92)
     refines = {p.rsplit("/", 1)[-1] for p, n in graph.processes.items() if n.refines}
     assert refines == {"Filling", "Stoppering", "Capping", "Inspection"}          # the Bill of Process's steps, kept
     assert len(graph.processes) > 20 and any(e.outcome for e in graph.edges)    # the line's processes, the branches
