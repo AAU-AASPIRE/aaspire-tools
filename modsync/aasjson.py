@@ -2,7 +2,7 @@
 path of idShorts, a submodel by its idShort, the meanings of an element, the skills of a Skills
 submodel (its own elements, or in an AAS older than ARSO 0.9 those of its collection Skills).
 
-Shared by modsync and modreg; modlink, in another repository, keeps a copy of its own."""
+Shared by modsync and modreg; modlink keeps a copy of its own, to stand alone."""
 from __future__ import annotations
 
 BASE = "https://smartproductionlab.aau.dk"

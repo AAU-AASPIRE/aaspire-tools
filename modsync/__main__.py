@@ -144,7 +144,7 @@ def against_the_aas(args) -> int:
             if args.command == "verify":
                 reading, done = desired.read(client, host, port, module, components, record_=record), None
             else:
-                deployer = LocalDeployer(port=port) if is_local(host) else PiDeployer(host, args.user, port) if args.user else None
+                deployer = deployer_for(host, port, args.user)
                 done, reading = desired.reconfigure(client, host, port, module, components, deployer,
                                                     force=args.force, dry_run=args.dry_run, record_=record)
         except (desired.NotDescribed, Refused) as exc:
@@ -161,11 +161,20 @@ def against_the_aas(args) -> int:
     return 0 if found.empty or args.command == "reconfigure" and args.dry_run else 1
 
 
+def matching(args, cand) -> list:
+    """The programs a module may run: the chosen spec's (for ``--target`` only), else every spec's."""
+    return [c for c in candidates([cand.path]) if not args.target or c.target == args.target] if cand else candidates(specs())
+
+
+def deployer_for(host: str, port: int, user: str | None):
+    """On the module's own computer the boot file is local; from elsewhere it goes over SSH (none without a user)."""
+    return LocalDeployer(port=port) if is_local(host) else PiDeployer(host, user, port) if user else None
+
+
 def project(args) -> int:
     """Write the 4diac IDE project of what runs on a module."""
     cand = chosen(args)
-    cands = [c for c in candidates([cand.path]) if not args.target or c.target == args.target] if cand \
-        else candidates(specs())
+    cands = matching(args, cand)
     host, port = endpoint(args, cand)
     with Client(host, port, timeout=5) as client:
         status = inspect(client, host, port, cands)
@@ -247,8 +256,7 @@ def main():
         publish(None, args, spec, target, spec_path(args.spec))
     elif args.command == "pull":
         cand = chosen(args)
-        cands = [c for c in candidates([cand.path]) if not args.target or c.target == args.target] if cand \
-            else candidates(specs())
+        cands = matching(args, cand)
         host, port = endpoint(args, cand)
         with Client(host, port, timeout=5) as client:
             status = inspect(client, host, port, cands)
@@ -260,9 +268,7 @@ def main():
         cand = chosen(args)
         host, port = endpoint(args, cand)
         t = cand.spec.targets[cand.target]
-        user = args.user or t.user
-        # On the module's own computer the boot file is local; from elsewhere it goes over SSH.
-        deployer = LocalDeployer(port=port) if is_local(host) else PiDeployer(host, user, port) if user else None
+        deployer = deployer_for(host, port, args.user or t.user)
         with Client(host, port, timeout=5) as client:
             try:
                 done = push(client, host, port, cand, deployer, force=args.force, dry_run=args.dry_run)
