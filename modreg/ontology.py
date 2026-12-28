@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rdflib import BNode, Graph, Literal, Namespace, OWL, RDF, RDFS, URIRef
+from rdflib import BNode, Graph, Namespace, OWL, RDF, RDFS, URIRef
 from rdflib.collection import Collection
 
 AAS = "https://admin-shell.io/aas/3/1/"

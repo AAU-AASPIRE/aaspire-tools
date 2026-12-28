@@ -37,7 +37,6 @@ TEMPLATES = AAS_MODEL / "templates" / "arso"
 SUBMODELS = ("SkillsSubmodel", "ParametersSubmodel", "ControlConfigurationSubmodel")
 CARDINALITY = "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
 SUFFIX = re.compile(r"(Submodel|SMC|SML|Property|Ref|Element|Rel|Entity)$")
-MANY = ("ZeroToMany", "OneToMany")
 
 
 def reference(value: str) -> dict:

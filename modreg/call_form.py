@@ -334,7 +334,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
         elif source.kind == "frames":
             if name not in axis:                    # the meaning is framed, but this input is handed to no one axis
                 raise ValueError(f"{composite_name}.{name}: {source.meaning} needs the one axis it is handed to")
-            origin = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, f"{axis[name]}Origin"))
+            origin = path("{aas_id}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, f"{axis[name]}Origin"))
             held_by = carrier()
             depth = properties.get("InsertDepth", [])
             if len(depth) != 1:                     # the module constant the tip goes below the rim by
@@ -382,7 +382,7 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
     stated = spec.capabilities.get(id_short)
     if stated is not None and stated.at is not None:
         held_by = carrier()
-        place = path(f"{{aas_id}}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, stated.at))
+        place = path("{aas_id}/submodels/Variables", (SMC, "Measurements"), (SMC, "Coordinates"), (SMC, stated.at))
         # The unit at the module's point (vocabulary 0.17: a unit is where the resource holding it is): the shuttle holding it there.
         there = [] if of_type else [condition(f"{LAB}HeldBy", unit(), "eq", held_by, description="Container on the shuttle"),
                                     condition(f"{LAB}Location", held_by, "eq", place, description=f"Shuttle at {stated.at}")]

@@ -23,7 +23,6 @@ from aas_model.submodel_templates.coordinates import VAR_RELATIVE_TO as RELATIVE
 from modsync.aasjson import at, children, submodel
 
 VALUES = ("X", "Y", "Z", "Roll", "Pitch", "Yaw")
-UNITS = {"X": "mm", "Y": "mm", "Z": "mm", "Roll": "deg", "Pitch": "deg", "Yaw": "deg"}
 
 
 @dataclass(frozen=True)

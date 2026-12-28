@@ -1,4 +1,4 @@
-"""The AASs of a module run in Python (modpy, ``module-py/``), whose spec is in ``cell/modules/python``.
+"""The AASs of a module run in Python (``modpy``), whose spec is in ``cell/modules/python``.
 
 modpy serves such a module node for node as FORTE serves a generated module (namespace 1, FORTE's
 argument names, the same skills, steps and procedures), so the module is described from its spec by

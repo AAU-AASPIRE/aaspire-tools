@@ -61,9 +61,6 @@ def derived(shell: dict) -> str:
     return value if value and value != RESOURCE_TEMPLATE else MODULE_TYPE_AAS
 
 
-DelegatedOperation = SkillOperation         # a field cannot be named like its type
-
-
 def deep_merge(base: dict, override: dict) -> dict:
     """``override`` laid over ``base``: dictionaries merge key by key, anything else replaces."""
     merged = dict(base)

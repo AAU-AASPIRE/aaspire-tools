@@ -1025,12 +1025,12 @@ class Describer:
                     f"    local reply, call = sources.Reply or {{}}, requestSources.{action} or {{}}\n"
                     f"    local answer = {{ Accepted = reply.{self.argument(1, 'Accepted', True)}, "
                     f"ErrorID = reply.{self.argument(2, 'ErrorID', True)} }}\n"
-                    + (f"    if answer.Accepted and answer.ErrorID == 0 then\n"
+                    + ("    if answer.Accepted and answer.ErrorID == 0 then\n"
                        + "".join(f"        answer.{r} = reply.{self.argument(i, r, True)}\n" for i, r in enumerate(results, 3))
                        + "".join(f"        if answer.{result} ~= nil then answer.{p} = answer.{result} and \"{meaning(good)}\" "
                                  f"or \"{meaning(bad)}\" end\n" for p, (result, good, bad) in judged.items())
                        + "    end\n" if results else "")
-                    + f"    local log = {{ Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {{\n"
+                    + "    local log = { Outcome = meta.invocation.outcome, DurationMs = meta.invocation.durationMs, Operation = {\n"
                     + "".join(f"        {a} = call.{a},\n" for a in arguments)
                     + "        Accepted = answer.Accepted, ErrorID = answer.ErrorID } }\n"
                     "    if meta.invocation.outcome ~= \"Succeeded\" then return { Log = log } end\n"

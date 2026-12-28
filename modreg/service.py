@@ -59,7 +59,6 @@ HTTP (JSON, but for the AASX file):
 """
 from __future__ import annotations
 
-import base64
 import copy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -77,6 +76,7 @@ import uuid
 
 from aas_model.attachments import packaged
 from modsync import desired
+from modsync.sources import b64
 
 from . import aasx, match as matching, model
 from .cad import content_type, submodel_id
@@ -124,11 +124,6 @@ class Registration:
 def digest(profile: dict) -> str:
     """SHA-256 of what a profile says."""
     return hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def b64(identifier: str) -> str:
-    """Identifier as the AAS HTTP API expects it in a path (base64url, no padding)."""
-    return base64.urlsafe_b64encode(identifier.encode()).decode().rstrip("=")
 
 
 def mapped_last(items: list[dict]) -> list[dict]:

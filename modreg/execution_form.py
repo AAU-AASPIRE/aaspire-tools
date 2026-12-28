@@ -39,11 +39,11 @@ import re
 
 from aas_model.submodel_templates.execution import (
     ConditionSet, DuringTerms, EffectSet, EndTerms, ExecutionDuration, ExecutionSubject, FormulaOperand, InvariantTerms, PreTerms, Rate,
-    StateEffect, SubjectElement, SubjectSet, TermValue, condition, effect, fluent, formula_fields, operand_fields, operator_name,
+    StateEffect, SubjectElement, SubjectSet, TermValue, condition, effect, formula_fields, operator_name,
     OccupantSubject, type_element, type_reference,
 )
 from aas_model.submodel_templates.knowledge import Knowledge, StateVariable, StateVariableCardinality, StateVariableValueType
-from aas_pydantic import ExternalReference, Key, ModelReference
+from aas_pydantic import Key, ModelReference
 
 from modgen.spec import Skill
 from modplan.execution import Vocabulary as StateVocabulary

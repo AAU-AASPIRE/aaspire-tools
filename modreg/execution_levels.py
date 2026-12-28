@@ -13,7 +13,7 @@ import math
 from typing import Optional
 
 from modplan.execution import (
-    And, Capability, Condition, Effect, Finding, FixedSubject, Fluent, Literal, Reading, RuntimeSubject,
+    And, Capability, Condition, Effect, Finding, FixedSubject, Literal, Reading, RuntimeSubject,
 )
 
 from modplan.execution import is_implied, split_identity
