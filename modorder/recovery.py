@@ -29,6 +29,7 @@ OCCUPANCY, HELD_BY, REJECTED = f"{LAB}Occupancy", f"{LAB}HeldBy", f"{LAB}Rejecte
 OCCUPIED_BY, PACKML_STATE, UNIT_MODE = f"{LAB}OccupiedBy", f"{LAB}PackMLState", f"{LAB}UnitMode"
 STOPPED, TO_MAINTENANCE = f"{LAB}PackMLStopped", f"{LAB}ToMaintenance"
 XS = {"reference": "xs:anyURI", "number": "xs:double"}         # the vocabulary's value types that XSD names otherwise
+RUNS = "/runs/"                                                # in what a module is occupied for by a run, for all its units (D93)
 POINT, MOUNT = f"{LAB}ProcessingPoint", f"{LAB}Mount"
 
 
@@ -72,7 +73,8 @@ class World:
         return [u for u in self.units if resource and u.held_by == resource]
 
     def claims(self) -> dict[str, list[str]]:
-        """The tasks that occupy something, and what. Nothing runs while the line is brought back, so all of them have ended."""
+        """The tasks, and the runs (D93), that occupy something, and what. Nothing runs while the line is brought back, so all of
+        them have ended."""
         found: dict[str, list[str]] = {}
         for r, s in sorted(self.states.items()):
             if by := (s.get("values") or {}).get(OCCUPIED_BY):
@@ -211,10 +213,12 @@ class Line:
 
     def unresolved(self, deviation: dict, world: World) -> list[str]:
         """What a deviation leaves in question and is not in order, in words: its unit, what it concerns, what its task occupies."""
-        held = next((u.held_by for u in world.units if u.unit == deviation.get("unit")), None)
-        found = [f"the unit is still {'on' if held in self.taken_out else 'in'} {_name(held)}"] if held else []
-        found += [self.said(r, wrong) for r, wrong in self.gone(world).items() if r in deviation["concerns"] or r == held]
-        return found + [f"{_name(r)} is still occupied by the task that failed" for r in world.claims().get(deviation["task"], [])]
+        held_by = next((u.held_by for u in world.units if u.unit == deviation.get("unit")), None)
+        found = [f"the unit is still {'on' if held_by in self.taken_out else 'in'} {_name(held_by)}"] if held_by else []
+        found += [self.said(r, wrong) for r, wrong in self.gone(world).items() if r in deviation["concerns"] or r == held_by]
+        found += [f"{_name(r)} is still occupied by the task that failed" for r in world.claims().get(deviation["task"], [])]
+        return found + [f"{_name(r)} is still occupied by the run it failed in" for task, held in world.claims().items() if RUNS in task
+                        for r in held if r in deviation["concerns"] or r == held_by]
 
     # ── One part, and all of them ─────────────────────────────────────────
 

@@ -335,9 +335,10 @@ def test_a_plan_is_named_by_the_same_instant_after_it_was_read_back(aas, store):
     assert kept(aas, m).recovery["plannedAt"] == o.recovery["plannedAt"]
 
 
-def test_only_what_is_still_occupied_is_let_go_without_a_plan(aas, store):  # noqa: F811
+@pytest.mark.parametrize("of", ["tasks", "runs"])                         # the unit's own, or the run's for all its units (D93)
+def test_only_what_is_still_occupied_is_let_go_without_a_plan(aas, store, of):  # noqa: F811
     m, backend, o, d = ended(aas, store)
-    task = f"{o.process}/tasks/1"
+    task = f"{o.process}/{of}/1"
     store.put_right()
     store.now(MODULE, "Execute", OccupiedBy=task)
     m.recover(1)
@@ -455,6 +456,15 @@ def test_a_person_closes_what_no_longer_applies_with_a_reason_and_nothing_moves(
     assert o.deviations[0]["closure"]["reason"] == "the vial is out"                  # read again, it keeps its reason
     with pytest.raises(OrderError):
         m.close(1, d, "again", told)
+
+
+def test_a_module_the_run_has_kept_is_in_question_where_the_deviation_is_about_it():
+    line, store = FakeLine(), Store()
+    run, d = "urn:Order0001Process/runs/1", {"task": "urn:Order0001Process/tasks/1", "unit": VIAL, "concerns": [VIAL, MODULE]}
+    store.now(MODULE, "Execute", OccupiedBy=run)
+    store.now(OTHER, "Execute", Occupancy="0", OccupiedBy=run)
+    assert line.unresolved(d, World(store.states)) == ["FillingModule is still occupied by the run it failed in"]
+    assert line.unresolved({**d, "concerns": [VIAL]}, World(store.states)) == []
 
 
 def test_a_deviation_the_store_does_not_take_or_that_is_being_put_right_is_not_closed(aas, store, monkeypatch):  # noqa: F811
@@ -793,6 +803,16 @@ def test_what_the_failed_tasks_hold_is_let_go_first_but_what_the_unit_is_on_is_t
     inside = Unit(VIAL, ["urn:t"], MODULE)
     frees, then, steps, _ = line.asks(World(store.states, [inside]), inside)
     assert "FillingModule: Releasing" not in steps and then.claims() == {"urn:t": [MODULE]}
+
+
+def test_what_a_run_has_kept_is_let_go_before_the_units_but_a_module_one_is_in():
+    line, store, run = FakeLine(), Store(), "urn:Order0001Process/runs/1"
+    store.now(SHUTTLE, "Execute", Occupancy="1", OccupiedBy="urn:t")
+    store.now(MODULE, "Execute", OccupiedBy=run)
+    unit = Unit(VIAL, ["urn:t"], SHUTTLE)
+    assert line.asks(World(store.states, [unit]), None)[0] == [run] and line.asks(World(store.states, [unit]), unit)[0] == ["urn:t"]
+    inside = Unit(VIAL, ["urn:t"], MODULE)
+    assert line.asks(World(store.states, [inside]), None)[0] == [] and set(line.asks(World(store.states, [inside]), inside)[0]) == {"urn:t", run}
 
 
 def test_nothing_is_let_go_that_a_unit_is_on():

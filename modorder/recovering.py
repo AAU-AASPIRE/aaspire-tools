@@ -17,6 +17,7 @@ A deviation that no longer applies a person may still close by itself, with a re
 out: a person decides that."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -354,8 +355,8 @@ class Recovering:
 
     @staticmethod
     def _any_process(order: Order, frees: list[str]) -> str:
-        """What the executor reads the line from where only something is let go: the process of a task that does."""
-        return frees[0].split("/tasks/")[0] if "/tasks/" in frees[0] else order.process
+        """What the executor reads the line from where only something is let go: the process of the task, or of the run (D93), that does."""
+        return re.split("/(?:tasks|runs)/", frees[0])[0] if re.search("/(?:tasks|runs)/", frees[0]) else order.process
 
     def _follow_recovery(self) -> Order | None:
         """The end of the part that runs: done once the store shows it."""
