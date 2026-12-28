@@ -111,6 +111,8 @@ def observe(store: Store, env: dict) -> None:
         known = describe.child(env["submodels"][f"{aas}{name}/submodels/Variables"], "Knowledge")["value"]
         if any(e["idShort"] == "MaterialAmount" for e in known):
             store.observe(aas + name, "MaterialAmount", PLENTY)
+        if any(e["idShort"] == "PlacesTaken" for e in known):      # nor is its nest ever full
+            store.observe(aas + name, "PlacesTaken", -PLENTY)
 
 
 # --- the controller ----------------------------------------------------------------------------------------------------------
