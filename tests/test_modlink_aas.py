@@ -1,6 +1,6 @@
 """modlink.aas: a module's AAS read into a Resource by following its references.
 
-The AAS in tests/data are what iec61499-mgmt-py's modreg registers (tools/aas_fixtures.py).
+The AAS in tests/data are what modreg registers (tools/aas_fixtures.py).
 """
 
 from __future__ import annotations
@@ -208,7 +208,7 @@ def test_a_command_of_the_module_is_found_through_its_start(source):
 def test_a_skill_that_was_built_online_is_reached_like_the_others():
     """tests/data/FillingModule08-reconfigured.json.gz: the filling module after a skill written in
     the web UI's skill editor (DoubleDose: two doses, at most 5 mL) was built on the running module
-    from its AAS and recorded (iec61499-mgmt-py: modsync reconfigure). The record gave the skill its
+    from its AAS and recorded (modsync reconfigure). The record gave the skill its
     actions, properties, data points and mappings, so it is found by reference and meaning."""
     [resource] = aas.load(str(DATA / "FillingModule08-reconfigured.json.gz"))
     assert list(resource.skills) == ["Dispensing", "DoubleDose", "Home", "MoveAxis", "Dispense", "Tare", "Weigh"]

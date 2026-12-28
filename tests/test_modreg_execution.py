@@ -14,7 +14,7 @@ from test_modplan_execution import EXAMPLES, FIXTURES, INVALID, VALID, _json, _v
 
 from modplan.execution.model import SEVERITIES                                                     # noqa: E402
 from modplan.execution import (                                                                    # noqa: E402
-    Capability, Condition, Effect, FixedSubject, Fluent, Literal, OneOf, Outcome, Reading, RuntimeSubject, SubjectRef, Vocabulary, read,
+    Capability, Condition, Effect, FixedSubject, Fluent, Literal, OneOf, Outcome, Reading, RuntimeSubject, SubjectRef, Vocabulary,
 )
 from modreg import execution                                                                       # noqa: E402
 from modreg.__main__ import report_execution                                                       # noqa: E402

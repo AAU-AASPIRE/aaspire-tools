@@ -1,7 +1,6 @@
 """The capabilities a module's planner reads (ARSO 0.11; docs/skill-planning.md, section 4): in each
 component's AAS the capabilities its primitives realize, in the module's the offered ones composed of
 them, and the constraints of every capability, as the vocabulary and the module spec state them."""
-from pathlib import Path
 import re
 
 import pytest

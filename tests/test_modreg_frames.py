@@ -1,7 +1,6 @@
 """Where things are: a module's base, axis origins, end effectors and points as coordinates in
 its Variables, each relative to another by reference, composed up to the planar table's base."""
 import math
-from pathlib import Path
 import re
 import sys
 

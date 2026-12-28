@@ -3,7 +3,6 @@
 FORTE is replaced by FakeForte, which answers the management requests from a program
 (instances, connections, values), the way FORTE 3.3 answers them (tests/test_modsync_live.py).
 """
-from pathlib import Path
 
 import pytest
 import yaml

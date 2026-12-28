@@ -18,7 +18,6 @@ import aas_pydantic.aas_model as aas_model                                      
 from aas_pydantic import Capability, Key, ModelReference, Property, Qualifier       # noqa: E402
 from aas_pydantic.convert_pydantic_model import convert_model_to_submodel          # noqa: E402
 from aas_pydantic.submodel_templates import capability_description as cd            # noqa: E402
-from basyx.aas import model as basyx                                                # noqa: E402
 from basyx.aas.adapter.json import AASToJsonEncoder, read_aas_json_file             # noqa: E402
 
 from modreg import model                                                            # noqa: E402

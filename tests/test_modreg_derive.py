@@ -15,8 +15,6 @@ from modreg.offer import capabilities                                       # no
 from modreg.profile import lean                                             # noqa: E402
 from modreg.projection import project                                       # noqa: E402
 from test_modsync import composed                                           # noqa: E402
-from modsync import desired                                                 # noqa: E402
-from modsync.aasjson import at, submodel                                    # noqa: E402
 from test_modreg_execution_form import NAMES, built as execution_built      # noqa: E402
 from test_modsync_desired import aas, wanting                               # noqa: E402
 
