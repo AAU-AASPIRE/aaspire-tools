@@ -101,7 +101,8 @@ SKILL_STATES = "0 Idle, 1 Running, 2 Stopping, 3 Succeeded, 4 Failed, 5 Aborted"
 MODULE_STATES = "1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting"
 ERROR_CODES = {"PreconditionViolated": 1, "InvariantViolated": 2, "Timeout": 3, "NotReady": 4, "NotPermitted": 5,
                "Busy": 6, "Interrupted": 7, "OutOfRange": 8, "WrongMode": 9}
-ERRORS = "0 none, " + ", ".join(f"{code} {name}" for name, code in ERROR_CODES.items())
+# A combined module's skills are carried out by other modules, which can be out of reach (modgen.members).
+MEMBER_ERRORS = {"ConnectionLost": 10}
 # The concepts of the two values every resource of the lab has.
 MODULE_STATE = "https://w3id.org/2026/apex/semantic/state/operational"
 # The rules a generated module is built by (docs/module-rules.md); 2 adds parallel blocks and decisions to 1.
@@ -404,6 +405,8 @@ class Describer:
     def __init__(self, spec: ModuleSpec, target: str, snap: Snapshot | None, drift: Drift | None,
                  spec_path: str | None, opcua: str | None):
         self.spec, self.target, self.snap, self.drift, self.spec_path = spec, target, snap, drift, spec_path
+        self.error_codes = ERROR_CODES | (MEMBER_ERRORS if spec.members else {})          # what a skill's ErrorID can be
+        self.error_list = "0 none, " + ", ".join(f"{code} {name}" for name, code in self.error_codes.items())
         # What a capability needs and changes is written in the execution model (``execution_form``); ``written`` holds the
         # declarations its terms make (the Knowledge of the AASs), once the capabilities are described.
         self.written = None
@@ -536,7 +539,7 @@ class Describer:
         for result in outputs:
             result.qualifiers = [*result.qualifiers, OptionalVariable()]
         op.output_variable = [self.variable("Accepted", "xs:boolean", "The command was accepted", PROTOCOL_VARIABLE),
-                              self.variable("ErrorID", "xs:unsignedShort", f"Why it was refused or failed: {ERRORS}", PROTOCOL_VARIABLE),
+                              self.variable("ErrorID", "xs:unsignedShort", f"Why it was refused or failed: {self.error_list}", PROTOCOL_VARIABLE),
                               *outputs]
         if key:
             self.operations[key] = (at, [v.id_short for v in op.input_variable], [v.id_short for v in outputs])
@@ -730,8 +733,8 @@ class Describer:
         decl, title = self.spec.skills[step.skill], key.replace("_", " ")
         state = self.property(f"{key}_State", f"{node}/State", "USINT", f"{title} state: {SKILL_STATES}")
         self.observe(f"{key}_State", state, f"{concept}/State", f"State of {title}: {SKILL_STATES}")
-        error = self.property(f"{key}_ErrorID", f"{node}/ErrorID", "UINT", f"{title} error: {ERRORS}")
-        self.observe(f"{key}_ErrorID", error, f"{concept}/ErrorID", f"Why {title} last failed: {ERRORS}")
+        error = self.property(f"{key}_ErrorID", f"{node}/ErrorID", "UINT", f"{title} error: {self.error_list}")
+        self.observe(f"{key}_ErrorID", error, f"{concept}/ErrorID", f"Why {title} last failed: {self.error_list}")
         for p, pr in decl.parameters.items():
             found = self.property(f"{key}_Parameter_{p}", f"{node}/Parameters/{p}", pr.type,
                                   f"{title} {p} of the current or last run", pr.unit)
@@ -830,8 +833,8 @@ class Describer:
             skill.Reset = told("Reset", f"Reset {name}; the answer says whether it was accepted.")
             state = self.property(f"{name}_State", f"{node}/State", "USINT", f"{name} state: {SKILL_STATES}")
             self.observe(f"{name}_State", state, f"{skill_id(name)}/State", f"State of {name}: {SKILL_STATES}")
-            error = self.property(f"{name}_ErrorID", f"{node}/ErrorID", "UINT", f"{name} error: {ERRORS}")
-            self.observe(f"{name}_ErrorID", error, f"{skill_id(name)}/ErrorID", f"Why {name} last failed: {ERRORS}")
+            error = self.property(f"{name}_ErrorID", f"{node}/ErrorID", "UINT", f"{name} error: {self.error_list}")
+            self.observe(f"{name}_ErrorID", error, f"{skill_id(name)}/ErrorID", f"Why {name} last failed: {self.error_list}")
         return skill
 
     def module_control(self) -> dict[str, model.ModuleSkill]:
@@ -1182,7 +1185,7 @@ class Describer:
             Types=cc.Types(CCfgType=types), Instances=cc.Instances(CCfgInstance=instances))
 
     def errors(self, held: arso.Errors) -> None:
-        for name, code in ERROR_CODES.items():
+        for name, code in self.error_codes.items():
             put(held.SkillError, name, arso.SkillError(**prop(code, "xs:integer")))
 
     def build(self) -> list[tuple[Module | Component, str]]:

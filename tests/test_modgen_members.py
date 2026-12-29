@@ -133,3 +133,6 @@ def test_its_aas_names_the_members_as_modules_of_their_own():
     nodes = {n["idShort"]: n for n in structure["submodelElements"][0]["statements"] if n["modelType"] == "Entity"}
     assert {n: (e["entityType"], e["globalAssetId"].rpartition("/")[2]) for n, e in nodes.items()} == {
         "Filler": ("SelfManagedEntity", "FillingModule"), "StopperPress": ("SelfManagedEntity", "StopperingModule")}
+    # Only a skill another module carries out can fail because that one cannot be reached.
+    assert "10 ConnectionLost" in str(module)
+    assert "ConnectionLost" not in str([model.build(p) for p in profile.describe_all(load(SPECS / "filling.yaml"), "pi")])

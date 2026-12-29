@@ -57,6 +57,7 @@ class ErrorId(IntEnum):
     INTERRUPTED = 7
     OUT_OF_RANGE = 8
     WRONG_MODE = 9                       # the skill does not run in the module's unit mode
+    CONNECTION_LOST = 10                 # nothing heard from the member that carries it out (a combined module)
 
 
 # The names the controller and the AAS use (PascalCase).
