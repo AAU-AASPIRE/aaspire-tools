@@ -101,21 +101,21 @@
         <ECAction Algorithm="Alg_DoneM" Output="CNF" />
       </ECState>
       <ECTransition Source="START" Destination="Init" Condition="INIT" x="3391" y="710" />
-      <ECTransition Source="Init" Destination="START" Condition="1" x="3871" y="870" />
+      <ECTransition Source="Init" Destination="START" Condition="1" x="3391" y="560" />
       <ECTransition Source="START" Destination="Ready" Condition="IO_READY" x="4318" y="710" />
-      <ECTransition Source="Ready" Destination="START" Condition="1" x="4798" y="870" />
+      <ECTransition Source="Ready" Destination="START" Condition="1" x="4318" y="560" />
       <ECTransition Source="START" Destination="ReqG" Condition="REQ[Backend = 1]" x="5108" y="710" />
-      <ECTransition Source="START" Destination="ReqM" Condition="REQ[Backend = 2]" x="5761" y="710" />
+      <ECTransition Source="START" Destination="ReqM" Condition="REQ[Backend = 2]" x="5761" y="560" />
       <ECTransition Source="START" Destination="None" Condition="REQ[Backend = 3]" x="7298" y="710" />
       <ECTransition Source="START" Destination="Sim" Condition="REQ" x="6484" y="710" />
       <ECTransition Source="START" Destination="DoneG" Condition="CNF_G" x="8158" y="710" />
       <ECTransition Source="START" Destination="DoneM" Condition="CNF_M" x="9041" y="710" />
-      <ECTransition Source="ReqG" Destination="START" Condition="1" x="5588" y="870" />
-      <ECTransition Source="ReqM" Destination="START" Condition="1" x="6241" y="870" />
-      <ECTransition Source="Sim" Destination="START" Condition="1" x="6964" y="870" />
-      <ECTransition Source="None" Destination="START" Condition="1" x="7778" y="870" />
-      <ECTransition Source="DoneG" Destination="START" Condition="1" x="8638" y="870" />
-      <ECTransition Source="DoneM" Destination="START" Condition="1" x="9521" y="870" />
+      <ECTransition Source="ReqG" Destination="START" Condition="1" x="5108" y="560" />
+      <ECTransition Source="ReqM" Destination="START" Condition="1" x="5761" y="710" />
+      <ECTransition Source="Sim" Destination="START" Condition="1" x="6484" y="560" />
+      <ECTransition Source="None" Destination="START" Condition="1" x="7298" y="560" />
+      <ECTransition Source="DoneG" Destination="START" Condition="1" x="8158" y="560" />
+      <ECTransition Source="DoneM" Destination="START" Condition="1" x="9041" y="560" />
     </ECC>
     <Algorithm Name="Alg_Init">
       <ST>VAR_TEMP

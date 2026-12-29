@@ -53,11 +53,11 @@
         <ECAction Output="CHG" />
       </ECState>
       <ECTransition Source="START" Destination="Occupy" Condition="OCCUPY_REQ" x="1626" y="735" />
-      <ECTransition Source="Occupy" Destination="START" Condition="1" x="2106" y="895" />
+      <ECTransition Source="Occupy" Destination="START" Condition="1" x="1626" y="585" />
       <ECTransition Source="START" Destination="Release" Condition="RELEASE_REQ" x="2745" y="735" />
-      <ECTransition Source="Release" Destination="START" Condition="1" x="3225" y="895" />
+      <ECTransition Source="Release" Destination="START" Condition="1" x="2745" y="585" />
       <ECTransition Source="START" Destination="Query" Condition="QUERY_REQ" x="3636" y="710" />
-      <ECTransition Source="Query" Destination="START" Condition="1" x="4116" y="870" />
+      <ECTransition Source="Query" Destination="START" Condition="1" x="3636" y="560" />
     </ECC>
     <Algorithm Name="Alg_Occupy">
       <ST>IF (OccupySession &lt;&gt; "") AND ((Owner = "") OR (Owner = OccupySession)) THEN

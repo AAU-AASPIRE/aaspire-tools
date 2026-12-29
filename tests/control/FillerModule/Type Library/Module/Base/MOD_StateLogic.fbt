@@ -92,10 +92,10 @@
       <ECTransition Source="Starting" Destination="Execute" Condition="1" x="938" y="5850" />
       <ECTransition Source="Stopping" Destination="StoppingW" Condition="1" x="938" y="8445" />
       <ECTransition Source="StoppingW" Destination="StopProc" Condition="[AllIdle]" x="938" y="9755" />
-      <ECTransition Source="StoppingW" Destination="Aborting" Condition="STOP_TIMEOUT" x="4338" y="11065" />
+      <ECTransition Source="StoppingW" Destination="Aborting" Condition="STOP_TIMEOUT" x="4338" y="10915" />
       <ECTransition Source="StopProc" Destination="StopProcW" Condition="1" x="938" y="11065" />
       <ECTransition Source="StopProcW" Destination="Stopped" Condition="STOPPING_DONE" x="-2462" y="5900" />
-      <ECTransition Source="StopProcW" Destination="Aborting" Condition="STOPPING_FAILED" x="1418" y="12535" />
+      <ECTransition Source="StopProcW" Destination="Aborting" Condition="STOPPING_FAILED" x="938" y="12225" />
       <ECTransition Source="Aborting" Destination="Aborted" Condition="1" x="938" y="13685" />
       <ECTransition Source="Clearing" Destination="Stopped" Condition="1" x="4838" y="7840" />
     </ECC>

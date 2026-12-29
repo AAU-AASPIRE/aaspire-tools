@@ -41,7 +41,10 @@ def test_a_skill_added_online_and_a_changed_value_are_in_the_project(tmp_path):
     system = project.path / "FillingModule.sys"
     placed = positions(system, "Filling_pi")
     kept = positions(project_dir("FillingModule") / "FillingModule.sys", "Filling_pi")
-    assert {k: placed[k] for k in kept} == kept and "DoubleDose" in placed
+    # Every block keeps its place in its group; the group right of the one that grew for it moves over, in its row.
+    groups = {g.get("Name") for g in ET.parse(system).getroot().iter("Group")}
+    assert {k: placed[k] for k in kept if k not in groups} == {k: v for k, v in kept.items() if k not in groups} and "DoubleDose" in placed
+    assert all(placed[g][1] == kept[g][1] and float(placed[g][0]) >= float(kept[g][0]) for g in groups & set(kept))
     assert project.spec.targets["pi"].host == "pi"      # the project's device is the one read
 
 

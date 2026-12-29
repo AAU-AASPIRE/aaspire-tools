@@ -30,35 +30,35 @@
     <OutputVars />
   </InterfaceList>
   <FBNetwork>
-    <FB Name="Ids" Type="modlib::MOD_StateIds" x="1750" y="1000" Comment="Builds the OPC UA addresses and channel names from the module's name." />
-    <FB Name="Owner" Type="modlib::MOD_OwnerView" x="4380" y="1000" Comment="Knows who occupies the module: only the owner may change the state." />
-    <FB Name="Reset" Type="iec61499::net::SERVER_2_1" x="7110" y="1000" Comment="The OPC UA method Module/Reset(Session)." />
-    <FB Name="Start" Type="iec61499::net::SERVER_2_1" x="9760" y="1000" Comment="The OPC UA method Module/Start(Session)." />
-    <FB Name="Stop" Type="iec61499::net::SERVER_2_1" x="4500" y="2500" Comment="The OPC UA method Module/Stop(Session)." />
-    <FB Name="Abort" Type="iec61499::net::SERVER_2_1" x="7170" y="2500" Comment="The OPC UA method Module/Abort(Session)." />
-    <FB Name="Clear" Type="iec61499::net::SERVER_2_1" x="9880" y="2500" Comment="The OPC UA method Module/Clear(Session)." />
-    <FB Name="SetMode" Type="iec61499::net::SERVER_2_2" x="19220" y="1000" Comment="The OPC UA method Module/SetMode(Session, Mode): 1 Production, 2 Maintenance, 3 Manual." />
-    <FB Name="Gate" Type="modlib::MOD_StateGate" x="16275" y="1000" Comment="Decides the commands: only from the owner, only in a state PackML allows them in; answers at once." />
-    <FB Name="Logic" Type="modlib::MOD_StateLogic" x="12910" y="2500" Comment="The PackML state machine." />
-    <FB Name="PubUa" Type="iec61499::net::PUBLISH_1" x="1830" y="4900" Comment="Writes Module/State to OPC UA." />
-    <FB Name="PubState" Type="iec61499::net::PUBLISH_1" x="4220" y="4900" Comment="Tells every block the module state, on the state channel.">
+    <FB Name="Ids" Type="modlib::MOD_StateIds" x="1950" y="1000" Comment="Builds the OPC UA addresses and channel names from the module's name." />
+    <FB Name="Owner" Type="modlib::MOD_OwnerView" x="4600" y="1000" Comment="Knows who occupies the module: only the owner may change the state." />
+    <FB Name="Reset" Type="iec61499::net::SERVER_2_1" x="7290" y="1000" Comment="The OPC UA method Module/Reset(Session)." />
+    <FB Name="Start" Type="iec61499::net::SERVER_2_1" x="10455" y="1000" Comment="The OPC UA method Module/Start(Session)." />
+    <FB Name="Stop" Type="iec61499::net::SERVER_2_1" x="13920" y="1000" Comment="The OPC UA method Module/Stop(Session)." />
+    <FB Name="Abort" Type="iec61499::net::SERVER_2_1" x="16490" y="1000" Comment="The OPC UA method Module/Abort(Session)." />
+    <FB Name="Clear" Type="iec61499::net::SERVER_2_1" x="1950" y="2900" Comment="The OPC UA method Module/Clear(Session)." />
+    <FB Name="SetMode" Type="iec61499::net::SERVER_2_2" x="4600" y="2900" Comment="The OPC UA method Module/SetMode(Session, Mode): 1 Production, 2 Maintenance, 3 Manual." />
+    <FB Name="Gate" Type="modlib::MOD_StateGate" x="7290" y="2900" Comment="Decides the commands: only from the owner, only in a state PackML allows them in; answers at once." />
+    <FB Name="Logic" Type="modlib::MOD_StateLogic" x="10455" y="2900" Comment="The PackML state machine." />
+    <FB Name="PubUa" Type="iec61499::net::PUBLISH_1" x="13920" y="2900" Comment="Writes Module/State to OPC UA." />
+    <FB Name="PubState" Type="iec61499::net::PUBLISH_1" x="16490" y="2900" Comment="Tells every block the module state, on the state channel.">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="SubQuery" Type="iec61499::net::SUBSCRIBE_0" x="6990" y="4900" Comment="Answers a block that asks for the state (at its start).">
+    <FB Name="SubQuery" Type="iec61499::net::SUBSCRIBE_0" x="1950" y="5500" Comment="Answers a block that asks for the state (at its start).">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="SubAct" Type="iec61499::net::SUBSCRIBE_1" x="9640" y="4900" Comment="Hears the skills say +1 when they start and -1 when they end.">
+    <FB Name="SubAct" Type="iec61499::net::SUBSCRIBE_1" x="4600" y="5500" Comment="Hears the skills say +1 when they start and -1 when they end.">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="PubModeUa" Type="iec61499::net::PUBLISH_1" x="22010" y="1000" Comment="Writes Module/Mode to OPC UA." />
-    <FB Name="PubMode" Type="iec61499::net::PUBLISH_1" x="24380" y="1000" Comment="Tells every block the unit mode, on the mode channel.">
+    <FB Name="PubModeUa" Type="iec61499::net::PUBLISH_1" x="7290" y="5500" Comment="Writes Module/Mode to OPC UA." />
+    <FB Name="PubMode" Type="iec61499::net::PUBLISH_1" x="10455" y="5500" Comment="Tells every block the unit mode, on the mode channel.">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="SubModeQuery" Type="iec61499::net::SUBSCRIBE_0" x="26950" y="1000" Comment="Answers a block that asks for the unit mode (at its start).">
+    <FB Name="SubModeQuery" Type="iec61499::net::SUBSCRIBE_0" x="13920" y="5500" Comment="Answers a block that asks for the unit mode (at its start).">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="Count" Type="modlib::MOD_ActivityCount" x="1590" y="5900" Comment="Counts the running skills: Stopping waits until none runs." />
-    <FB Name="Wd" Type="iec61499::events::E_DELAY" x="4580" y="5900" Comment="Gives up waiting for the skills to stop after StopTimeout: the module then aborts." />
+    <FB Name="Count" Type="modlib::MOD_ActivityCount" x="16490" y="5500" Comment="Counts the running skills: Stopping waits until none runs." />
+    <FB Name="Wd" Type="iec61499::events::E_DELAY" x="1950" y="6500" Comment="Gives up waiting for the skills to stop after StopTimeout: the module then aborts." />
     <EventConnections>
       <Connection Source="INIT" Destination="Ids.INIT">
         <Attribute Name="Visible" Value="false" />

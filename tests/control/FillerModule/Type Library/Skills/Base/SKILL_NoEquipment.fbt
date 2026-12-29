@@ -19,7 +19,7 @@
         <ECAction Output="Skill.PLAYED" />
       </ECState>
       <ECTransition Source="Wait" Destination="Played" Condition="Skill.SEND" x="505" y="710" />
-      <ECTransition Source="Played" Destination="Wait" Condition="1" x="985" y="870" />
+      <ECTransition Source="Played" Destination="Wait" Condition="1" x="505" y="560" />
     </ECC>
   </BasicFB>
 </FBType>

@@ -61,7 +61,7 @@
         <ECAction Algorithm="Alg_Evaluate" Output="Run.SAMPLE" />
       </ECState>
       <ECTransition Source="Wait" Destination="Init" Condition="INIT" x="1320" y="710" />
-      <ECTransition Source="Init" Destination="Wait" Condition="1" x="1800" y="870" />
+      <ECTransition Source="Init" Destination="Wait" Condition="1" x="1320" y="560" />
       <ECTransition Source="Wait" Destination="Start" Condition="START" x="2144" y="710" />
       <ECTransition Source="Start" Destination="Started" Condition="1" x="1590" y="1970" />
       <ECTransition Source="Started" Destination="Wait" Condition="1" x="2954" y="1340" />

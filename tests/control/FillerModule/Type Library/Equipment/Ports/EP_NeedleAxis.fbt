@@ -32,22 +32,22 @@
     </Sockets>
   </InterfaceList>
   <FBNetwork>
-    <Group Name="StateIn" Comment="The equipment's state in: its inputs and who holds it, from its state channel" x="1000" y="1000" width="5580" height="1780" locked="false" />
-    <Group Name="CommandOut" Comment="A command out: its output values, phase by phase (the command table), on the command channel" x="1000" y="3080" width="7610" height="1880" locked="false" />
-    <FB Name="EqView" Type="filler::EV_NeedleAxis" x="1070" y="150" Comment="Names the equipment's channels, and unpacks its state into named values.">
+    <Group Name="StateIn" Comment="The equipment's state in: its inputs and who holds it, from its state channel" x="1000" y="1000" width="5460" height="1880" locked="false" />
+    <Group Name="CommandOut" Comment="A command out: its output values, phase by phase (the command table), on the command channel" x="6760" y="1000" width="7370" height="1880" locked="false" />
+    <FB Name="EqView" Type="filler::EV_NeedleAxis" x="950" y="150" Comment="Names the equipment's channels, and unpacks its state into named values.">
       <Attribute Name="GroupName" Type="STRING" Value="StateIn" />
     </FB>
-    <FB Name="EqState" Type="iec61499::net::SUBSCRIBE_4" x="3740" y="150" Comment="Listens to the equipment's state channel: its inputs and who holds it.">
+    <FB Name="EqState" Type="iec61499::net::SUBSCRIBE_4" x="3620" y="150" Comment="Listens to the equipment's state channel: its inputs and who holds it.">
       <Parameter Name="QI" Value="TRUE" />
       <Attribute Name="GroupName" Type="STRING" Value="StateIn" />
     </FB>
-    <FB Name="Driver" Type="filler::EC_NeedleAxis" x="990" y="150" Comment="The equipment's command table (EC_): turns a command into output values, phase by phase.">
+    <FB Name="Driver" Type="filler::EC_NeedleAxis" x="870" y="150" Comment="The equipment's command table (EC_): turns a command into output values, phase by phase.">
       <Attribute Name="GroupName" Type="STRING" Value="CommandOut" />
     </FB>
-    <FB Name="PhaseT" Type="iec61499::events::E_DELAY" x="3740" y="150" Comment="Times the phases of a command.">
+    <FB Name="PhaseT" Type="iec61499::events::E_DELAY" x="3500" y="150" Comment="Times the phases of a command.">
       <Attribute Name="GroupName" Type="STRING" Value="CommandOut" />
     </FB>
-    <FB Name="EqCmd" Type="iec61499::net::PUBLISH_4" x="6010" y="150" Comment="Sends the output values and the holder's name to the equipment block on its command channel.">
+    <FB Name="EqCmd" Type="iec61499::net::PUBLISH_4" x="5770" y="150" Comment="Sends the output values and the holder's name to the equipment block on its command channel.">
       <Parameter Name="QI" Value="TRUE" />
       <Attribute Name="GroupName" Type="STRING" Value="CommandOut" />
     </FB>

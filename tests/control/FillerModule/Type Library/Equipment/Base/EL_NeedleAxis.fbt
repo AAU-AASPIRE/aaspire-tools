@@ -138,30 +138,30 @@
       <ECTransition Source="START" Destination="Init" Condition="INIT" x="1635" y="710" />
       <ECTransition Source="START" Destination="Sample" Condition="SAMPLE" x="2481" y="710" />
       <ECTransition Source="START" Destination="Refresh" Condition="REFRESH" x="3246" y="710" />
-      <ECTransition Source="START" Destination="Cmd" Condition="CMD[(Holder = &quot;&quot;) OR (C_Holder = Holder)]" x="3944" y="710" />
+      <ECTransition Source="START" Destination="Cmd" Condition="CMD[(Holder = &quot;&quot;) OR (C_Holder = Holder)]" x="3944" y="560" />
       <ECTransition Source="START" Destination="Off" Condition="RELEASE[(R_Holder = Holder) AND (Holder &lt;&gt; &quot;&quot;)]" x="3710" y="4490" />
       <ECTransition Source="START" Destination="Off" Condition="MOD_CHG[(ModuleState = 8) OR (ModuleState = 9)]" x="910" y="4490" />
-      <ECTransition Source="Init" Destination="START" Condition="1" x="2115" y="870" />
+      <ECTransition Source="Init" Destination="START" Condition="1" x="1635" y="560" />
       <ECTransition Source="Sample" Destination="Publish" Condition="[Publish]" x="2017" y="1970" />
-      <ECTransition Source="Sample" Destination="START" Condition="1" x="2961" y="870" />
-      <ECTransition Source="Publish" Destination="START" Condition="1" x="4174" y="1340" />
-      <ECTransition Source="Refresh" Destination="START" Condition="1" x="3726" y="870" />
+      <ECTransition Source="Sample" Destination="START" Condition="1" x="2481" y="560" />
+      <ECTransition Source="Publish" Destination="START" Condition="1" x="4414" y="1340" />
+      <ECTransition Source="Refresh" Destination="START" Condition="1" x="3246" y="860" />
       <ECTransition Source="Cmd" Destination="Break" Condition="1" x="4453" y="1970" />
       <ECTransition Source="Off" Destination="Break" Condition="1" x="919" y="5750" />
       <ECTransition Source="Break" Destination="BreakW" Condition="1" x="3246" y="3230" />
-      <ECTransition Source="BreakW" Destination="Make" Condition="DRIVEN" x="1972" y="4490" />
+      <ECTransition Source="BreakW" Destination="Make" Condition="DRIVEN" x="1972" y="4340" />
       <ECTransition Source="Make" Destination="MakeW" Condition="1" x="1972" y="5750" />
       <ECTransition Source="MakeW" Destination="Settled" Condition="DRIVEN" x="3502" y="7010" />
-      <ECTransition Source="BreakW" Destination="QueueB" Condition="CMD" x="2818" y="4490" />
-      <ECTransition Source="BreakW" Destination="OffB" Condition="RELEASE[(R_Holder = Holder) AND (Holder &lt;&gt; &quot;&quot;)]" x="4064" y="4650" />
-      <ECTransition Source="BreakW" Destination="OffB" Condition="MOD_CHG[(ModuleState = 8) OR (ModuleState = 9)]" x="3104" y="4330" />
-      <ECTransition Source="QueueB" Destination="BreakW" Condition="1" x="3298" y="4650" />
-      <ECTransition Source="OffB" Destination="BreakW" Condition="1" x="4544" y="4810" />
+      <ECTransition Source="BreakW" Destination="QueueB" Condition="CMD" x="2818" y="4340" />
+      <ECTransition Source="BreakW" Destination="OffB" Condition="RELEASE[(R_Holder = Holder) AND (Holder &lt;&gt; &quot;&quot;)]" x="3584" y="4640" />
+      <ECTransition Source="BreakW" Destination="OffB" Condition="MOD_CHG[(ModuleState = 8) OR (ModuleState = 9)]" x="3584" y="4190" />
+      <ECTransition Source="QueueB" Destination="BreakW" Condition="1" x="2818" y="4790" />
+      <ECTransition Source="OffB" Destination="BreakW" Condition="1" x="3584" y="4340" />
       <ECTransition Source="MakeW" Destination="QueueM" Condition="CMD" x="2099" y="7010" />
-      <ECTransition Source="MakeW" Destination="OffM" Condition="RELEASE[(R_Holder = Holder) AND (Holder &lt;&gt; &quot;&quot;)]" x="2864" y="7010" />
-      <ECTransition Source="MakeW" Destination="OffM" Condition="MOD_CHG[(ModuleState = 8) OR (ModuleState = 9)]" x="3344" y="7170" />
-      <ECTransition Source="QueueM" Destination="MakeW" Condition="1" x="2579" y="7170" />
-      <ECTransition Source="OffM" Destination="MakeW" Condition="1" x="2384" y="6850" />
+      <ECTransition Source="MakeW" Destination="OffM" Condition="RELEASE[(R_Holder = Holder) AND (Holder &lt;&gt; &quot;&quot;)]" x="2864" y="6860" />
+      <ECTransition Source="MakeW" Destination="OffM" Condition="MOD_CHG[(ModuleState = 8) OR (ModuleState = 9)]" x="2864" y="7160" />
+      <ECTransition Source="QueueM" Destination="MakeW" Condition="1" x="1859" y="7010" />
+      <ECTransition Source="OffM" Destination="MakeW" Condition="1" x="2864" y="7010" />
       <ECTransition Source="Settled" Destination="Off" Condition="[OffPending]" x="3075" y="8270" />
       <ECTransition Source="Settled" Destination="CmdPend" Condition="[Pending]" x="3840" y="8270" />
       <ECTransition Source="CmdPend" Destination="Cmd" Condition="[(Holder = &quot;&quot;) OR (C_Holder = Holder)]" x="6682" y="5120" />

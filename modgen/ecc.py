@@ -4,7 +4,7 @@ The IDE draws a state as its name in a box with one row per action to its right 
 then the output event), and a transition as a curve from its source through its condition, at the
 transition's x and y, to its destination. So the states go in rows by how many transitions they
 are from the initial state, each row ordered to keep the curves short, and every condition halfway
-between its two states, moved aside where conditions would land on each other.
+between its two states, or as near to there as it is free.
 
 Sizes are IDE units (``layout``: a text row is about 100 units high, a character about 45 wide).
 """
@@ -19,7 +19,9 @@ BOX = 100            # padding of each box of a state (name, algorithm, output)
 COL_GAP = 700        # between the states of a row
 ROW_GAP = 1100       # between rows: room for the conditions of the transitions between them
 MOST = 10            # states in a row; a longer row goes on in the next
-SPREAD = 160         # how far conditions that would overlap are moved apart
+MARGIN, TEXT = 60, 130                               # round a condition or state; the height of a condition
+ASIDE = [240 * k for k in range(-14, 15)]            # how far a condition may move from halfway its states
+UPDOWN = [150 * k for k in range(-2, 3)]
 BOW, BOW_STEP = 1400, 500   # how far a transition over several rows bows out, and further each next one
 
 
@@ -112,19 +114,18 @@ def lay_out(ecc) -> None:
 
 
 def place_transitions(ecc) -> None:
-    """Every condition halfway between its states; those that would land on (nearly) the same place
-    are spread apart."""
-    centre = {}
+    """Every condition halfway between its states, or as near to there as it covers neither a state nor another condition."""
+    boxes, centre = [], {}
     for s in ecc.findall("ECState"):
         w, h = state_size(s)
-        centre[s.get("Name")] = (float(s.get("x", 0)) + w / 2, float(s.get("y", 0)) + h / 2)
+        x, y = float(s.get("x", 0)), float(s.get("y", 0))
+        centre[s.get("Name")] = (x + w / 2, y + h / 2)
+        boxes.append((x - MARGIN, y - MARGIN, x + w + MARGIN, y + h + MARGIN))
     tops = {s.get("Name"): round(float(s.get("y", 0))) for s in ecc.findall("ECState")}
     rows = sorted(set(tops.values()))
     row = {n: rows.index(y) for n, y in tops.items()}
-    transitions = ecc.findall("ECTransition")
-    taken: dict[tuple[int, int], int] = defaultdict(int)
     bowed = 0
-    for t in transitions:
+    for t in ecc.findall("ECTransition"):
         (x1, y1), (x2, y2) = centre[t.get("Source")], centre[t.get("Destination")]
         x, y = (x1 + x2) / 2, (y1 + y2) / 2
         if t.get("Source") == t.get("Destination"):
@@ -134,13 +135,18 @@ def place_transitions(ecc) -> None:
             # that such transitions neither lie on each other nor run through the states between.
             bowed += 1
             x += (1 if bowed % 2 else -1) * (BOW + BOW_STEP * ((bowed - 1) // 2))
-        spot = (round(x / 400), round(y / 200))
-        k = taken[spot]
-        taken[spot] += 1
-        # Every other one moves right, every other left; and down by a row of text each.
-        shift = (k + 1) // 2 * (1 if k % 2 else -1)
-        t.set("x", str(round(x + shift * SPREAD * 3)))
-        t.set("y", str(round(y + shift * SPREAD)))
+        half = len(t.get("Condition") or "") * CHAR / 2 + MARGIN
+
+        def covers(dx: float, dy: float) -> bool:
+            left, right, top, bottom = x + dx - half, x + dx + half, y + dy - TEXT / 2, y + dy + TEXT / 2
+            return any(left < r and l < right and top < b and u < bottom for l, u, r, b in boxes)
+        # Up or down by a row of text first, then aside; the nearest free place.
+        dx, dy = min(((dx, dy) for dx in ASIDE for dy in UPDOWN if not covers(dx, dy)),
+                     key=lambda d: (abs(d[0]) + 1.5 * abs(d[1]), d), default=(0, 0))
+        x, y = x + dx, y + dy
+        boxes.append((x - half, y - TEXT / 2, x + half, y + TEXT / 2))
+        t.set("x", str(round(x)))
+        t.set("y", str(round(y)))
 
 
 def condition(text: str, events: set[str]) -> str:

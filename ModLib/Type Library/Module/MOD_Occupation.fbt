@@ -25,15 +25,15 @@
     <FB Name="Ids" Type="modlib::MOD_OccupationIds" x="1750" y="1000" Comment="Builds the OPC UA addresses and channel names from the module's name." />
     <FB Name="Occupy" Type="iec61499::net::SERVER_2_1" x="4620" y="1000" Comment="The OPC UA method Occupation/Occupy(Session)." />
     <FB Name="Release" Type="iec61499::net::SERVER_2_1" x="7310" y="1000" Comment="The OPC UA method Occupation/Release(Session)." />
-    <FB Name="Logic" Type="modlib::MOD_OccupationLogic" x="1630" y="2100" Comment="Decides who may occupy and release." />
-    <FB Name="PubOwner" Type="iec61499::net::PUBLISH_1" x="4460" y="2100" Comment="Tells every block of the module the owner, on the owner channel.">
+    <FB Name="Logic" Type="modlib::MOD_OccupationLogic" x="10040" y="1000" Comment="Decides who may occupy and release." />
+    <FB Name="PubOwner" Type="iec61499::net::PUBLISH_1" x="1750" y="2200" Comment="Tells every block of the module the owner, on the owner channel.">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="SubQuery" Type="iec61499::net::SUBSCRIBE_0" x="7190" y="2100" Comment="Answers a block that asks who the owner is (at its start).">
+    <FB Name="SubQuery" Type="iec61499::net::SUBSCRIBE_0" x="4620" y="2200" Comment="Answers a block that asks who the owner is (at its start).">
       <Parameter Name="QI" Value="TRUE" />
     </FB>
-    <FB Name="PubUa" Type="iec61499::net::PUBLISH_1" x="1830" y="3300" Comment="Writes Occupation/Occupied to OPC UA." />
-    <FB Name="PubOwnerUa" Type="iec61499::net::PUBLISH_1" x="10040" y="1000" Comment="Writes Occupation/OccupiedBy (the owner's session) to OPC UA." />
+    <FB Name="PubUa" Type="iec61499::net::PUBLISH_1" x="7310" y="2200" Comment="Writes Occupation/Occupied to OPC UA." />
+    <FB Name="PubOwnerUa" Type="iec61499::net::PUBLISH_1" x="10040" y="2200" Comment="Writes Occupation/OccupiedBy (the owner's session) to OPC UA." />
     <EventConnections>
       <Connection Source="INIT" Destination="Ids.INIT">
         <Attribute Name="Visible" Value="false" />

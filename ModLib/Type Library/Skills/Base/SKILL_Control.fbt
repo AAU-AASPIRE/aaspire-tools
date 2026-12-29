@@ -154,12 +154,12 @@
       <ECTransition Source="Succeeded" Destination="Go" Condition="START" x="4269" y="6025" />
       <ECTransition Source="Failed" Destination="Go" Condition="START" x="960" y="8670" />
       <ECTransition Source="Aborted" Destination="StartRefused" Condition="START" x="1955" y="17990" />
-      <ECTransition Source="StartRefused" Destination="Aborted" Condition="1" x="2435" y="18150" />
+      <ECTransition Source="StartRefused" Destination="Aborted" Condition="1" x="1955" y="17840" />
       <ECTransition Source="Running" Destination="Succeed" Condition="EXECUTE_DONE" x="2256" y="6000" />
       <ECTransition Source="Running" Destination="Fail" Condition="EXECUTE_FAILED" x="3252" y="6000" />
       <ECTransition Source="Running" Destination="Halt" Condition="HALT" x="1365" y="5950" />
       <ECTransition Source="Stopping" Destination="RunStop" Condition="EXECUTE_DONE" x="1716" y="8720" />
-      <ECTransition Source="Stopping" Destination="RunStop" Condition="EXECUTE_FAILED" x="2196" y="8880" />
+      <ECTransition Source="Stopping" Destination="RunStop" Condition="EXECUTE_FAILED" x="1716" y="8570" />
       <ECTransition Source="StopProc" Destination="Interrupted" Condition="STOPPING_DONE" x="2360" y="11340" />
       <ECTransition Source="Idle" Destination="AbortChk" Condition="ABORT" x="4260" y="8620" />
       <ECTransition Source="Running" Destination="AbortChk" Condition="ABORT" x="460" y="9980" />

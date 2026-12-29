@@ -1,4 +1,5 @@
-"""Compact layout of a system's networks: blocks in a grid inside their groups, groups side by side.
+"""Compact layout of a system's networks: blocks in a table inside their groups, groups in rows whose edges line up, a sequence
+from left to right as it runs.
 
 The 4diac IDE draws a block about 100 units high per pin row (the larger of the event and of the
 data pins, in or out) plus 300, and about as wide as its longest pin names or its type and
@@ -20,7 +21,11 @@ import re
 import xml.etree.ElementTree as ET
 
 PIN_ROW, BLOCK, CHAR, NAME_CHAR = 100, 300, 45, 60     # IDE units
-GAP, TOP, PAD, GROUP_GAP, ROW_WIDTH = 200, 150, 200, 300, 12000
+GAP, TOP, PAD, GROUP_GAP = 200, 150, 200, 300
+ROW_WIDTHS = (12000, 15000, 18000, 22000)                # how wide a row of groups may be
+STEPS = 6                                                # of a sequence beside each other
+GATHER = "SKILL_FailMerge"                              # gathers the failures of two blocks
+COMMANDS = ("INIT", "HALT", "ABORT", "RESET")            # events that go to every step: they say nothing of the order
 VALUE_ROOM = (100, 1500)                                 # room for parameter values, least and most
 LABEL_CHAR, LABEL_PAD, LABEL_MOST = 40, 150, 40          # a hidden connection's label: per character, arrow
 OUTER = 8                    # characters the IDE writes for the enclosing instance at an interface pin
@@ -138,47 +143,142 @@ def measure(net, size):
     return box
 
 
-def columns(n: int, sequence: bool = False) -> int:
-    """A row for a few blocks (a sequence of steps up to six), else about square."""
-    return n if n <= (6 if sequence else 3) else math.ceil(math.sqrt(n))
+def columns(n: int) -> int:
+    """How many blocks of a group go beside each other: a few in one row, more in two rows, many in about a square."""
+    return n if n <= 4 else math.ceil(n / 2) if n <= 10 else math.ceil(math.sqrt(n)) + 1
+
+
+def tracks(cells, left: float, top: float) -> tuple[float, float]:
+    """Place blocks in columns and rows as a table does: ``cells`` (block, its box, column, row). A column is as wide as its widest
+    labels, blocks and labels again, a row as high as its highest block, so that the blocks of a column stand exactly below each
+    other. Returns the width and height the table takes."""
+    before, after, high = {}, {}, {}
+    for _, (room, width, height, right), c, r in cells:
+        before[c], after[c] = max(before.get(c, 0), room), max(after.get(c, 0), width + right)
+        high[r] = max(high.get(r, 0), height)
+    x, y, xs, ys = left, top, {}, {}
+    for c in sorted(before):
+        xs[c] = x + before[c]
+        x = xs[c] + after[c] + GAP
+    for r in sorted(high):
+        ys[r] = y
+        y += high[r] + GAP
+    for block, _, c, r in cells:
+        block.set("x", num(xs[c]))
+        block.set("y", num(ys[r]))
+    return x - GAP - left, y - GAP - top
 
 
 def grid(blocks, box, left: float, top: float, cols: int) -> tuple[float, float]:
     """Place ``blocks`` in rows of ``cols`` from (left, top); return the width and height they take."""
-    sizes = [box(b) for b in blocks]
-    col_w = [max((s[0] + s[1] + s[3] for s in sizes[c::cols]), default=0) for c in range(cols)]
-    rows = [sizes[r:r + cols] for r in range(0, len(sizes), cols)]
-    row_h = [max(s[2] for s in row) for row in rows]
-    for i, (b, (room, _, _, _)) in enumerate(zip(blocks, sizes)):
-        c, r = i % cols, i // cols
-        b.set("x", num(left + sum(col_w[:c]) + GAP * c + room))
-        b.set("y", num(top + sum(row_h[:r]) + GAP * r))
-    return sum(col_w) + GAP * (cols - 1), sum(row_h) + GAP * (len(rows) - 1)
+    return tracks([(b, box(b), i % cols, i // cols) for i, b in enumerate(blocks)], left, top)
+
+
+def flow(blocks, net, box, left: float, top: float) -> tuple[float, float]:
+    """Place a sequence as it runs: each step right of those that start it, branches that run beside each other below each other,
+    and the blocks that gather the failures (SKILL_FailMerge) in a row below, each under the last step it gathers from. After
+    ``STEPS`` steps the sequence goes on below, as a text does."""
+    gathers = {b.get("Name") for b in blocks if (b.get("Type") or "").rpartition("::")[2] == GATHER}
+    steps = [b.get("Name") for b in blocks if b.get("Name") not in gathers]
+    out: dict[str, list[str]] = {n: [] for n in steps}
+    failing: dict[str, list[str]] = {}
+    for conn in net.iterfind("EventConnections/Connection"):
+        (src, _, pin), (dst, _, to) = conn.get("Source").rpartition("."), conn.get("Destination").rpartition(".")
+        if dst in gathers and src in out:
+            failing.setdefault(dst, []).append(src)
+        elif src in out and dst in out and src != dst and pin != "INITO" and to not in COMMANDS and dst not in out[src]:
+            out[src].append(dst)
+    depth: dict[str, int] = {}
+
+    def reach(name, at, path):                          # the longest way there; a way back (a step done again) is not followed
+        if name in path or depth.get(name, -1) >= at:
+            return
+        depth[name] = at
+        for then in out[name]:
+            reach(then, at + 1, path | {name})
+    begun = {d for ends in out.values() for d in ends}
+    for name in steps:
+        if name not in begun:
+            reach(name, 0, frozenset())
+    for name in steps:                                  # in a ring of its own: after the others
+        if name not in depth:
+            reach(name, max(depth.values(), default=-1) + 1, frozenset())
+    lane, taken = {}, set()
+    for name in sorted(steps, key=lambda n: (depth[n], steps.index(n))):
+        sources = [s for s in steps if name in out[s] and s in lane]
+        row = min((lane[s] for s in sources), default=0)
+        while (depth[name], row) in taken:
+            row += 1
+        lane[name] = row
+        taken.add((depth[name], row))
+    lanes = max(lane.values(), default=0) + 1
+    by_name, cells, under = {b.get("Name"): b for b in blocks}, [], set()
+    band = lanes + len(gathers) + 1                     # rows a band may take: its lanes, and the gathering blocks below them
+    for name in steps:
+        cells.append((by_name[name], box(by_name[name]), depth[name] % STEPS, depth[name] // STEPS * band + lane[name]))
+    for name in (b.get("Name") for b in blocks if b.get("Name") in gathers):
+        at = max((depth[s] for s in failing.get(name, [])), default=0)
+        row = at // STEPS * band + lanes
+        while (at % STEPS, row) in under:
+            row += 1
+        under.add((at % STEPS, row))
+        cells.append((by_name[name], box(by_name[name]), at % STEPS, row))
+    return tracks(cells, left, top)
+
+
+def rows_of(sizes: list[tuple[float, float]], most: float) -> list[list[int]]:
+    """Groups in their order, in rows of at most ``most`` wide."""
+    rows, x = [], 0.0
+    for i, (w, _) in enumerate(sizes):
+        if rows and x + GROUP_GAP + w <= most:
+            rows[-1].append(i)
+            x += GROUP_GAP + w
+        else:
+            rows.append([i])
+            x = w
+    return rows
+
+
+def packed(sizes: list[tuple[float, float]]) -> list[list[int]]:
+    """The rows that leave the least empty, of those at most ``ROW_WIDTHS`` wide."""
+    def cost(rows):
+        width = max(sum(sizes[i][0] for i in row) + GROUP_GAP * (len(row) - 1) for row in rows)
+        height = sum(max(sizes[i][1] for i in row) for row in rows) + GROUP_GAP * (len(rows) - 1)
+        return max(width, 1.6 * height) * height        # a screen is wider than it is high
+    return min((rows_of(sizes, most) for most in ROW_WIDTHS), key=cost)
 
 
 def relayout(net, size, x0: float = 1000, y0: float = 1000):
-    """Lay out a network: each group's blocks in a grid inside it, the groups in rows of at most
-    ``ROW_WIDTH``, blocks in no group below them (a sequence's steps in a row)."""
+    """Lay out a network: each group's blocks in a table inside it, the groups in rows whose edges line up (the groups of a row as
+    high as its highest, the last one as wide as the rest of the row), blocks in no group below them; the steps of a sequence (a
+    subapplication without groups) as they run (``flow``)."""
     blocks = [el for el in net if el.tag in ("FB", "SubApp")]
     if not blocks:
         return
     box = measure(net, size)
     groups = [g for g in net if g.tag == "Group"]
-    x, y, row_h = x0, y0, 0.0
+    sizes = []
     for g in groups:
         members = [b for b in blocks if group_of(b) == g.get("Name")]
         w, h = grid(members, box, PAD, TOP, columns(len(members))) if members else (1000, 0)
         g.set("width", num(w + 2 * PAD))
-        w, h = w + 2 * PAD, header(g) + TOP + h + PAD
-        if x > x0 and x + w > x0 + ROW_WIDTH:
-            x, y, row_h = x0, y + row_h + GROUP_GAP, 0.0
-        g.set("x", num(x))
-        g.set("y", num(y))
-        g.set("height", num(h))
-        x, row_h = x + w + GROUP_GAP, max(row_h, h)
+        sizes.append((w + 2 * PAD, header(g) + TOP + h + PAD))
+    y = y0
+    rows = packed(sizes) if groups else []
+    widest = max((sum(sizes[i][0] for i in row) + GROUP_GAP * (len(row) - 1) for row in rows), default=0)
+    for row in rows:
+        x, high = x0, max(sizes[i][1] for i in row)
+        for i in row:
+            g, w = groups[i], sizes[i][0] if i != row[-1] else x0 + widest - x
+            for attr, value in (("x", x), ("y", y), ("width", w), ("height", high)):
+                g.set(attr, num(value))
+            x += w + GROUP_GAP
+        y += high + GROUP_GAP
     loose = [b for b in blocks if group_of(b) not in {g.get("Name") for g in groups}]
-    if loose:
-        grid(loose, box, x0, y + row_h + GROUP_GAP if groups else y0, columns(len(loose), sequence=not groups))
+    if loose and not groups and net.tag == "SubAppNetwork":
+        flow(loose, net, box, x0, y0)
+    elif loose:
+        grid(loose, box, x0, y, columns(len(loose)))
 
 
 def make_room(root, size):

@@ -118,25 +118,25 @@
       <ECTransition Source="Wait" Destination="ChkAbort" Condition="ABORT_REQ" x="5368" y="710" />
       <ECTransition Source="Wait" Destination="ChkReset" Condition="RESET_REQ" x="6520" y="710" />
       <ECTransition Source="Wait" Destination="ParentStart" Condition="START" x="7729" y="710" />
-      <ECTransition Source="Wait" Destination="GoHalt" Condition="HALT" x="6703" y="1340" />
-      <ECTransition Source="Wait" Destination="GoAbort" Condition="ABORT" x="4668" y="1340" />
+      <ECTransition Source="Wait" Destination="GoHalt" Condition="HALT" x="6463" y="1340" />
+      <ECTransition Source="Wait" Destination="GoAbort" Condition="ABORT" x="4668" y="1040" />
       <ECTransition Source="Wait" Destination="GoReset" Condition="RESET" x="8755" y="1340" />
-      <ECTransition Source="Wait" Destination="GoAbort" Condition="MOD_CHG[((ModuleState = 8) OR (ModuleState = 9)) AND (State &lt;&gt; 5)]" x="4168" y="1340" />
-      <ECTransition Source="Wait" Destination="GoHalt" Condition="MOD_CHG[(ModuleState = 7) AND (State = 1) AND ByClient]" x="7703" y="1340" />
-      <ECTransition Source="Wait" Destination="GoReset" Condition="MOD_CHG[((ModuleState = 1) OR (ModuleState = 2)) AND (State = 5)]" x="4455" y="1340" />
+      <ECTransition Source="Wait" Destination="GoAbort" Condition="MOD_CHG[((ModuleState = 8) OR (ModuleState = 9)) AND (State &lt;&gt; 5)]" x="4168" y="1640" />
+      <ECTransition Source="Wait" Destination="GoHalt" Condition="MOD_CHG[(ModuleState = 7) AND (State = 1) AND ByClient]" x="7703" y="1040" />
+      <ECTransition Source="Wait" Destination="GoReset" Condition="MOD_CHG[((ModuleState = 1) OR (ModuleState = 2)) AND (State = 5)]" x="2775" y="1040" />
       <ECTransition Source="ChkStart" Destination="ClientStart" Condition="[Accepted]" x="1971" y="1970" />
-      <ECTransition Source="ChkStart" Destination="Wait" Condition="1" x="3610" y="870" />
+      <ECTransition Source="ChkStart" Destination="Wait" Condition="1" x="3130" y="560" />
       <ECTransition Source="ChkStop" Destination="GoHalt" Condition="[Accepted]" x="4094" y="1970" />
-      <ECTransition Source="ChkStop" Destination="Wait" Condition="1" x="4729" y="870" />
+      <ECTransition Source="ChkStop" Destination="Wait" Condition="1" x="4249" y="560" />
       <ECTransition Source="ChkAbort" Destination="GoAbort" Condition="[Accepted]" x="5978" y="1970" />
-      <ECTransition Source="ChkAbort" Destination="Wait" Condition="1" x="5848" y="870" />
+      <ECTransition Source="ChkAbort" Destination="Wait" Condition="1" x="5368" y="560" />
       <ECTransition Source="ChkReset" Destination="GoReset" Condition="[Accepted]" x="7918" y="1970" />
-      <ECTransition Source="ChkReset" Destination="Wait" Condition="1" x="7000" y="870" />
-      <ECTransition Source="ClientStart" Destination="Wait" Condition="1" x="7199" y="1340" />
-      <ECTransition Source="ParentStart" Destination="Wait" Condition="1" x="8209" y="870" />
-      <ECTransition Source="GoHalt" Destination="Wait" Condition="1" x="2403" y="1340" />
-      <ECTransition Source="GoAbort" Destination="Wait" Condition="1" x="9468" y="1340" />
-      <ECTransition Source="GoReset" Destination="Wait" Condition="1" x="3455" y="1340" />
+      <ECTransition Source="ChkReset" Destination="Wait" Condition="1" x="6520" y="560" />
+      <ECTransition Source="ClientStart" Destination="Wait" Condition="1" x="7199" y="1640" />
+      <ECTransition Source="ParentStart" Destination="Wait" Condition="1" x="7729" y="560" />
+      <ECTransition Source="GoHalt" Destination="Wait" Condition="1" x="2403" y="1640" />
+      <ECTransition Source="GoAbort" Destination="Wait" Condition="1" x="9468" y="1040" />
+      <ECTransition Source="GoReset" Destination="Wait" Condition="1" x="3935" y="1340" />
     </ECC>
     <Algorithm Name="Alg_ChkStart">
       <ST>Owned := (Session = Owner) AND (Owner &lt;&gt; "");

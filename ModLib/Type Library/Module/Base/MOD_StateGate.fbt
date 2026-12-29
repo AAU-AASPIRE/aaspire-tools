@@ -130,29 +130,29 @@
       </ECState>
       <ECTransition Source="Wait" Destination="ChkReset" Condition="RESET_REQ" x="3569" y="710" />
       <ECTransition Source="ChkReset" Destination="GoReset" Condition="[Accepted]" x="945" y="1970" />
-      <ECTransition Source="ChkReset" Destination="Wait" Condition="1" x="4049" y="870" />
-      <ECTransition Source="GoReset" Destination="Wait" Condition="1" x="5111" y="1340" />
+      <ECTransition Source="ChkReset" Destination="Wait" Condition="1" x="3569" y="560" />
+      <ECTransition Source="GoReset" Destination="Wait" Condition="1" x="5111" y="1040" />
       <ECTransition Source="Wait" Destination="ChkStart" Condition="START_REQ" x="4721" y="710" />
       <ECTransition Source="ChkStart" Destination="GoStart" Condition="[Accepted]" x="2885" y="1970" />
-      <ECTransition Source="ChkStart" Destination="Wait" Condition="1" x="5201" y="870" />
-      <ECTransition Source="GoStart" Destination="Wait" Condition="1" x="3099" y="1340" />
+      <ECTransition Source="ChkStart" Destination="Wait" Condition="1" x="4721" y="560" />
+      <ECTransition Source="GoStart" Destination="Wait" Condition="1" x="3099" y="1040" />
       <ECTransition Source="Wait" Destination="ChkStop" Condition="STOP_REQ" x="5840" y="710" />
       <ECTransition Source="ChkStop" Destination="GoStop" Condition="[Accepted]" x="4769" y="1970" />
-      <ECTransition Source="ChkStop" Destination="Wait" Condition="1" x="6320" y="870" />
-      <ECTransition Source="GoStop" Destination="Wait" Condition="1" x="7164" y="1340" />
+      <ECTransition Source="ChkStop" Destination="Wait" Condition="1" x="5840" y="560" />
+      <ECTransition Source="GoStop" Destination="Wait" Condition="1" x="7164" y="1040" />
       <ECTransition Source="Wait" Destination="ChkAbort" Condition="ABORT_REQ" x="6959" y="710" />
       <ECTransition Source="ChkAbort" Destination="GoAbort" Condition="[Accepted]" x="6652" y="1970" />
-      <ECTransition Source="ChkAbort" Destination="Wait" Condition="1" x="7439" y="870" />
+      <ECTransition Source="ChkAbort" Destination="Wait" Condition="1" x="6959" y="560" />
       <ECTransition Source="GoAbort" Destination="Wait" Condition="1" x="4129" y="1340" />
       <ECTransition Source="Wait" Destination="ChkClear" Condition="CLEAR_REQ" x="8111" y="710" />
       <ECTransition Source="ChkClear" Destination="GoClear" Condition="[Accepted]" x="8592" y="1970" />
-      <ECTransition Source="ChkClear" Destination="Wait" Condition="1" x="8591" y="870" />
-      <ECTransition Source="GoClear" Destination="Wait" Condition="1" x="9216" y="1340" />
+      <ECTransition Source="ChkClear" Destination="Wait" Condition="1" x="8111" y="560" />
+      <ECTransition Source="GoClear" Destination="Wait" Condition="1" x="9216" y="1040" />
       <ECTransition Source="Wait" Destination="ChkSetMode" Condition="SETMODE_REQ" x="9182" y="710" />
       <ECTransition Source="ChkSetMode" Destination="GoSetMode" Condition="[Accepted]" x="10679" y="1995" />
       <ECTransition Source="ChkSetMode" Destination="NoSetMode" Condition="1" x="11750" y="1970" />
-      <ECTransition Source="GoSetMode" Destination="Wait" Condition="1" x="5431" y="1365" />
-      <ECTransition Source="NoSetMode" Destination="Wait" Condition="1" x="11802" y="1340" />
+      <ECTransition Source="GoSetMode" Destination="Wait" Condition="1" x="5431" y="1065" />
+      <ECTransition Source="NoSetMode" Destination="Wait" Condition="1" x="11802" y="1040" />
     </ECC>
     <Algorithm Name="Alg_ChkReset">
       <ST>Owned := (ResetSession = Owner) AND (Owner &lt;&gt; "");

@@ -6,6 +6,8 @@ every written type in a manifest (read by validate.ps1) and declares the generic
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 from pathlib import Path
 import re
@@ -146,10 +148,23 @@ def hide_connections(root):
                     elem(conn, "Attribute", Name="Visible", Value="false")      # a system attribute: no Type
 
 
+KEEP = ContextVar("keep the layout of the files replaced", default=True)
+
+
+@contextmanager
+def laid_out_anew():
+    """What is written meanwhile is laid out by the generator, whatever the files replaced look like (``modgen --relayout``)."""
+    token = KEEP.set(False)
+    try:
+        yield
+    finally:
+        KEEP.reset(token)
+
+
 def save(root, path, settle=None):
     """Indent and write an XML tree, creating folders; keeps the layout of an existing file, then
     lets ``settle(root, kept)`` place what that layout did not have."""
-    if path.exists():
+    if KEEP.get() and path.exists():
         kept = keep_layout(root, path)
         if settle is not None and kept:
             settle(root, kept)

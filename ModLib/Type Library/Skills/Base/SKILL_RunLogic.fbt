@@ -144,41 +144,41 @@
       <ECState Name="Running" x="7842" y="3880" />
       <ECTransition Source="Idle" Destination="Check" Condition="START" x="7029" y="710" />
       <ECTransition Source="Idle" Destination="Sample" Condition="SAMPLE" x="7794" y="710" />
-      <ECTransition Source="Sample" Destination="Idle" Condition="1" x="8274" y="870" />
+      <ECTransition Source="Sample" Destination="Idle" Condition="1" x="7794" y="560" />
       <ECTransition Source="Check" Destination="Reject" Condition="[NOT Pre]" x="5722" y="1970" />
-      <ECTransition Source="Check" Destination="WaitFree" Condition="[(EqHolder &lt;&gt; &quot;&quot;) AND (EqHolder &lt;&gt; Holder)]" x="6647" y="1970" />
+      <ECTransition Source="Check" Destination="WaitFree" Condition="[(EqHolder &lt;&gt; &quot;&quot;) AND (EqHolder &lt;&gt; Holder)]" x="6647" y="1820" />
       <ECTransition Source="WaitFree" Destination="WaitW" Condition="1" x="6877" y="3280" />
       <ECTransition Source="WaitW" Destination="Recheck" Condition="SAMPLE[NOT ((EqHolder &lt;&gt; &quot;&quot;) AND (EqHolder &lt;&gt; Holder))]" x="4625" y="4590" />
-      <ECTransition Source="WaitW" Destination="Busy" Condition="WAIT_OVER" x="3768" y="4590" />
+      <ECTransition Source="WaitW" Destination="Busy" Condition="WAIT_OVER" x="3768" y="4440" />
       <ECTransition Source="WaitW" Destination="Idle" Condition="HALT" x="8659" y="2020" />
-      <ECTransition Source="WaitW" Destination="Idle" Condition="ABORT" x="5859" y="2020" />
+      <ECTransition Source="WaitW" Destination="Idle" Condition="ABORT" x="5859" y="2170" />
       <ECTransition Source="Recheck" Destination="Check" Condition="1" x="6295" y="3280" />
       <ECTransition Source="Check" Destination="AlreadyDone" Condition="[Post AND NOT Timed]" x="7468" y="1970" />
       <ECTransition Source="Check" Destination="Run" Condition="1" x="8348" y="1995" />
       <ECTransition Source="Run" Destination="Running" Condition="1" x="9112" y="3305" />
       <ECTransition Source="Running" Destination="Unsafe" Condition="SAMPLE[NOT Inv]" x="7192" y="4615" />
-      <ECTransition Source="Running" Destination="Lost" Condition="SAMPLE[(EqHolder &lt;&gt; &quot;&quot;) AND (EqHolder &lt;&gt; Holder)]" x="8232" y="4615" />
+      <ECTransition Source="Running" Destination="Lost" Condition="SAMPLE[(EqHolder &lt;&gt; &quot;&quot;) AND (EqHolder &lt;&gt; Holder)]" x="8232" y="4465" />
       <ECTransition Source="Running" Destination="Done" Condition="SAMPLE[Post AND NOT Timed]" x="9227" y="4615" />
-      <ECTransition Source="Running" Destination="Done" Condition="TIMER[Timed]" x="9707" y="4775" />
+      <ECTransition Source="Running" Destination="Done" Condition="TIMER[Timed]" x="9227" y="4765" />
       <ECTransition Source="Running" Destination="TimedOut" Condition="TIMER" x="10234" y="4590" />
-      <ECTransition Source="Running" Destination="RunSample" Condition="SAMPLE" x="6107" y="4590" />
-      <ECTransition Source="RunSample" Destination="Running" Condition="1" x="6587" y="4750" />
+      <ECTransition Source="Running" Destination="RunSample" Condition="SAMPLE" x="6107" y="4440" />
+      <ECTransition Source="RunSample" Destination="Running" Condition="1" x="6107" y="4590" />
       <ECTransition Source="Running" Destination="Halt" Condition="HALT" x="11240" y="4615" />
       <ECTransition Source="Running" Destination="Abort" Condition="ABORT" x="7030" y="5925" />
-      <ECTransition Source="Reject" Destination="Idle" Condition="1" x="8630" y="1340" />
+      <ECTransition Source="Reject" Destination="Idle" Condition="1" x="8870" y="1340" />
       <ECTransition Source="Busy" Destination="Idle" Condition="1" x="1646" y="2650" />
-      <ECTransition Source="Lost" Destination="Idle" Condition="1" x="10876" y="2675" />
+      <ECTransition Source="Lost" Destination="Idle" Condition="1" x="11116" y="2675" />
       <ECTransition Source="AlreadyDone" Destination="Idle" Condition="1" x="5077" y="1340" />
-      <ECTransition Source="Unsafe" Destination="Ending" Condition="1" x="6936" y="5925" />
+      <ECTransition Source="Unsafe" Destination="Ending" Condition="1" x="6936" y="5775" />
       <ECTransition Source="Done" Destination="Ending" Condition="1" x="8971" y="5925" />
       <ECTransition Source="TimedOut" Destination="Ending" Condition="1" x="9977" y="5900" />
       <ECTransition Source="Halt" Destination="Ending" Condition="1" x="10984" y="5925" />
       <ECTransition Source="Abort" Destination="Ending" Condition="1" x="8674" y="7235" />
       <ECTransition Source="Ending" Destination="EndDone" Condition="PLAYED[Outcome = 1]" x="6230" y="7210" />
-      <ECTransition Source="Ending" Destination="EndFailed" Condition="PLAYED[Outcome = 2]" x="6972" y="7210" />
+      <ECTransition Source="Ending" Destination="EndFailed" Condition="PLAYED[Outcome = 2]" x="6972" y="7060" />
       <ECTransition Source="Ending" Destination="EndHalted" Condition="PLAYED[Outcome = 3]" x="7760" y="7210" />
       <ECTransition Source="Ending" Destination="Idle" Condition="PLAYED" x="10938" y="3330" />
-      <ECTransition Source="Ending" Destination="Abort" Condition="ABORT" x="9154" y="7395" />
+      <ECTransition Source="Ending" Destination="Abort" Condition="ABORT" x="8674" y="7085" />
       <ECTransition Source="EndDone" Destination="Idle" Condition="1" x="2830" y="3960" />
       <ECTransition Source="EndFailed" Destination="Idle" Condition="1" x="10873" y="3960" />
       <ECTransition Source="EndHalted" Destination="Idle" Condition="1" x="3860" y="3960" />
