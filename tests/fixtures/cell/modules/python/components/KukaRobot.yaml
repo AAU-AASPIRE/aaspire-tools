@@ -1,0 +1,59 @@
+# A KUKA of the line, reached over the C3 Bridge, running a program of jobs (AaspireInfeed, AaspireOutfeed,
+# AaspireReject): each skill is a job. With it come the skills every one has: Home, TestMove and AwaitJob.
+# A module adds its own jobs as commands and skills (modgen/components.py says how).
+description: A KUKA running a program of jobs, reached over the C3 Bridge
+with:
+  Robot:                # which robot, as "KUKA1 (KR C4)"
+  Program:              # the program it runs
+  Host:                 # its controller's address
+  Port: 7001            # the C3 Bridge's port there
+
+equipment:
+  kind: Robot
+  description: $Robot running $Program, reached over the C3 Bridge; each skill is a job of the program
+  # The contract with the robot program (docs/demo-modules.md, 3.1), each point a global of
+  # AaspireVars.dat. The module sets Job with Start off, then Start; the robot answers Busy, then
+  # Done with JobDone (the job's number); the module drops Start and the robot clears Done and JobDone.
+  inputs:
+    Ready:     {var: AAS_READY}                 # the program waits for a job, and the robot may move
+    Busy:      {var: AAS_BUSY}                  # a job runs
+    Done:      {var: AAS_DONE}                  # the job ended well
+    JobDone:   {type: LREAL, var: AAS_JOB_DONE}    # which job ended with Done; 0 none
+    Error:     {var: AAS_ERROR}                 # the job failed, with ErrorCode
+    ErrorCode: {type: LREAL, var: AAS_ERROR_CODE}  # 1 no such job, 90 not taught, 91 no such nest or slot, 92 out of reach
+  outputs:
+    Job:   {type: LREAL, var: AAS_JOB, minimum: 0, maximum: 99}
+    Start: {var: AAS_START}
+  # A job: its number for 200 ms with Start off, so that the robot sees Start rise, then Start.
+  commands:
+    Stop: {}
+    Await: {}
+    Home:      [{Job: 1, for: 200ms}, {Job: 1, Start: true}]
+    TestMove:  [{Job: 9, for: 200ms}, {Job: 9, Start: true}]
+  device: {c3bridge: {host: $Host, port: $Port}}
+  # Seconds per job (modpy's SimPoints).
+  sim: {robot: {seconds: {1: 2.0, 2: 3.0, 3: 3.0, 9: 10.0}}}
+
+skills:
+  Home:
+    description: The robot up and to its home pose (job 1)
+    equipment: $Item
+    command: Home
+    precondition: Ready AND NOT Busy
+    postcondition: Done AND JobDone = 1
+    invariant: NOT Error
+    timeout: 60s
+  TestMove:
+    description: A bring-up test, nothing taught needed (job 9 of AaspireTrial) - from home 30 mm up and back, three times, slowly
+    equipment: $Item
+    command: TestMove
+    precondition: Ready AND NOT Busy
+    postcondition: Done AND JobDone = 9
+    invariant: NOT Error
+    timeout: 120s
+  AwaitJob:
+    description: Wait until the robot has ended the job it runs; a module stopped during a job lets the robot finish it
+    equipment: $Item
+    command: Await
+    postcondition: NOT Busy
+    timeout: 120s

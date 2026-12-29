@@ -1,0 +1,102 @@
+# Inspection module: one FPV camera on USB looks at the vial from the side (the user, 23 Dec 2026). Run in Python
+# by modpy (aaspire-tools) on a Raspberry Pi 4 of its own, not generated for FORTE (27 Dec 2026, the user's choice), as
+# the robot modules are: one process serves the module over OPC UA as a generated module serves it and drives the
+# camera itself (modpy.camera). OPC UA carries the command and the verdict; the image goes to the image store over HTTP
+# (S3), and the results name it by its number. The image is real, the verdict simulated (the user, 23 Dec): OK, but
+# for the vials FailNext and FailEvery make NOK.
+#     python -m modpy serve cell/modules/python/inspection.yaml                        (simulated)
+#     python -m modpy serve cell/modules/python/inspection.yaml --live --target pi     (the camera; deploy/modpy/inspection.compose.yaml)
+
+module: Inspection
+project: InspectionModule
+package: inspection
+opcua_root: /Objects/Inspection
+aas: {derived_from: InspectionModule}   # its AAS: of aas-model's Type AAS InspectionModule (asset type its class)
+
+targets:
+  pc: {host: localhost, images: "http://localhost:8333/inspection"}
+  # Set up on 27 Dec 2026; this is its cable's address. The image store is the lab stack's.
+  pi: {host: 172.20.100.148, user: admin, board: pi4, images: "http://172.20.100.172:8333/inspection"}
+
+equipment:
+  SideCamera:
+    kind: Camera
+    description: FPV camera on USB that looks at the vial from the side; its verdict is simulated
+    inputs:
+      Ready:  {var: Ready}  # the camera delivers images
+      Done:   {var: Done}  # the verdict and the image's number stand; off once Trigger is off
+      Passed: {var: Passed}
+      Forced: {var: Forced}  # rejected because it was told to (FailNext, FailEvery), not by chance
+      Armed:  {var: Armed}  # the next vial is rejected
+      # An image is a number from 1 to 65535 that the camera counts and keeps over a restart.
+      ImageNo:      {type: LREAL, var: ImageNo}
+      FailingEvery: {type: LREAL, var: FailingEvery}  # every nth vial is rejected, 0: none
+    outputs:
+      Trigger:  {var: Trigger}
+      FailNext: {var: FailNext}
+      SetEvery: {var: SetEvery}  # takes Every over
+      Every:    {type: LREAL, var: Every, minimum: 0, maximum: 100}
+    commands:
+      Idle: {}
+      Capture:  [Trigger]
+      FailNext: [FailNext]
+      # The number first: every point is written on its own.
+      SetEvery: [{Every: Arg, for: 100ms}, {Every: Arg, SetEvery: true}]
+    sim: {camera: {seconds: 0.4}}
+    # Live (modpy): the first USB camera. In the store the images of vials that passed are deleted after 2 days, those
+    # of vials that did not stay (the user, 23 Dec).
+    device: {camera: {source: 0, width: 1280, height: 720, rotate: 90, keep_passed_days: 2}}
+
+skills:
+  CaptureSide:
+    description: Take the image from the side and wait for the verdict on it
+    equipment: SideCamera
+    command: Capture
+    precondition: Ready AND NOT Done          # Done: the last verdict still stands
+    postcondition: Done
+    timeout: 5s
+    results: {Passed: Passed, ImageNo: ImageNo, Forced: Forced}
+  ArmFailure:
+    description: The next vial is rejected, whatever its image shows
+    equipment: SideCamera
+    command: FailNext
+    postcondition: Armed
+    timeout: 2s
+  SetFailureRate:
+    description: Every nth vial is rejected, whatever its image shows; 0 for none, which also drops an armed failure
+    equipment: SideCamera
+    command: SetEvery
+    parameters:
+      Vials: {minimum: 0, maximum: 100, default: 0, description: "Reject every nth vial, 0 for none"}
+    arg: Vials
+    postcondition: ABS(FailingEvery - Vials) <= 0.5 AND NOT Armed
+    timeout: 2s
+
+composites:
+  Inspection:
+    description: Look at the vial from the side and report whether it passed, and the number of its image
+    execute: [CaptureSide]
+    results: {Passed: CaptureSide.Passed, ImageNo: CaptureSide.ImageNo, Forced: CaptureSide.Forced}
+  # For showing and testing how the line handles a reject. No capability, so no agent chooses them; a verdict
+  # they caused is reported as Forced.
+  FailNext:
+    description: Reject the next vial, to see how the line handles it
+    execute: [ArmFailure]
+  FailEvery:
+    description: Reject every nth vial, 0 for none
+    parameters:
+      Vials: {minimum: 0, maximum: 100, default: 0, description: "Reject every nth vial, 0 for none"}
+    execute: [{SetFailureRate: {Vials: Vials}}]
+
+# Where things are (as filling.yaml says): the vial is looked at over the middle of the flyway the module
+# faces, 120 mm in front of it. A placeholder until the camera is mounted.
+points:
+  Inspect: {meaning: ProcessingPoint, location: {x: 360.0, y: 120.0}, description: "Where the vial stands for the camera, over the middle of the flyway in front of the module"}
+
+capabilities:
+  Inspection:
+    description: Inspect a closed container (vial, syringe, cartridge) with the camera and decide whether it passes
+    properties:
+      ContainerType: {values: [vial, syringe, cartridge]}
+      GraspDiameter: {minimum: 6.0, maximum: 30.0, unit: mm}
+      InspectionMethod: {value: vision}

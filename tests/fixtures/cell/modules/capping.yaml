@@ -2,7 +2,7 @@
 # linear axis that lowers the crimping head onto the cap (a stepper motor through a TB6600 with a limit
 # switch, moved to a position, as filling's) and a crimper that closes around the cap. The crimper is
 # simulated until it is chosen: a valve, a relay or a servo is then an output on a pin, and the skill
-# stays. Its Raspberry Pi 5 (Ubuntu, 192.168.0.243) is set up since 23 Nov; the pins are filling's.
+# stays. Its Raspberry Pi 5 (Ubuntu, 172.20.100.152) is set up since 23 Nov; the pins are filling's.
 # Regenerate: python -m modgen
 module: Capping
 project: CappingModule
@@ -13,40 +13,14 @@ aas: {derived_from: CappingModule}   # its AAS: of aas-model's Type AAS CappingM
 
 targets:
   pc: {host: localhost, io: modbus}
-  pi: {host: 192.168.0.243, user: admin, io: gpio, board: pi5,
-       pwm_root: /hostsys/class/pwm}   # the capping Pi, a Raspberry Pi 5
+  pi: {host: 172.20.100.152, user: admin, io: gpio, board: pi5,
+       pwm_root: /hostsys/class/pwm}   # capping-module on the lab network (172.20.100.x; its name once the router resolves it)
 
 equipment:
   LinearAxis:
-    kind: LinearAxis
-    description: Lift of the crimping head, a stepper motor through a step and direction driver, with a limit switch at the top (home)
-    # As the filling module's axis: a TB6600, PUL+, DIR+ and ENA+ straight to the Pi's pins, PUL-, DIR-
-    # and ENA- on GND.
-    inputs:
-      # As the filling module's since 13 Nov: a normally closed limit switch at the other end of the
-      # stage, between the line and GND, opening when pressed (the pull-up pulls the line high at home;
-      # a broken wire reads as home too).
-      AtHome: {modbus: d0, gpio: {line: 23, bias: pull_up}}        # Pi pin 16
-    outputs:
-      # ENA+ high switches the TB6600 off: the motor is on while the line is low.
-      Enable: {modbus: c0, gpio: {line: 17, active_low: true}}     # Pi pin 11
-      # Pi pin 13, DIR, inverted since 13 Nov as the filling module's: Up (homing) and Down name the way
-      # towards and away from the switch, now at the other end of the stage.
-      Down:   {modbus: c1, gpio: {line: 27, active_low: true}}
-      # PUL: PWM0 on GPIO18 (Pi pin 12; channel 2 on a Pi 5), one step per period at 2 kHz; 50 % duty
-      # while it moves.
-      Step:   {type: LREAL, modbus: h0, pwm: {channel: 0, period_ns: 500000}, gain: 655.35,
-               minimum: 0, maximum: 100, unit: "%"}
-    commands:
-      Stop: {}
-      Up:   {Enable: true, Step: 50}
-      Down: {Enable: true, Down: true, Step: 50}
-    # No encoder: the controller counts the time it steps (12.5 mm/s at 2 kHz, as filling's stage). The
-    # travel is a placeholder until the module is measured.
-    position: {unit: mm, speed: 12.5, increase: Down, decrease: Up, home: AtHome, minimum: 0.0, maximum: 60.0}
-    location: {y: 120.0, z: 100.0, rx: 180.0}   # the crimping head at home, over the transfer point; Z down the stroke
-    sim: {stepper: {step: Step, direction: Down, enable: Enable, speed: 12.5, travel: 60.0, start: 15.0,
-                    switches: {AtHome: 0.0}}}
+    use: LinearAxis              # components/LinearAxis.yaml: its IO, position and simulation, and Home and MoveAxis
+    with: {Carries: Lift of the crimping head}
+    location: {x: 360.0}           # the crimping head at home, over the crimp point
   Crimper:
     kind: CapCrimper
     description: Crimping head that closes around the cap; simulated until it is chosen (no pin on the Pi yet)
@@ -57,20 +31,6 @@ equipment:
       Close: [Close]
 
 skills:
-  Home:
-    description: Head up to the limit switch; from there its position is known
-    equipment: LinearAxis
-    command: Up
-    postcondition: AtHome
-    # Ends on the switch; the timeout only stops the motor if the switch never closes.
-    timeout: 60s
-  MoveAxis:
-    description: Head to Position, measured down from the limit switch; the direction follows from where it is
-    equipment: LinearAxis
-    move_to: Position
-    parameters:
-      Position: {unit: mm, minimum: 0.0, maximum: 60.0, default: 0.0, meaning: Position, description: Where to move to}
-    timeout: 30s
   Crimp:
     description: Close the crimper around the cap for Duration, then open it
     equipment: Crimper
@@ -95,10 +55,10 @@ procedures:
   Resetting: [Home]                # find the reference
   Stopping: [Home]
 
-# Where things are (as filling.yaml says): the shuttle stands on a flyway's centre, 120 mm in front of
-# the module, turned as the simulated table's Capping module has it. Placeholders.
+# Where things are (as filling.yaml says): the crimping head is over a flyway's centre, 120 mm in front
+# of the module. Placeholders.
 points:
-  Transfer: {meaning: TransferPoint, location: {y: 120.0, rz: -90.0}, description: Where a shuttle stands with the vial under the crimping head}
+  Crimp: {meaning: ProcessingPoint, location: {x: 360.0, y: 120.0}, description: Where the crimping head closes the cap on the vial (its height not measured yet)}
 
 capabilities:
   Capping:

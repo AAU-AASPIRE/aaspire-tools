@@ -302,7 +302,7 @@ def test_from_the_command_line_with_the_aas_in_a_folder(with_double_dose, delive
     for env in (module, *components):
         (folder / f"{env['assetAdministrationShells'][0]['idShort']}.json").write_text(json.dumps(env), encoding="utf-8")
     desired.store_record(str(records), module, delivered_record)
-    assert desired.endpoint(desired.load_record(str(records), module)) == ("192.168.0.203", 61499)
+    assert desired.endpoint(desired.load_record(str(records), module)) == ("172.20.100.181", 61499)
     forte, asked = FakeForte(filling()), []
     monkeypatch.setattr(cli, "Client", lambda host, port, timeout: asked.append((host, port)) or forte)
     monkeypatch.setattr(cli, "is_local", lambda host: False)
@@ -315,7 +315,7 @@ def test_from_the_command_line_with_the_aas_in_a_folder(with_double_dose, delive
 
     code, out = run("verify", str(folder))
     assert code == 1 and "1 differences from its AAS (FillingModule)" in out
-    assert "described, not in the program: DoubleDose" in out and asked == [("192.168.0.203", 61499)]
+    assert "described, not in the program: DoubleDose" in out and asked == [("172.20.100.181", 61499)]
     code, out = run("reconfigure", str(folder), "--dry-run")
     assert code == 0 and "create DoubleDose: " in out and "DoubleDose.Control" not in forte.fbs
     code, out = run("reconfigure", str(folder), "--trigger", "two doses")

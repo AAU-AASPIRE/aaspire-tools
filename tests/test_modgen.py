@@ -76,7 +76,7 @@ def test_a_capability_states_the_facts_of_the_machine():
 
 def test_repeated_steps_get_their_own_instance_names():
     spec = load(SPECS / "stoppering.yaml")
-    assert [s.name for s in spec.composites["Stoppering"].execute] == ["HeadDown", "PressStopper", "Home"]
+    assert [s.name for s in spec.composites["Stoppering"].execute] == ["LoadStopper", "Approach", "InsertStopper", "Home"]
     data = raw()
     data["composites"]["Fill"]["execute"] = ["MoveNeedleUp", "MoveNeedleUp"]
     assert [s.name for s in ModuleSpec.model_validate(data).composites["Fill"].execute] == ["MoveNeedleUp",
@@ -191,9 +191,9 @@ def test_filler_flattens_to_module_level_equipment_skills_and_procedures():
 
 def test_stoppering_binds_constants_per_instance():
     created, wired, written = flat("StopperingModule", "Stoppering")
-    assert written["Stoppering.Execute.HeadDown.Position"] == "40.0"
+    assert written["Stoppering.Execute.Approach.Position"] == "40.0"
     assert "Stoppering.Execute.Home.Position" not in written              # homing takes no position
-    assert created["Stoppering.Execute.HeadDown"] == "stoppering::SK_MoveAxis"
+    assert created["Stoppering.Execute.Approach"] == "stoppering::SK_MoveAxis"
     assert created["Stoppering.Execute.Home"] == created["Stoppering.Stop.Home"] == "stoppering::SK_Home"
 
 
@@ -431,20 +431,21 @@ def test_open_loop_skill_ends_by_time_and_passes_its_argument(tmp_path):
     skill = ET.parse(types / "Skills" / "SK_MoveArm.fbt").getroot()
     links = {(c.get("Source"), c.get("Destination")) for c in skill.find("FBNetwork/AdapterConnections")}
     assert links == {("Contract.Run", "Run.Contract"), ("Run.Equipment", "Port.Skill")}
-    # A press of a fixed time: no argument, and a final command that takes time itself.
-    _, code = st("StopperingModule", "Skills/Contract", "SC_PressStopper")
-    assert "Run.RunTime := MUL_TIME(T#1s, 3.0);" in code and "Run.StopCommand := 3;" in code    # Back, when it ends
+    # A swing of a fixed time: no argument, and a final command of its own.
+    _, code = st("StopperingModule", "Skills/Contract", "SC_LoadStopper")
+    assert "Run.RunTime := MUL_TIME(T#1s, 5.0);" in code and "Run.StopCommand := 2;" in code    # Back, when it ends
 
 
 def test_the_command_table_is_in_the_skills_not_in_the_equipment_io():
     """EC_ (inside every skill of the equipment) turns a command into output values, phase by phase;
     the equipment IO only writes the values its holder sends."""
-    _, code = st("StopperingModule", "Equipment/Commands", "EC_Piston")
-    assert "IF Phase = 0 THEN\n    N_Retract := TRUE;\n    PhaseDT := T#3000ms;" in code   # Back: in for the stroke, then off
+    _, code = st("StopperingModule", "Equipment/Commands", "EC_Arm")
+    assert "IF Phase = 0 THEN\n    N_Angle := 180.0;\n    NE_Angle := TRUE;\n    PhaseDT := T#2500ms;" in code     # Load: out to the magazine, then back
     assert "O_Release := Release AND NOT Timed;" in code                                 # released with the last phase
-    logic, code = st("StopperingModule", "Equipment/Base", "EL_Piston")
-    assert "Command" not in code and "Phase" not in code and "3000" not in code
-    assert "N_Extend := C_Extend;" in code and "O_Extend := O_Extend AND N_Extend;" in code   # break before make
+    logic, code = st("StopperingModule", "Equipment/Base", "EL_Arm")
+    assert "Command" not in code and "Phase" not in code and "2500" not in code
+    logic, code = st("StopperingModule", "Equipment/Base", "EL_LinearAxis")
+    assert "N_Down := C_Down;" in code and "O_Down := O_Down AND N_Down;" in code             # break before make
     port, _ = st("FillingModule", "Equipment/Ports", "EP_LinearAxis")      # in every skill of the axis
     assert {fb.get("Name"): fb.get("Type") for fb in port.iter("FB")}["Driver"] == "filling::EC_LinearAxis"
     skill, _ = st("FillingModule", "Skills", "SK_Home")
@@ -577,15 +578,15 @@ def groups(net):
 
 
 def test_blocks_inside_equipment_skills_and_module_level_skills_are_grouped():
-    eq, _ = st("StopperingModule", "Equipment", "EQ_Piston")
+    eq, _ = st("StopperingModule", "Equipment", "EQ_Arm")
     assert groups(eq.find("FBNetwork")) == {
         "Core": ["Logic", "Cycle"], "Channels": ["Mode", "SubCmd", "SubRelease", "PubState"],
-        "Outputs": ["Out_Retract", "Out_Extend"]}
+        "Outputs": ["Out_Angle"]}
     axis, _ = st("StopperingModule", "Equipment", "EQ_LinearAxis")
     assert groups(axis.find("FBNetwork")) == {
         "Core": ["Logic", "Cycle", "MoveT"], "Channels": ["Mode", "SubCmd", "SubRelease", "PubState", "PubUa"],
         "Inputs": ["In_AtHome"], "Outputs": ["Out_Enable", "Out_Down", "Out_Step"]}
-    skill, _ = st("StopperingModule", "Skills", "SK_PressStopper")
+    skill, _ = st("StopperingModule", "Skills", "SK_LoadStopper")
     assert list(groups(skill.find("FBNetwork"))) == ["SkillControl", "Execution", "Equipment"]
     system = ET.parse(system_file("FillingModule")).getroot()
     app = next(a for a in system.iter("Application") if a.get("Name") == "Filling").find("SubAppNetwork")

@@ -25,7 +25,7 @@ BASE = "https://smartproductionlab.aau.dk"
 LINE = {"filling": ("Filling", "Filling", [("FillVolume", "0.5", "10.0", "mL", "Volume")]),
         "stoppering": ("Stoppering", "Stoppering", []),
         "capping": ("Capping", "Capping", []),
-        "planned/inspection": ("Inspection", "Inspection", [])}
+        "python/inspection": ("Inspection", "Inspection", [])}
 
 
 @pytest.mark.parametrize("name", LINE)

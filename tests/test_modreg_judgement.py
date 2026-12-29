@@ -20,7 +20,7 @@ RESULT = f"{LAB}InspectionResult"
 
 def spec():
     """The planned inspection module, its one verdict the side camera's."""
-    found = load(SPECS / "planned" / "inspection.yaml")
+    found = load(SPECS / "python" / "inspection.yaml")
     composite = found.composites["Inspection"].model_copy(update={"results": {"Passed": "CaptureSide.Passed"}})
     return found.model_copy(update={"composites": {**found.composites, "Inspection": composite}})
 

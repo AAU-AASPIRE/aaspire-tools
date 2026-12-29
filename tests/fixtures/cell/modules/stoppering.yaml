@@ -1,117 +1,117 @@
 # Stoppering module. It began as a port of the ESP32-S3 module (StopperingModule.cpp: a piston on a
 # DC motor, a servo arm and a plunger); since 8 Oct 2026 it is built like the other modules of the
 # line: a linear axis that brings the head down onto the vial (a stepper motor with a limit switch,
-# moved to a position) and one small linear actuator that presses the stopper in.
+# moved to a position) and, until 22 Dec, a small linear actuator that pressed the stopper in. Since 19 Nov a servo arm
+# loads the stopper: the program then running on the Pi (a filling project with a servo, never committed;
+# boot file of 19 Nov) swung the arm out, brought the head down to 50 mm and up, and swung the arm back,
+# without the piston (a filling project has none). Taken over here on 10 Dec, with the piston still pressing.
+# Since 22 Dec 2026 (the user): load, move, insert, home. The servo arm loads the stopper from the magazine
+# (LoadStopper), the head moves down to the approach position (MoveAxis) and on to the press position,
+# pressing the stopper in (InsertStopper: a move that presses); no piston (the module has none in use).
 # Regenerate: python -m modgen
 module: Stoppering
 project: StopperingModule
 package: stoppering
 opcua_root: /Objects/Stoppering
-modbus: {host: 127.0.0.1, port: 1503, unit: 1, poll_ms: 10}   # 4diac/tools/module_sim.py
+modbus: {host: 127.0.0.1, port: 1503, unit: 1, poll_ms: 10}   # cell/sim/module_sim.py
 aas: {derived_from: StopperingModule}   # its AAS: of aas-model's Type AAS StopperingModule (asset type its class)
 
 targets:
   pc: {host: localhost, io: modbus}
-  pi: {host: 192.168.0.134, user: admin, io: gpio, board: pi5,
-       pwm_root: /hostsys/class/pwm}    # the stoppering Pi, a Raspberry Pi 5 (until 22 Oct the Pi 4 at .191)
+  pi: {host: 172.20.100.155, user: admin, io: gpio, board: pi5,
+       pwm_root: /hostsys/class/pwm}   # stoppering-module on the lab network (172.20.100.x; its name once the router resolves it)
 
 equipment:
   LinearAxis:
-    kind: LinearAxis
-    description: Lift of the stoppering head, a stepper motor through a step and direction driver, with a limit switch at the top (home)
-    # As the filling module's axis (the same linear stage): a TB6600 driver, its PUL+, DIR+ and ENA+
-    # straight to the Pi's pins, PUL-, DIR- and ENA- on GND (no level converter needed).
-    inputs:
-      # As the filling module's since 13 Nov: a normally closed limit switch at the other end of the
-      # stage, between the line and GND, opening when pressed (the pull-up pulls the line high at home;
-      # a broken wire reads as home too).
-      AtHome: {modbus: d0, gpio: {line: 23, bias: pull_up}}        # Pi pin 16
+    use: LinearAxis              # components/LinearAxis.yaml: its IO, position and simulation, and Home and MoveAxis
+    with: {Carries: Lift of the stoppering head}
+    location: {x: 300.0}           # the head at home, over the press point
+  Arm:
+    kind: StopperArm
+    description: Servo arm that takes a stopper from the magazine to the head, a hobby servo on a 50 Hz PWM channel (0 degrees back, 180 out under the head)
     outputs:
-      # ENA+ high switches the TB6600 off: the motor is on while the line is low.
-      Enable: {modbus: c0, gpio: {line: 17, active_low: true}}     # Pi pin 11
-      # Pi pin 13, DIR, inverted since 13 Nov as the filling module's: Up (homing) and Down name the way
-      # towards and away from the switch, now at the other end of the stage.
-      Down:   {modbus: c1, gpio: {line: 27, active_low: true}}
-      # PUL: PWM0 on GPIO18 (Pi pin 12), one step per period (1 kHz); 50 % duty while it moves.
-      Step:   {type: LREAL, modbus: h0, pwm: {channel: 0, period_ns: 1000000}, gain: 655.35,
-               minimum: 0, maximum: 100, unit: "%"}
+      # PWM1 as a Pi 4 numbers it, GPIO19 (Pi pin 35; the Pi 5's channel 3: pwm[0:3:20000000], as the students'
+      # program of 14 Dec drives it). A pulse of 0.5 ms at 0 degrees to 2.5 ms at 180 (a hobby servo's usual
+      # range) of the 20 ms period: raw = 1638.4 + angle * 36.408 of 65535; assumed until the arm is checked.
+      Angle: {type: LREAL, modbus: h1, pwm: {channel: 1, period_ns: 20000000}, gain: 36.408, bias: 1638.4,
+              minimum: 0, maximum: 180, unit: deg}
     commands:
-      Stop: {}
-      Up:   {Enable: true, Step: 50}
-      Down: {Enable: true, Down: true, Step: 50}
-    # As the filling module's axis: the speed and the travel are assumed until it is measured.
-    position: {unit: mm, speed: 20.0, increase: Down, decrease: Up, home: AtHome, minimum: 0.0, maximum: 60.0}
-    location: {y: 60.0, z: 100.0, rx: 180.0}   # the head at home, over the transfer point; Z down the stroke
-    sim: {stepper: {step: Step, direction: Down, enable: Enable, speed: 20.0, travel: 60.0, start: 15.0,
-                    switches: {AtHome: 0.0}}}
-  Piston:
-    kind: StopperingPiston
-    description: Small linear actuator that presses the stopper in, through an L298N (IN1 retract, IN2 extend); no sensors
-    outputs:
-      Retract: {modbus: c2, gpio: 5}                               # pin 29, IN1
-      Extend:  {modbus: c3, gpio: 6}                               # pin 31, IN2
-    commands:
-      Stop: {}
-      Extend: [Extend]
-      Retract: [Retract]
-      # Back in and off: what ends a press, also one that is cut short. The stroke times are
-      # placeholders until the actuator is measured.
-      Back: [{Retract: true, for: 3s}, {}]
-    sim: {axis: {forward: Extend, backward: Retract, travel_s: 3.0, start: 0.0}}
+      Detach: {}                 # no pulses: the servo holds nothing
+      Turn: {Angle: Arg}
+      Back: {Angle: 0.0}
+      # Out to the magazine's stopper and back under the head, 2.5 s each way (the students' program of 14 Dec).
+      Load: [{Angle: 180.0, for: 2500ms}, {Angle: 0.0}]
 
 skills:
-  Home:
-    description: Head up to the limit switch; from there its position is known
-    equipment: LinearAxis
-    command: Up
-    postcondition: AtHome
-    timeout: 8s
-  MoveAxis:
-    description: Head to Position, measured down from the limit switch; the direction follows from where it is
+  LoadStopper:
+    description: Take a stopper from the magazine to the head with the servo arm, out and back (open loop, by time)
+    equipment: Arm
+    command: Load
+    stop: Back
+    after: 5.0
+    # The arm swings under the head: only with the head up, which stays up meanwhile.
+    capability:
+      precondition: {LinearAxis.Position: "= 0.0"}
+      invariant: {LinearAxis.Position: unchanged}
+  InsertStopper:
+    # A MoveAxis that presses (the vocabulary: InsertStopper is a MoveAxis realizing Pressing): from the approach
+    # position down to the press position, where the head has pushed the stopper into the container. Its force
+    # and precision are the stage's (an open-loop stepper at 12.5 mm/s): neither measured yet.
+    description: Head from the approach position down to Position, pressing the stopper into the container
     equipment: LinearAxis
     move_to: Position
     parameters:
-      Position: {unit: mm, minimum: 0.0, maximum: 60.0, default: 0.0, meaning: Position, description: Where to move to}
-    timeout: 8s
-  PressStopper:
-    description: Press the stopper in, the piston out for the stroke and back in (open loop, by time)
-    equipment: Piston
-    command: Extend
-    stop: Back
-    after: 3.0
-    # What holds on this module of the Pressing it realizes (the vocabulary says the rest): the
-    # piston presses with the head down on the vial, a placeholder until the module is measured,
-    # and the head stays put meanwhile.
+      Position: {unit: mm, minimum: 0.0, maximum: 60.0, default: 50.0, meaning: PressPosition, description: How far down the stopper is pressed}
+    timeout: 30s
     capability:
-      values: {PressPosition: {value: 40.0, unit: mm}}
-      precondition: {LinearAxis.Position: "= PressPosition"}
+      values: {ApproachPosition: {value: 40.0, unit: mm}}
+      # It starts with a stopper under the head, uses it up and leaves the head down where it pressed.
+      precondition: {LinearAxis.Position: "= ApproachPosition", Arm.StopperLoaded: "= true"}
+      postcondition: {LinearAxis.Position: "= Position", Arm.StopperLoaded: "= false"}
+  TurnArm:
+    description: Arm to Angle and wait Settle seconds for it to get there (open loop, a servo reports nothing); it holds the angle afterwards
+    equipment: Arm
+    command: Turn
+    arg: Angle
+    stop: Turn                   # keeps the angle (and its pulses) when the skill ends
+    after: Settle
+    parameters:
+      Angle: {unit: deg, minimum: 0.0, maximum: 180.0, default: 0.0, description: Where to turn the arm to}
+      Settle: {unit: s, minimum: 0.0, maximum: 20.0, default: 1.0, description: How long the turn may take}
+    timeout: 25s
+    # The arm swings under the head: only with the head up, which stays up meanwhile.
+    capability:
+      precondition: {LinearAxis.Position: "= 0.0"}
       invariant: {LinearAxis.Position: unchanged}
-  RetractPiston:
-    description: Piston back in for the stroke (open loop); for a piston left out by an abort
-    equipment: Piston
-    command: Retract
-    after: 3.0
 
 composites:
   Stoppering:
-    description: Head down onto the vial, press the stopper in, head up again
-    # The working position is the module's: a constant of the step, changed by reconfiguration.
-    execute: [{MoveAxis: {Position: 40.0}, as: HeadDown}, PressStopper, Home]    # up again by homing
+    description: Load a stopper from the magazine, head down to the approach position, insert the stopper, head up again
+    # As the user put it (22 Dec 2026): load, move, insert, home. The approach (40 mm) and press (50 mm, where the
+    # program of 19 Nov brought the head down) positions are placeholders until the module is measured: constants
+    # of the steps, changed by reconfiguration.
+    execute:
+      - LoadStopper
+      - {MoveAxis: {Position: 40.0}, as: Approach}
+      - {InsertStopper: {Position: 50.0}}
+      - Home                     # up again by homing
     stop: [Home]
 
 procedures:
-  Resetting: [RetractPiston, Home]     # the piston in before the head moves
+  # The head up before the arm turns.
+  Resetting: [Home, {TurnArm: {Angle: 0.0, Settle: 2.5}, as: ArmBack}]
   Stopping: [Home]
 
-# Where things are (ARSO 0.12, docs/locations-and-layout.md): poses in the module's frame, its origin
-# at the middle of the module's front at the height of the planar table, Y out of the front towards
-# the table, Z up; mm and degrees. The module's front is at the table's edge in the line, so a shuttle
-# that serves it stands half its width (60 mm) in front of it. Placeholders until the module is
-# measured; the transfer point's RZ turns the shuttle as the simulated table's dock of this module
-# does (planar-controller/tests/line_scenario.py).
+# Where things are (ARSO 0.12, docs/locations-and-layout.md): poses in the module's frame, which its base
+# is and which turns with the module: the origin at its back right corner (seen from the module towards
+# the table), X towards the table, Y to its left, Z up, at the height of the planar table; mm and degrees.
+# Its points are translations from the base, in the same orientation, so they stay as they are wherever
+# the module is plugged in: only the base moves and turns (since 15 Dec 2026). The module is one flyway
+# (240 mm) deep and wide with its front at the table's edge, so its front's middle is at X 240, Y 120.
+# Its one point is where it works on the product, over the shuttle that serves it (the shuttle's turn is
+# the planner's). Placeholders until the module is measured.
 points:
-  Transfer: {meaning: TransferPoint, location: {y: 60.0, rz: -90.0}, description: Where a shuttle stands with the vial under the head}
-  Press: {meaning: ProcessingPoint, location: {y: 60.0, z: 60.0}, description: The head on the stopper at the press position (40 mm down)}
+  Press: {meaning: ProcessingPoint, location: {x: 300.0, y: 120.0, z: 50.0}, description: The head on the stopper at the press position (50 mm down)}
 
 # What the module offers (see filling.yaml): illustrative values, as the vial stoppering module of
 # the process planner's pharma example, until the module is measured.

@@ -204,24 +204,24 @@ def test_a_skill_is_its_commands(stoppering, stoppering_all):
     assert names(at(stoppering_, "Abort")) == ["InterfaceReference", "Abort"]
     # The steps are a flow in the planner's elements: identifier, kind, name and order, then the skill.
     steps = children(at(stoppering_, "Start", "Steps"))
-    assert [s["idShort"] for s in steps] == ["Step_0000", "Step_0001", "Step_0002"]
+    assert [s["idShort"] for s in steps] == ["Step_0000", "Step_0001", "Step_0002", "Step_0003"]
     assert [(at(s, "NodeId")["value"], at(s, "Kind")["value"], at(s, "Order")["value"]) for s in steps] == \
-        [("HeadDown", "step", "0"), ("PressStopper", "step", "1"), ("Home", "step", "2")]
-    assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in steps] == ["MoveAxis", "PressStopper", "Home"]
+        [("LoadStopper", "step", "0"), ("Approach", "step", "1"), ("InsertStopper", "step", "2"), ("Home", "step", "3")]
+    assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in steps] == ["LoadStopper", "MoveAxis", "InsertStopper", "Home"]
     # A step's bindings say what its skill's inputs are handed: here a constant, as it was bound.
-    assert names(steps[0]) == ["NodeId", "Kind", "Name", "Order", "Skill", "Bindings"]
-    bound = at(steps[0], "Bindings", "Binding_0000")
+    assert names(steps[1]) == ["NodeId", "Kind", "Name", "Order", "Skill", "Bindings"]
+    bound = at(steps[1], "Bindings", "Binding_0000")
     assert at(bound, "Name")["value"] == "Position" and float(at(bound, "Value")["value"]) == 40.0
     assert resolve(envs, at(bound, "InputReference")["value"])["idShort"] == "Position"
-    assert names(steps[1]) == ["NodeId", "Kind", "Name", "Order", "Skill"]
+    assert names(steps[0]) == ["NodeId", "Kind", "Name", "Order", "Skill"]
     # What a step is called in the program is its meaning: its state is the data point named from there.
     PS = f"{BASE}/ProductionSequence"
     assert ids(at(stoppering_, "Start", "Steps")) == [f"{PS}/Steps/1/0"]
-    assert ids(steps[0]) == [f"{PS}/Step/1/0", f"{BASE}/skills/Stoppering/Execute/HeadDown"]
+    assert ids(steps[0]) == [f"{PS}/Step/1/0", f"{BASE}/skills/Stoppering/Execute/LoadStopper"]
     assert ids(at(steps[0], "Kind")) == [f"{PS}/Kind/1/0"]
     data = fields(stoppering_all["StopperingModule"])
-    assert ids(data["Stoppering_Execute_HeadDown_State"]) == [RECORD_FIELD, f"{BASE}/skills/Stoppering/Execute/HeadDown/State"]
-    assert data["Stoppering_Execute_HeadDown_State"]["series"] == "State/Stoppering"           # the skill's run
+    assert ids(data["Stoppering_Execute_LoadStopper_State"]) == [RECORD_FIELD, f"{BASE}/skills/Stoppering/Execute/LoadStopper/State"]
+    assert data["Stoppering_Execute_LoadStopper_State"]["series"] == "State/Stoppering"           # the skill's run
     assert [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in children(at(stoppering_, "Stop", "Steps"))] == ["Home"]
 
 
@@ -244,7 +244,7 @@ def test_an_offered_skill_says_how_long_it_is_expected_to_take_where_its_spec_do
 
 def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     spec, _ = stoppering
-    assert list(stoppering_all) == ["StopperingModule", "StopperingLinearAxis", "StopperingPiston"]
+    assert list(stoppering_all) == ["StopperingModule", "StopperingLinearAxis", "StopperingArm"]
     axis = stoppering_all["StopperingLinearAxis"]
     shell = axis["assetAdministrationShells"][0]
     # What kind of component it is, every axis shares; which one it is, is its own.
@@ -253,7 +253,7 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     # Beside its capabilities and skills, the states of its capabilities' terms are declared in it (Knowledge) and observed (the mapping).
     assert sorted(s["idShort"] for s in axis["submodels"]) == ["AssetInterfacesMappingConfiguration", "CapabilityDescription", "Skills", "Variables"]
     assert names(submodel(axis, "Variables")) == ["Knowledge"]
-    assert names(submodel(axis, "Skills")) == ["Home", "MoveAxis", "Errors"]
+    assert names(submodel(axis, "Skills")) == ["Home", "MoveAxis", "InsertStopper", "Errors"]
     move, decl = at(submodel(axis, "Skills"), "MoveAxis"), spec.skills["MoveAxis"]
     assert ids(move) == [f"{BASE}/skill", f"{BASE}/skill/Primitive", f"{BASE}/skills/MoveAxis"] and "Steps" not in names(at(move, "Start"))
     # The module carries the skill out: the command's action is in the module's interface.
@@ -292,16 +292,16 @@ def test_a_primitive_is_in_the_aas_of_its_component(stoppering, stoppering_all):
     observed = at(submodel(axis, "AssetInterfacesMappingConfiguration"), "MappingConfigurations")
     assert "LinearAxis_Homed" in json.dumps(observed) and "LinearAxis_Moving" in json.dumps(observed)
     # ARSO 0.15: a Timeout where its Postcondition ends it, a Duration where a time does, each a Value in seconds (or a Formula).
-    assert at(move, "Timeout", "Value")["value"] == "8.0" and "Duration" not in names(move)
-    press = at(submodel(stoppering_all["StopperingPiston"], "Skills"), "PressStopper")
-    assert at(press, "Duration", "Value")["value"] == "3.0" and "Timeout" not in names(press)
-    assert at(press, "Duration")["semanticId"]["keys"][0]["value"] == f"{BASE}/execution/Duration/1/0"
+    assert at(move, "Timeout", "Value")["value"] == "30.0" and "Duration" not in names(move)
+    load_ = at(submodel(stoppering_all["StopperingArm"], "Skills"), "LoadStopper")
+    assert at(load_, "Duration", "Value")["value"] == "5.0" and "Timeout" not in names(load_)
+    assert at(load_, "Duration")["semanticId"]["keys"][0]["value"] == f"{BASE}/execution/Duration/1/0"
     # The module lists its components as its parts, each found by its asset id, then its points of
     # interest, which have none (ARSO 0.12).
     nodes = children(at(submodel(stoppering_all["StopperingModule"], "HierarchicalStructures"), "EntryNode"))
     assert [(n["idShort"], n["entityType"], n.get("globalAssetId")) for n in nodes] == [
         ("LinearAxis", "SelfManagedEntity", f"{BASE}/aas/StopperingLinearAxis"),
-        ("Piston", "SelfManagedEntity", f"{BASE}/aas/StopperingPiston")]          # its points are coordinates
+        ("Arm", "SelfManagedEntity", f"{BASE}/aas/StopperingArm")]          # its points are coordinates
 
 
 def test_a_step_is_connected_to_the_variables_of_its_command():
@@ -456,9 +456,9 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
     ran = {c: [resolve(envs, at(s, "Skill")["value"])["idShort"] for s in children(at(skills, c, "Start", "Steps"))]
            for c in ("Reset", "Stop")}
     assert ran == {"Reset": [s.skill for s in spec.procedures["Resetting"]], "Stop": [s.skill for s in spec.procedures["Stopping"]]}
-    assert ran == {"Reset": ["RetractPiston", "Home"], "Stop": ["Home"]}
+    assert ran == {"Reset": ["Home", "TurnArm"], "Stop": ["Home"]}
     assert "Steps" not in names(at(skills, "Start", "Start"))
-    assert ids(children(at(skills, "Reset", "Start", "Steps"))[0])[1] == f"{BASE}/procedures/Resetting/RetractPiston"
+    assert ids(children(at(skills, "Reset", "Start", "Steps"))[0])[1] == f"{BASE}/procedures/Resetting/Home"
     # A skill of the module cannot be called like one of its own commands.
     data = read_spec(SPECS / "stoppering.yaml")
     data["composites"]["Stop"] = data["composites"].pop("Stoppering")
@@ -467,13 +467,13 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
         profiles.describe(ModuleSpec.model_validate(data), "pi")
     # Its state and its occupation are data points, as are the states of those steps.
     data = fields(env)
-    assert {"PackMLState", "PackMLMode", "OccupationState", "Procedure_Resetting_RetractPiston_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
+    assert {"PackMLState", "PackMLMode", "OccupationState", "Procedure_Resetting_ArmBack_State", "Procedure_Stopping_Home_ErrorID"} <= set(data)
     assert {data["PackMLState"]["series"], data["Procedure_Stopping_Home_ErrorID"]["series"]} == {"State/Module", "State/Procedures"}
     assert data["PackMLMode"]["series"] == "State/Module"
     values = expected_values(spec, expected(spec, "pi"))
-    assert values["Resetting.RetractPiston.UaPath"].strip('"') == "/Procedures/Resetting/RetractPiston"
-    instance = at(record(spec), "Instances", "Resetting_RetractPiston")
-    assert resolve(env, at(instance, "Skill")["value"]) is children(at(skills, "Reset", "Start", "Steps"))[0]
+    assert values["Resetting.ArmBack.UaPath"].strip('"') == "/Procedures/Resetting/ArmBack"
+    instance = at(record(spec), "Instances", "Resetting_ArmBack")
+    assert resolve(env, at(instance, "Skill")["value"]) is children(at(skills, "Reset", "Start", "Steps"))[1]
 
 
 IDTA_CAPABILITY = "https://admin-shell.io/idta/CapabilityDescription"
@@ -634,7 +634,7 @@ def test_the_aimc_maps_every_action_and_property_onto_an_element(stoppering_all)
     # A parameter, result or state is a field of its series; an action is invoked by the Operation of
     # its command, in the module's AAS or in a component's.
     assert fed["MoveAxis_Parameter_Position"][0]["idShort"] == "MoveAxis_Parameter_Position"
-    assert fed["Stoppering_Execute_HeadDown_Parameter_Position"][0]["idShort"] == "Stoppering_Execute_HeadDown_Parameter_Position"
+    assert fed["Stoppering_Execute_Approach_Parameter_Position"][0]["idShort"] == "Stoppering_Execute_Approach_Parameter_Position"
     axis = at(submodel(stoppering_all["StopperingLinearAxis"], "Skills"), "MoveAxis")
     assert invoked["MoveAxis_Stop"][0] is at(axis, "Stop", "Stop")
     assert invoked["Module_Reset"][0] is at(submodel(env, "Skills"), "Reset", "Start", "Start")
@@ -770,7 +770,7 @@ def test_a_module_and_its_components_break_no_restriction_of_arso(stoppering_all
         report = check(env, blueprint)
         assert report.errors == [], (name, report.lines()[:20])
     # A component is asked for less than a module: its skills.
-    assert check(stoppering_all["StopperingPiston"], blueprint).classes["StopperingPiston"] == ["ComponentAAS"]
+    assert check(stoppering_all["StopperingArm"], blueprint).classes["StopperingArm"] == ["ComponentAAS"]
     assert check(stoppering_all["StopperingModule"], blueprint).classes["StopperingModule"] == ["ResourceAAS"]
 
 

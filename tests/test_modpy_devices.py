@@ -26,9 +26,10 @@ class Controller:
 
     def __init__(self, seconds: float = 0.1, fails: dict | None = None):
         self.vars = {"AAS_JOB": "0", "AAS_START": "FALSE", "AAS_READY": "FALSE", "AAS_BUSY": "FALSE",
-                     "AAS_DONE": "FALSE", "AAS_JOB_DONE": "0", "AAS_ERROR": "FALSE", "AAS_ERROR_CODE": "0"}
+                     "AAS_DONE": "FALSE", "AAS_JOB_DONE": "0", "AAS_ERROR": "FALSE", "AAS_ERROR_CODE": "0", "AAS_SLOT": "0"}
         self.seconds, self.fails = seconds, fails or {}
         self.jobs: list[int] = []
+        self.slots: list[int] = []               # the nest and slot each job was given
         self.writes: list[tuple[str, str]] = []
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -92,6 +93,7 @@ class Controller:
                 return
             job = int(self.get("AAS_JOB"))
             self.jobs.append(job)
+            self.slots.append(int(self.get("AAS_SLOT")))
             self.set(AAS_READY=False, AAS_BUSY=True, AAS_ERROR_CODE=0)
             time.sleep(self.seconds)
             if job in self.fails:
@@ -165,9 +167,9 @@ def test_the_loading_module_runs_its_robot_over_the_c3_bridge(controller):
         assert until(lambda: rt.module.state == M["Idle"])
         with rt.lock:
             assert rt.module.command("Start", "a") == (True, 0)
-            assert rt.offered["Loading"].start("a", {}) == (True, 0)
+            assert rt.offered["Loading"].start("a", {"Slot": 7.0, "Nest": 3.0}) == (True, 0)
         assert until(lambda: rt.offered["Loading"].state == S["Succeeded"])
-        assert controller.jobs == [1, 2, 3, 1]
+        assert controller.jobs == [1, 2, 3, 1] and controller.slots == [0, 307, 0, 0]
         assert points.sim.grippers["Gripper"].messages_sent == ["Open", "Close", "Open"]
         assert until(lambda: controller.get("AAS_START") == "FALSE")   # sent by the driver's thread
         starts = [(n, v) for n, v in controller.writes if n in ("AAS_JOB", "AAS_START")]

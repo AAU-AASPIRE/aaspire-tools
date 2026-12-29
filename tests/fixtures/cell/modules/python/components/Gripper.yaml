@@ -1,0 +1,43 @@
+# The electric gripper (Schunk) on each of the line's KUKAs, opened and closed over TCP by the ESP32 at
+# 172.20.100.167:9001, not by the robot program (15 Dec 2026). With it come GripperOpen and GripperClose.
+#
+# The ESP32 drives each gripper through optocouplers with a pair of pins, a line SET <pin> <0|1> each, the one
+# off before the other on (the students' gripper_interface.py; which gripper is on which robot seen in the lab,
+# 16 Dec 2026).
+description: An electric gripper opened and closed by the ESP32
+with:
+  OpenPin:              # the ESP32's pin that opens it
+  ClosePin:             # the pin that closes it
+
+equipment:
+  kind: Gripper
+  description: The robot's gripper, opened and closed by its ESP32 over TCP, not by the robot program
+  # An output sends its message when it turns on; an input is TRUE once its message was the last
+  # sent, answered and the gripper has had the time to move (the ESP32 answers each line).
+  inputs:
+    Opened: {var: Open}
+    Closed: {var: Close}
+  outputs:
+    Open: {var: Open}
+    Close: {var: Close}
+  commands:
+    Keep: {}                  # tells it nothing: a container held stays held when the module aborts
+    Open: [{Open: true}]
+    Close: [{Close: true}]
+  device: {tcp: {host: 172.20.100.167, port: 9001, messages: {Open: "SET $ClosePin 0\nSET $OpenPin 1\n", Close: "SET $OpenPin 0\nSET $ClosePin 1\n"}, settle: 0.5}}
+  # Live with --live Gripper (the user's go, 16 Dec 2026); simulated without it.
+  sim: {gripper: {seconds: 0.5}}
+
+skills:
+  GripperOpen:
+    description: The gripper open
+    equipment: $Item
+    command: Open
+    postcondition: Opened
+    timeout: 5s
+  GripperClose:
+    description: The gripper closed on the container
+    equipment: $Item
+    command: Close
+    postcondition: Closed
+    timeout: 5s

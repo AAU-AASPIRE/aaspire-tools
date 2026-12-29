@@ -17,60 +17,17 @@ targets:
 
 equipment:
   Robot:
-    kind: Robot
-    description: KUKA5 (KR4 R600) running AaspireReject, reached over the C3 Bridge; each skill is a job of the program
-    # The contract with the robot program (docs/demo-modules.md, 3.1), each point a global of
-    # AaspireVars.dat. The module sets Job with Start off, then Start; the robot answers Busy, then
-    # Done with JobDone (the job's number); the module drops Start and the robot clears Done and JobDone.
-    inputs:
-      Ready:     {var: AAS_READY}                 # the program waits for a job, and the robot may move
-      Busy:      {var: AAS_BUSY}                  # a job runs
-      Done:      {var: AAS_DONE}                  # the job ended well
-      JobDone:   {type: LREAL, var: AAS_JOB_DONE}    # which job ended with Done; 0 none
-      Error:     {var: AAS_ERROR}                 # the job failed, with ErrorCode
-      ErrorCode: {type: LREAL, var: AAS_ERROR_CODE}  # 1 no such job, 90 its points are not taught
-    outputs:
-      Job:   {type: LREAL, var: AAS_JOB, minimum: 0, maximum: 99}
-      Start: {var: AAS_START}
-    # A job: its number for 200 ms with Start off, so that the robot sees Start rise, then Start.
+    use: KukaRobot               # components/KukaRobot.yaml: its contract, and Home, TestMove and AwaitJob
+    with: {Robot: KUKA5 (KR4 R600), Program: AaspireReject, Host: 172.20.100.16, Port: 7000}
     commands:
-      Stop: {}
-      Await: {}
-      Home:      [{Job: 1, for: 200ms}, {Job: 1, Start: true}]
       PickReject: [{Job: 2, for: 200ms}, {Job: 2, Start: true}]
       CarryToBin: [{Job: 3, for: 200ms}, {Job: 3, Start: true}]
-    device: {c3bridge: {host: 172.20.100.16, port: 7000}}
-    # Seconds per job (modpy's SimPoints).
-    sim: {robot: {seconds: {1: 2.0, 2: 3.0, 3: 2.0}}}
+    sim: {robot: {seconds: {3: 2.0}}}
   Gripper:
-    kind: Gripper
-    description: The robot's gripper, opened and closed by its ESP32 over TCP, not by the robot program
-    # An output sends its message when it turns on; an input is TRUE once its message was the last
-    # sent and the gripper has had the time to move (the ESP32 answers nothing).
-    inputs:
-      Opened: {var: Open}
-      Closed: {var: Close}
-    outputs:
-      Open: {var: Open}
-      Close: {var: Close}
-    commands:
-      Keep: {}                  # tells it nothing: a container held stays held when the module aborts
-      Open: [{Open: true}]
-      Close: [{Close: true}]
-    # The ESP32 that serves TCP on the line is 172.20.100.167:9001; which robot's gripper it is and
-    # what it is sent are to be confirmed, so the gripper is simulated until then:
-    # device: {tcp: {host: 172.20.100.167, port: 9001, messages: {Open: "?", Close: "?"}, settle: 0.5}}
-    sim: {gripper: {seconds: 0.5}}
+    use: Gripper                 # components/Gripper.yaml: GripperOpen and GripperClose
+    with: {OpenPin: 2, ClosePin: 11}      # gripper 1
 
 skills:
-  Home:
-    description: The robot up and to its home pose (job 1)
-    equipment: Robot
-    command: Home
-    precondition: Ready AND NOT Busy
-    postcondition: Done AND JobDone = 1
-    invariant: NOT Error
-    timeout: 60s
   PickReject:
     description: The open gripper around the rejected container on the shuttle at the pick point, for GripperClose to take it (job 2)
     equipment: Robot
@@ -87,24 +44,6 @@ skills:
     postcondition: Done AND JobDone = 3
     invariant: NOT Error
     timeout: 60s
-  GripperOpen:
-    description: The gripper open
-    equipment: Gripper
-    command: Open
-    postcondition: Opened
-    timeout: 5s
-  GripperClose:
-    description: The gripper closed on the container
-    equipment: Gripper
-    command: Close
-    postcondition: Closed
-    timeout: 5s
-  AwaitJob:
-    description: Wait until the robot has ended the job it runs; a module stopped during a job lets the robot finish it
-    equipment: Robot
-    command: Await
-    postcondition: NOT Busy
-    timeout: 120s
 
 composites:
   Rejecting:
@@ -119,10 +58,17 @@ procedures:
 # finish it (AwaitJob): as long as that may take.
 stop_timeout: 120s
 
-# Where the robot picks the container from a shuttle, from the module's base, which is the robot's base
-# (its $ROBROOT). A placeholder until KUKA5 stands at the table.
+# Where the robot picks the container from a shuttle, from the module's base: the back right corner of its square in
+# the table's top right corner, between N3 and E4, X along the table (deploy/places.yaml; KUKA5 stands inside the square,
+# the user, 23 Dec): over the middle of the corner's flyway. Not measured yet.
 points:
-  Pick: {meaning: PickPoint, location: {x: 360.0, y: 120.0}, description: Where the robot picks a rejected container from a shuttle}
+  Pick: {meaning: PickPoint, location: {x: 360.0, y: -120.0}, description: Where the robot picks a rejected container from a shuttle}
 
-# No capability a product can require: a container comes here only when it was rejected (the
-# vocabulary's Rejecting; the planner sends rejects here).
+# Where a container ends that did not pass (its inspection, its fill): the agents carry it here instead of to
+# the unloading module.
+capabilities:
+  Rejecting:
+    description: Take a rejected container off its shuttle and drop it into the reject bin
+    properties:
+      ContainerType: {values: [vial, syringe, cartridge]}
+      GraspDiameter: {minimum: 6.0, maximum: 30.0, unit: mm}

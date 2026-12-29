@@ -9,10 +9,11 @@ from modgen import load
 from modplan.vocabulary import LAB, PPRL, Vocabulary, local
 
 from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
-# Primitives that serve no capability: RetractPiston draws the piston in after an abort; AwaitJob
+# Primitives that serve no capability: TestMove is a bring-up test of a robot, ArmFailure and
+# SetFailureRate make the inspection reject a vial; AwaitJob
 # waits for a robot's job to end; a robot's carrying job, since its Positioning is the job's before it
 # (a component realizes a capability through one skill).
-SERVING_NONE = {"RetractPiston", "AwaitJob", "PlaceOnShuttle", "PlaceInTray", "CarryToBin"}
+SERVING_NONE = {"TestMove", "ArmFailure", "SetFailureRate", "AwaitJob", "PlaceOnShuttle", "PlaceInTray", "CarryToBin"}
 
 
 @pytest.fixture(scope="module")
@@ -20,7 +21,7 @@ def vocabulary() -> Vocabulary:
     return Vocabulary()
 
 
-@pytest.mark.parametrize("spec", ["filling.yaml", "stoppering.yaml", "capping.yaml", "planned/inspection.yaml",
+@pytest.mark.parametrize("spec", ["filling.yaml", "stoppering.yaml", "capping.yaml", "python/inspection.yaml",
                                   "python/loading.yaml", "python/unloading.yaml", "python/rejecting.yaml"])
 def test_every_primitive_realizes_a_capability_of_its_component(vocabulary, spec):
     for name in load(SPECS / spec).skills:

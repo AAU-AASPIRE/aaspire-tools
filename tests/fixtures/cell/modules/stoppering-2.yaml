@@ -1,0 +1,21 @@
+# The second stoppering module (11 Dec 2026; until then this Pi was the second filling module's,
+# filling-2.yaml): the same module as stoppering.yaml with a name, an OPC UA root, a simulator port and a Pi
+# of its own, so only what differs is written here. It keeps the package `stoppering`: its blocks are the
+# first module's, already in FORTE, so it needs no build of its own. Its positions and its servo's range are
+# the first module's until measured.
+# Regenerate: python -m modgen
+like: stoppering
+module: Stoppering2
+project: Stoppering2Module
+opcua_root: /Objects/Stoppering2
+modbus: {port: 1508}   # cell/sim/module_sim.py
+
+targets:
+  pi: {host: 172.20.100.153}   # stoppering-module-2 on the lab network (172.20.100.x; its name once the router resolves it)
+
+equipment:
+  LinearAxis:
+    outputs:
+      # Pi pin 13, DIR, not inverted, unlike the other modules: homed at the bench on 22 Dec 2026, where the
+      # inverted line drove the head down, away from the switch. Up (homing) drives it low, Down high.
+      Down: {gpio: {active_low: false}}

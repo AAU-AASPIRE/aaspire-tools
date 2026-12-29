@@ -1,5 +1,6 @@
 """The tools' tests. The tools depend on no line and no HMI (a line and the HMI depend on the tools):
-module specs come from ``fixtures/cell`` (copies of the aseptic line's, 30 Nov 2026), generated into a
+module specs come from ``fixtures/cell`` (copies of the aseptic line's, kept up to date with
+``python tests/fixtures/refresh.py``; test_fixtures.py says when they are behind), generated into a
 folder of their own; tests that need a whole line (its examples, its module simulator) or the HMI's
 simulator run only when one is there (``$AASPIRE_LINE`` / ``$AASPIRE_HMI``, else the repository beside
 this one) and are skipped otherwise, so a line's or the HMI's CI can run them against itself. The

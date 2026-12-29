@@ -308,7 +308,7 @@ def test_modsync_registers_the_module_it_describes(service, aas_server, tmp_path
     assert f"registration: registered StopperingModule at {url}" in capsys.readouterr().out
     # The module and, with it, the components whose skills it carries out.
     assert sorted(r["id_short"] for r in registry.registrations()) == [
-        "StopperingLinearAxis", "StopperingModule", "StopperingPiston"]
+        "StopperingArm", "StopperingLinearAxis", "StopperingModule"]
     assert aas_server.calls[-2:] == ["POST shells", "PUT thumbnail"]
     assert aas_server.thumbnails[next(r["id"] for r in registry.registrations() if r["id_short"] == "StopperingModule")].startswith(b"<svg")
 

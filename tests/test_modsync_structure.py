@@ -99,11 +99,11 @@ def test_a_primitive_the_module_does_not_offer_is_read_from_its_type_file():
 
 def test_values_are_the_ones_the_module_runs_with():
     spec = load(SPECS / "stoppering.yaml")
-    step = spec.composites["Stoppering"].execute[0]
+    step = spec.composites["Stoppering"].execute[1]
     assert step.skill == "MoveAxis" and step.bind
     # A constant changed online shows; a limit that was never declared reads as the type's own.
     found = read(spec, {f"Stoppering.Execute.{step.name}.Position": "35.0"})
-    assert found["composites"]["Stoppering"]["execute"][0]["bind"]["Position"] == 35.0
+    assert found["composites"]["Stoppering"]["execute"][1]["bind"]["Position"] == 35.0
     data = read_spec(FILLING)
     data["composites"]["Settle"] = {"parameters": {"Rounds": {"minimum": 0.0, "default": 1.0}}, "execute": ["Tare"]}
     unlimited = ModuleSpec.model_validate(data)

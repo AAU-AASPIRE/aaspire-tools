@@ -37,19 +37,19 @@ def test_poses_compose_and_invert():
 def test_a_modules_coordinates_are_where_its_spec_says():
     envs = [model.build(p) for p in profiles.describe_all(load(SPECS / "filling.yaml"), "pi")]
     found = coordinates(envs[0])
-    assert list(found) == ["ModuleBase", "LinearAxisOrigin", "LinearAxis", "Transfer", "Fill"]
-    transfer = found["Transfer"]
-    assert transfer["semanticId"]["keys"][0]["value"] == f"{BASE}/variables/Coordinate/1/0"
-    assert transfer["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/TransferPoint"
-    assert at(transfer, "X")["semanticId"]["keys"][0]["value"] == "https://admin-shell.io/idta/cds/xframe/1"
-    assert {q["type"]: q["value"] for q in at(transfer, "Yaw")["qualifiers"]} == {"Unit": "deg"}
+    assert list(found) == ["ModuleBase", "LinearAxisOrigin", "LinearAxis", "Fill"]
+    fill = found["Fill"]
+    assert fill["semanticId"]["keys"][0]["value"] == f"{BASE}/variables/Coordinate/1/0"
+    assert fill["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/ProcessingPoint"
+    assert at(fill, "X")["semanticId"]["keys"][0]["value"] == "https://admin-shell.io/idta/cds/xframe/1"
+    assert {q["type"]: q["value"] for q in at(fill, "Yaw")["qualifiers"]} == {"Unit": "deg"}
     origin = found["LinearAxisOrigin"]
     assert origin["supplementalSemanticIds"][0]["keys"][0]["value"] == f"{BASE}/semantics/AxisOrigin"
     spec = load(SPECS / "filling.yaml")
-    point = spec.points["Transfer"].location
-    assert close(where(envs, "FillingModule", "Transfer").position, (point.x, point.y, point.z))
+    point = spec.points["Fill"].location
+    assert close(where(envs, "FillingModule", "Fill").position, (point.x, point.y, point.z))
     # Not placed yet: the module's base is the root of its own tree.
-    assert chain(envs, "FillingModule", "Transfer")[-1] == ("FillingModule", "ModuleBase")
+    assert chain(envs, "FillingModule", "Fill")[-1] == ("FillingModule", "ModuleBase")
     # The needle: its origin is fixed (Z down the stroke), the end effector follows the axis' position.
     needle = found["LinearAxis"]
     assert at(needle, "ZSource")["value"]["keys"][-1]["value"] == "LinearAxis_ActualPosition"
@@ -71,9 +71,9 @@ def test_a_module_put_on_the_table_reports_where_its_base_is():
     placed = place(envs[0], "ModuleBase", ("urn:t", "TableBase"), Location(x=240.0, y=720.0, rz=180.0))
     assert coordinates(envs[0])["ModuleBase"] != coordinates(placed)["ModuleBase"]          # a copy
     world = [table, placed]
-    pose = where(world, "FillingModule", "Transfer")                       # the module turned to face in
-    assert close(pose.position, (240.0, 660.0, 0.0)) and math.isclose(abs(pose.heading), 0.0, abs_tol=1e-6)
-    assert close(relative(world, ("T", "TableBase"), ("FillingModule", "Transfer")).position, pose.position)
+    pose = where(world, "FillingModule", "Fill")                       # the module turned to face in
+    assert close(pose.position, (-60.0, 600.0, 60.0)) and math.isclose(abs(pose.heading), 180.0, abs_tol=1e-6)
+    assert close(relative(world, ("T", "TableBase"), ("FillingModule", "Fill")).position, pose.position)
     with pytest.raises(KeyError):
         where(world, "FillingModule", "Nowhere")
 

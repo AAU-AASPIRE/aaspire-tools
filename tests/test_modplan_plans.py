@@ -13,7 +13,8 @@ the four modules of the line they do not differ: where both exist (Dispensing: `
 ContentVolume) they give the same time, so every plan and timing is as recorded.
 
 **What changed since.** Filling no longer needs an empty container (27 Dec 2026, plan D91): from 1 mL it is planned to the 2 mL asked for,
-where it was refused before.
+where it was refused before. Stoppering loads a stopper with its arm and presses it in with the axis (22 Dec; here since 29 Dec), where a
+piston pressed it: the plan has the arm's step, before the head is lowered.
 """
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ CASES = {
     "stoppering": [("Stoppering", {}, ())],
     "capping": [("Capping", {}, ())],
 }
-CASES["filling-2"] = CASES["filling"]
+CASES["stoppering-2"] = CASES["stoppering"]
 
 EXPECTED = {'filling': {'plans': [('plan',
                         [('Positioning', {'Position': 40.0}, []),
@@ -109,59 +110,14 @@ EXPECTED = {'filling': {'plans': [('plan',
                          "along=()), Planned(capability='Crimping', args={'Duration': 1.5}, along=()), Planned(capability='Referencing', "
                          'args={}, along=())])]',
              'checks': {'Capping': []}},
- 'stoppering': {'plans': [('plan', [('Positioning', {'Position': 40.0}, []), ('Pressing', {}, []), ('Referencing', {}, [])])],
+ 'stoppering': {'plans': [('plan', [('Feeding', {}, []), ('Positioning', {'Position': 40.0}, []), ('Pressing', {'Position': 50.0}, []),
+                                      ('Referencing', {}, [])])],
                 'reach': ([('Referencing', {})], None),
-                'discover': "[Discovered(capability='Stoppering', ranges={}, steps=[Planned(capability='Positioning', args={'Position': "
-                            "40.0}, along=()), Planned(capability='Pressing', args={}, along=()), Planned(capability='Referencing', "
-                            'args={}, along=())])]',
-                'checks': {'Stoppering': []}},
- 'filling-2': {'plans': [('plan',
-                          [('Positioning', {'Position': 40.0}, []),
-                           ('Dosing', {'FlowRate': 1.0, 'Volume': 2.0}, []),
-                           ('Referencing', {}, []),
-                           ('Weighing', {}, [])]),
-                         ('plan',
-                          [('Positioning', {'Position': 40.0}, []),
-                           ('Dosing', {'FlowRate': 1.0, 'Volume': 7.5}, []),
-                           ('Dosing', {'FlowRate': 1.0, 'Volume': 7.5}, []),
-                           ('Referencing', {}, []),
-                           ('Weighing', {}, [])]),
-                         ('plan',
-                          [('Positioning', {'Position': 40.0}, []),
-                           ('Dosing', {'FlowRate': 1.0, 'Volume': 0.5}, []),
-                           ('Referencing', {}, []),
-                           ('Weighing', {}, [])]),
-                         ('plan',
-                          [('Positioning', {'Position': 40.0}, []),
-                           ('Dosing', {'FlowRate': 1.0, 'Volume': 1.0}, []),
-                           ('Referencing', {}, []),
-                           ('Weighing', {}, [])]),
-                         ('no plan', 'Filling has no result Weight'),
-                         ('plan',
-                          [('Positioning', {'Position': 57.5}, []),
-                           ('Dosing', {'FlowRate': 0.396, 'Volume': 1.0}, [('Positioning', {'Position': 25.934}, [])]),
-                           ('Referencing', {}, []),
-                           ('Weighing', {}, [])]),
-                         ('plan',
-                          [('Positioning', {'Position': 57.5}, []),
-                           ('Dosing', {'FlowRate': 0.396, 'Volume': 1.0}, [('Positioning', {'Position': 25.934}, [])]),
-                           ('Referencing', {}, [])]),
-                         ('no plan',
-                          "Filling2Module has no way to BottomUpFilling with {'FillVolume': 0.25, 'InnerDiameter': 6.35, "
-                          "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': -2.0, 'MaxImmersion': 3.0}"),
-                         ('plan',
-                          [('Positioning', {'Position': 57.75}, []),
-                           ('Dosing', {'FlowRate': 0.396, 'Volume': 0.5}, [('Positioning', {'Position': 41.967}, [])]),
-                           ('Referencing', {}, [])]),
-                         ('no plan',
-                          "Filling2Module has no way to BottomUpFilling with {'FillVolume': 0.5, 'InnerDiameter': 6.35, "
-                          "'InnerBottomHeight': 11.0, 'RimHeight': 66.0, 'MinImmersion': 0.0, 'MaxImmersion': 1.0}")],
-               'reach': ([('Referencing', {}), ('Taring', {})],
-                      ('plan', [('Positioning', {'Position': 40.0}, []), ('Dosing', {'FlowRate': 1.0, 'Volume': 1.0}, []), ('Referencing', {}, []), ('Weighing', {}, [])])),
-               'discover': "[Discovered(capability='Filling', ranges={'FillVolume': (0.5, 10.0)}, steps=[Planned(capability='Positioning', "
-                           "args={'Position': 40.0}, along=()), Planned(capability='Dosing', args={'FlowRate': 1.0, 'Volume': 0.5}, "
-                           "along=()), Planned(capability='Referencing', args={}, along=())])]",
-               'checks': {'Filling': []}}}
+                'discover': "[Discovered(capability='Stoppering', ranges={}, steps=[Planned(capability='Feeding', args={}, along=()), "
+                            "Planned(capability='Positioning', args={'Position': 40.0}, along=()), Planned(capability='Pressing', "
+                            "args={'Position': 50.0}, along=()), Planned(capability='Referencing', args={}, along=())])]",
+                'checks': {'Stoppering': []}}}
+EXPECTED["stoppering-2"] = EXPECTED["stoppering"]                        # the same module twice
 
 
 @functools.cache

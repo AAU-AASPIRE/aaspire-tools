@@ -19,7 +19,7 @@ from modplan.execution import read as read_execution_model
 from aas_model.resource_template.resources import stock
 
 from modgen import SPECS                         # the fixture cell's specs (conftest)  # noqa: E402
-NAMES = ["filling", "capping", "stoppering", "filling-2"]
+NAMES = ["filling", "capping", "stoppering", "stoppering-2"]
 RELATIONS = {"Subjects", "ConditionSet", "EffectSet", "Duration"}
 
 
@@ -110,7 +110,7 @@ def test_the_custody_capabilities_of_the_shuttles_and_the_robots_validate_clean(
 
 def test_the_cli_writes_the_execution_model(tmp_path):
     assert main(["profile", str(SPECS / "stoppering.yaml"), "--out", str(tmp_path)]) == 0
-    text = (tmp_path / "StopperingPiston.json").read_text(encoding="utf-8")
+    text = (tmp_path / "StopperingArm.json").read_text(encoding="utf-8")
     assert "Subjects" in text and "ConditionSet" in text and "EffectSet" in text
     assert "PropertyConditionalType" not in text                      # no state in a ConstraintSet: no Pre, Post or Invariant of the old form
 
