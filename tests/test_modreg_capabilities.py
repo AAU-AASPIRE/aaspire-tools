@@ -180,11 +180,18 @@ def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capabil
     assert kinds[(scale, "Weight")] == "observed" and kinds[(scale, "Tared")] == "asserted"      # only effects change it
 
 
-def test_a_condition_on_a_state_no_item_publishes_is_refused():
+def test_a_condition_on_a_state_no_item_publishes_or_changes_is_refused():
     data = read_spec(SPECS / "filling.yaml")
-    data["skills"]["Dispensing"]["capability"]["precondition"] = {"Scale.Tared": "= true"}
-    with pytest.raises(ValueError, match="Scale publishes no Tared"):
+    data["skills"]["Dispensing"]["capability"]["precondition"] = {"Pump.Tared": "= true"}
+    with pytest.raises(ValueError, match="Pump publishes no Tared"):
         profiles.describe(ModuleSpec.model_validate(data), "pi")
+    # A state only a skill changes will do: the scale is tared, though nothing publishes it.
+    data["skills"]["Dispensing"]["capability"]["precondition"] = {"Scale.Tared": "= true"}
+    envs = [model.build(p) for p in profiles.describe_all(ModuleSpec.model_validate(data), "pi")]
+    dosing = read(merged(envs)).capability("CapabilityDescription/Pump/Dosing")
+    [tared] = [t for t in dosing.pre if t.property.endswith("/Tared")]
+    scale = next(a["id"] for env in envs for a in env["assetAdministrationShells"] if a["idShort"] == "FillingScale")
+    assert dosing.subjects[tared.subject.index].target == scale
     spec = load(SPECS / "filling.yaml")
     assert (state_point(spec, "LinearAxis", "Referenced"), state_point(spec, "Scale", "Weight"), state_point(spec, "Pump", "Volume")) == (
         "LinearAxis_Homed", "Scale_Weight", None)

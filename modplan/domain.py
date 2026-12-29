@@ -76,6 +76,8 @@ class Capability:
     after: Expression | None = None                                # how long it takes (seconds): the skill's Completion After
     stated: bool = False                                           # `after` is an explicit Duration, which wins over the rates (spec 5.7)
     cost: Expression | None = None                                 # what one execution costs (spec 5.8): kept, modplan plans for time and ignores it
+    # What it changes beside what its class is for (pressing a stopper in leaves the head down): an effect, no way to reach that.
+    aside: frozenset[Var] = frozenset()
 
     def __post_init__(self):
         for c in (*self.pre, *self.post, *self.invariant):
@@ -229,8 +231,8 @@ class Domain:
 
     def setting(self, var: Var) -> list[tuple[Capability, Constraint]]:
         """The actions whose Post sets ``var``: the specific ones (``= value``) first, then those set
-        to what they are given or add to it."""
-        found = [(cap, c) for cap in self.actions() for c in cap.post if c.var == var]
+        to what they are given or add to it. Not those that change it only beside what they are for."""
+        found = [(cap, c) for cap in self.actions() for c in cap.post if c.var == var and var not in cap.aside]
         order = {"=": 0, "given": 1, "+=": 2, "measured": 3}
         return sorted(found, key=lambda pair: order[pair[1].expression.op])
 

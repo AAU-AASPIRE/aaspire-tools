@@ -57,6 +57,14 @@ def state_point(spec: ModuleSpec, item: str, meant: str) -> str | None:
     return f"{item}_{meant}" if meant in eq.inputs else None
 
 
+def changed(spec: ModuleSpec, item: str) -> set[str]:
+    """The states (by meaning) that ``item``'s own primitives change, by what their capabilities do in the vocabulary: nothing
+    need publish them (a scale's Tared, an arm's StopperLoaded), the execution model keeps them as asserted."""
+    voc = vocabulary()
+    classes = {voc.realized(name) for name, decl in spec.skills.items() if decl.equipment == item} - {None}
+    return {s.prop for cls in classes for s in voc.constraints(cls) if s.kind == "Post"}
+
+
 def state_field(spec: ModuleSpec, item: str, meant: str) -> ModelReference | None:
     """The record field of ``state_point`` in the module's Variables, if the module publishes one."""
     point = state_point(spec, item, meant)
@@ -218,10 +226,11 @@ def component_capability(spec: ModuleSpec, item: str, skill: str, decl: Skill, c
         property ``<Item><meaning>`` with its data point; a property of the product is a state."""
         other, _, meant = about.rpartition(".")
         if other:
-            point = state_point(spec, other, meant)
-            if point is None:
-                raise ValueError(f"{spec.module}.{skill}: {other} publishes no {meant}, so {cls} cannot be about it")
-            box.state(f"{other}{meant}", meant, field_ref(spec, point, identity(spec)[1]), other)
+            field = state_field(spec, other, meant)
+            if field is None and meant not in changed(spec, other):
+                raise ValueError(f"{spec.module}.{skill}: {other} publishes no {meant} and no skill of it changes that, "
+                                 f"so {cls} cannot be about it")
+            box.state(f"{other}{meant}", meant, field, other)
             return f"{other}{meant}"
         if about not in box.properties and voc.product(about):
             box.state(about, about, None, UNIT)

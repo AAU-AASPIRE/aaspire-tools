@@ -130,7 +130,9 @@ def read(module: dict, components: list[dict], vocabulary: Vocabulary | None = N
                 path = f"{description['idShort']}/{capability_set['idShort']}/{container['idShort']}"
                 cap = _capability(container, component, spec, voc, _found(reading, path, aas), names, derived)
                 if cap is not None:
-                    caps[cap.name if cap.name not in caps else f"{component}{cap.name}"] = cap
+                    if cap.name in caps:         # another component's of the same name (an axis and an arm, both Positioning)
+                        cap.name = f"{component}{cap.name}"
+                    caps[cap.name] = cap
     domain = Domain(shell["idShort"], caps)
     reset = spec.procedures.get(RESET, [])
     domain.rest = domain.after([(step.skill, {k: v for k, v in step.bind.items() if not isinstance(v, str)}) for step in reset])
@@ -166,6 +168,9 @@ def _capability(container: dict, component: str | None, spec, voc: Vocabulary, f
     cap, meanings = head
     if found is not None:
         _Terms(cap, found, names, meanings, voc, derived or set()).read()
+        meant = {s.prop for s in voc.constraints(cap.meaning) if s.kind == "Post"}
+        if component is not None and meant:                 # a class that says what it is for
+            cap.aside = frozenset(c.var for c in cap.post if c.var.meaning not in meant)
     if component is None:
         for result in voc.results(cap.meaning):
             cap.results[result] = [Constraint(s.prop, Var(PRODUCT if voc.product(s.prop) else "module", s.prop), s.expression)

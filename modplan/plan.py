@@ -221,7 +221,12 @@ def _search(domain: Domain, state: dict, goal_lists: list[list[tuple[Var, object
     gtpyhop.declare_actions(*[_action(cap, meanings, keeping) for cap in actions],
                             *[_paired(s, a, meanings, keeping) for s, a, _, _ in trackers])
     for meaning in meanings:
-        methods = [_method(cap, c, meanings) for cap, c in _setters(domain, actions, meaning)]
+        setters = list(_setters(domain, actions, meaning))
+        methods = [_method(cap, c, meanings) for cap, c in setters]
+        # The other way round when the first does not work: reaching one precondition may undo another (the head
+        # is lowered, and has to be up for the stopper to be loaded).
+        methods += [_method(cap, c, meanings, backwards=True) for cap, c in setters
+                    if sum(p.expression.op in ("=", "<=", ">=") for p in cap.pre) > 1]
         methods += [_tracking(s, a, x, y, c, meanings, keeping) for s, a, x, y in trackers
                     for c in s.post if x.meaning == meaning and c.var == x and c.expression.op == "+="]
         if methods:
@@ -423,9 +428,10 @@ def _tracking(s: Capability, a: Capability, x: Var, y: Var, adding: Constraint, 
     return method
 
 
-def _method(cap: Capability, constraint: Constraint, meanings: list[str]):
+def _method(cap: Capability, constraint: Constraint, meanings: list[str], backwards: bool = False):
     """A way to reach ``(meaning, subject) = value``: ``cap``, whose Post sets the variable, after its
-    own preconditions. Adding (``+=``) takes as few equal doses as its parameter's range allows."""
+    own preconditions, in the order they are stated or ``backwards``. Adding (``+=``) takes as few equal
+    doses as its parameter's range allows."""
     names, e = sorted(cap.parameters), constraint.expression
 
     def method(planning, subject, value):
@@ -459,7 +465,9 @@ def _method(cap: Capability, constraint: Constraint, meanings: list[str]):
         before = [(_name(c.var.meaning), c.var.subject, cap.operand(c.expression, args))
                   for c in cap.pre if known(cap.operand(c.expression, args))
                   and (c.expression.op == "=" or (c.expression.op in ("<=", ">=") and holds(cap, c, now, args) is not True))]
+        if backwards:
+            before.reverse()
         return [*before, (cap.name, *[args.get(n) for n in names]), *again]
 
-    method.__name__ = f"m_{cap.name}_{constraint.prop}"
+    method.__name__ = f"m_{cap.name}_{constraint.prop}{'_backwards' if backwards else ''}"
     return method
