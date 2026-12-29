@@ -1,0 +1,7 @@
+{"modules": [
+  {"id": "Filling", "kind": "filling", "dock": [60, 600, 90], "seconds": 10.8, "spread": 0.6},
+  {"id": "Stoppering", "kind": "stoppering", "dock": [60, 360, 90], "seconds": 15.1, "spread": 0.8},
+  {"id": "Stoppering 2", "kind": "stoppering", "dock": [360, 840, 0], "seconds": 15.1, "spread": 0.8},
+  {"id": "Capping", "kind": "capping", "dock": [120, 900, 0], "seconds": 9.4, "spread": 0.45},
+  {"id": "Inspection", "kind": "inspection", "dock": [600, 360, -90], "seconds": 2.14, "spread": 0.23}],
+ "recipe": ["filling", "stoppering", "capping", "inspection"], "shuttles": 3, "vials": 12, "load": 2, "unload": 2}
