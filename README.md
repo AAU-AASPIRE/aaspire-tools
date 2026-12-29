@@ -49,7 +49,7 @@ python -m modsync reconfigure http://localhost:8081 --shell FillingModule --dry-
 python -m modpy serve cell/modules/python/loading.yaml cell/modules/python/unloading.yaml --port 4840   # simulated
 python -m modpy serve cell/modules/python/*.yaml --port 4840 --live Robot --service-port 8000          # the robots live, the grippers simulated; --motion mqtt://<broker> tells of their joints while they move
 python -m modpy serve cell/modules/python/inspection.yaml --live --target pi --service-port 8000       # the inspection module with its USB camera, its images to the target's store
-python -m modreg package loading --with unloading rejecting --host 172.20.100.172 --out packages        # their AASX files: the AASs with pictures and CAD
+python -m modreg package loading --with unloading rejecting --host 172.20.100.172 --out packages        # their AASX files: the AASs of the modules and all their parts (modreg/parts.yaml), with pictures and CAD
 BT_CONTROLLER_IMAGE=bt-controller:main python -m modsim --basyx http://localhost:8081 --store http://localhost:7878     # the scheduler's simulated lines, :8099
 python -m modorder serve --basyx http://localhost:8081 --controller http://localhost:8000 --store http://localhost:7878   # the order manager, :8096 (8095 is the agents' orders); --reconfigure: creates a skill an order lacks
 ```

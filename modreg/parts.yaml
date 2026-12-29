@@ -1,0 +1,148 @@
+# What the line's assets are made of besides the components with skills: the parts of their bills of materials (modreg/bom.py).
+# A module's spec names what moves (its axis, its pump); this names the rest, once for every module of its kind.
+#
+# kinds: each kind of part, by the last word of its asset type (.../Resource/Hardware/<kind>).
+#   title, about   what it is; about also says what is not certain
+#   maker, model   as on its nameplate; without a maker the lab made it (mostly printed); "not known" where nobody has read it yet
+#   thing          its picture and CAD: the name in aaspire-internal/cad/aas/models.json
+#   bulk           one AAS for the kind (a type asset), however many there are: the node states how many (BulkCount);
+#                  what such things are a part of, by its kind, since it is not one asset
+#   parts          what it is made of in turn
+# made_of: the parts of an asset, by what it is (modreg.pictures.thing_of): node name -> a kind, or
+#   {kind, count}    so many of a bulk kind
+#   {kind, about}    said of this one
+#   {kind, name}     its AAS is called so (after the module's name), not as the node
+#   {asset}          a part another description has the AAS of, by its name
+#   {module}         a module of the line, by its name
+#   {about, title}   a part without an AAS of its own (co-managed); title where the node's name does not read well
+#   unless: <text>   left out where a node's name begins so: the asset names them one by one already
+
+kinds:
+  # the electrical box
+  ElectricalBox:
+    title: Electrical box
+    about: The control cabinet at the back of the module, with its power supplies, its driver and its computer
+    thing: electrical-box
+    parts:
+      Housing: {kind: BoxHousing, name: BoxHousing}
+      Door: {kind: BoxDoor, name: BoxDoor}
+      Latch: {kind: BoxLatch, count: 2}
+      MountingPlate: {kind: BoxMountingPlate, name: BoxMountingPlate}
+      DinRail: {kind: DinRail, count: 2}
+      WiringDuct: {kind: WiringDuct, count: 2}
+      CircuitBreaker: CircuitBreaker
+      PowerSupply12V: PowerSupply12V
+      PowerSupply5V: PowerSupply5V
+      StepperDriver: StepperDriver
+      TerminalBlockUpper: TerminalBlock6
+      TerminalBlockLower: TerminalBlock4
+      RaspberryPi: RaspberryPi5
+      TerminalHat: TerminalHat
+  BoxHousing: {title: Housing of the electrical box, about: "The box's body, with one opening for all cables in its bottom", maker: not known, thing: box-housing}
+  BoxDoor: {title: Door of the electrical box, about: The clear door with its gasket, maker: not known, thing: box-door}
+  BoxLatch: {title: Latch of the electrical box, about: Holds the door shut, maker: not known, thing: latch, bulk: {ElectricalBox: The electrical box of a module}}
+  BoxMountingPlate: {title: Mounting plate of the electrical box, about: The perforated plate the rails and ducts are screwed to, maker: not known, thing: box-mounting-plate}
+  DinRail: {title: DIN rail, about: "Top hat rail 35 x 7.5 mm (EN 60715), 150 mm long", maker: not known, model: TH 35-7.5, thing: din-rail, bulk: {ElectricalBox: The electrical box of a module}}
+  WiringDuct: {title: Wiring duct, about: "Slotted duct with a cover, 25 x 40 mm, 150 mm long", maker: not known, thing: wiring-duct, bulk: {ElectricalBox: The electrical box of a module}}
+  CircuitBreaker: {title: Circuit breaker, about: "Miniature circuit breaker C16, one pole; its maker is not legible in the lab's photo", maker: not known, model: C16, thing: circuit-breaker}
+  PowerSupply12V: {title: Power supply 12 V, about: "DIN rail power supply, 12 V and 4.5 A: the stepper driver's", maker: MEAN WELL, model: HDR-60-12, thing: power-supply-12v}
+  PowerSupply5V: {title: Power supply 5 V, about: "DIN rail power supply, 5 V and 3 A: the computer's; its type is read from its width in the lab's photo", maker: MEAN WELL, model: HDR-30-5, thing: power-supply-5v}
+  StepperDriver: {title: Stepper driver, about: "Driver of the linear axis' motor: step, direction and enable, at 4 microsteps and 2.8 A, on a printed rail mount", maker: not known, model: TB6600, thing: stepper-driver}
+  TerminalBlock6: {title: "Terminal block, six levers", about: "Lever terminals on the upper rail: three orange, three black", maker: not known, thing: terminals-upper}
+  TerminalBlock4: {title: "Terminal block, four levers", about: "Lever terminals on the lower rail: two black, two orange", maker: not known, thing: terminals-lower}
+  RaspberryPi5: {title: Raspberry Pi 5, about: "The module's computer: runs its program (Eclipse 4diac FORTE) and its OPC UA server", maker: Raspberry Pi Ltd, model: Raspberry Pi 5, thing: raspberry-pi-5}
+  TerminalHat: {title: Terminal HAT, about: "Screw terminals for the computer's pins", maker: not known, thing: terminal-hat}
+  # the enclosure and what stands in it
+  EnclosureTop: {title: "Enclosure, upper part", about: Printed; the head goes up and down in its slot, thing: enclosure-top}
+  EnclosureBottom: {title: "Enclosure, lower part", about: "Printed; the power inlet and the network socket are in its rear wall", thing: enclosure-bottom}
+  AxisStand: {title: Stand of the linear axis, about: "Printed; holds the axis upright, motor below", thing: axis-stand}
+  CabinetPedestal: {title: Pedestal of the electrical box, about: "Printed; the box stands on it, its cables go down between its legs", thing: cabinet-pedestal}
+  PowerInlet: {title: Power inlet, about: "IEC 60320 C14, for the mains cable; rated 10 A", maker: not known, model: IEC 60320 C14, thing: power-inlet}
+  NetworkSocket: {title: Network socket, about: RJ45 coupler for the network cable, maker: not known, model: RJ45 coupler, thing: network-socket}
+  FillingHead: {title: Filling head, about: "Printed; holds the nozzle on the axis' arm", thing: head-filling}
+  StopperingHead: {title: Stoppering head, about: "Printed; holds the magazine, the servo arm and the piston on the axis' arm", thing: head-stoppering}
+  TubeClip: {title: Tube clip, about: "Leads the tube over the enclosure's front edge; designed, not printed yet", thing: tube-clip}
+  TubeClipSide: {title: Tube clip for the side, about: "Leads the tube along the enclosure's side; designed, not printed yet", thing: tube-clip-side}
+  # the linear axis
+  LinearStage: {title: Ball screw stage, about: "Stage with a 1605 ball screw (5 mm a turn), 100 mm of travel", maker: RATTMMOTOR, model: EBX1605J-100, thing: linear-stage}
+  StepperMotor: {title: Stepper motor, about: "NEMA 23, 76 mm long by the maker's picture; its type plate was not read", maker: not known, model: NEMA 23, thing: stepper-motor}
+  LimitSwitch: {title: Limit switch, about: "The home switch at the top of the axis, normally open, on the computer's pins", maker: not known}
+  # the camera module
+  CameraFoot: {title: Foot of the camera module, about: Holds the profile on the table's mounting plate, thing: camera-foot}
+  CameraBackPlate: {title: Back plate of the camera module, about: Slides on the profile and carries the computer, thing: camera-plate}
+  CameraHousing: {title: Housing of the camera module, about: "The box with the camera's slot, over the computer", thing: camera-housing}
+  CameraLid: {title: Lid of the camera module, about: Closes the housing and the camera's slot, thing: camera-lid}
+  RaspberryPi4: {title: Raspberry Pi 4, about: "The module's computer: runs its program (Python) and its OPC UA server, reads the camera", maker: Raspberry Pi Ltd, model: Raspberry Pi 4, thing: raspberry-pi-4}
+  AluminiumProfile: {title: Aluminium profile, about: "40 x 40 mm, 200 mm long, upright", maker: not known, model: 40 x 40 mm, thing: profile-40x40}
+  # the robot modules
+  RobotController: {title: Robot controller, about: "Runs the robot's program; the line reaches it over the network", maker: KUKA, thing: null}
+  NestHolder: {title: Holder of a nest, about: "Printed; stands on the table's mounting plate and holds a nest of 25 places", thing: nest-holder, bulk: {RobotModule: A module that loads or unloads with a robot}}
+  GripperFinger: {title: Finger of the gripper, about: "Printed; the CAD is the finger for all products of 28 Dec 2026, not printed yet", thing: gripper-finger, bulk: {Gripper: The gripper of a robot}}
+  # the table and its shuttles
+  TableFrame: {title: Frame of the table, about: "The table's profiles, panels and emergency stops", maker: not known, thing: table-frame}
+  TableMountingPlate: {title: Mounting plate of the table, about: "Plate 240 x 240 mm round the flyways, with holes for the modules", maker: not known, thing: table-mounting-plate, bulk: {PlanarTable: The planar table}}
+  Flyway: {title: Flyway, about: "Planar motor segment, 240 x 240 mm", maker: Planar Motor, thing: flyway, bulk: {PlanarTable: The planar table}}
+  PlanarMotorController: {title: Planar motor controller, about: "The PMC: moves the shuttles over the flyways", maker: Planar Motor, model: PMC, thing: null}
+  Mover: {title: Mover, about: "The xbot, 120 x 120 mm, that floats over the flyways", maker: Planar Motor, model: S3 xbot, thing: mover}
+  ShuttlePedestal: {title: Pedestal of the shuttle, about: Printed; screwed to the mover, thing: shuttle-pedestal}
+  VialHolder: {title: Vial holder, about: "Printed; holds a vial of 19 mm", thing: vial-holder}
+
+made_of:
+  line:               # aas-model's line names one module of each kind
+    Stoppering2Module: {module: Stoppering2Module, title: Second stoppering module}
+  filling: &enclosed
+    EnclosureTop: EnclosureTop
+    EnclosureBottom: EnclosureBottom
+    AxisStand: AxisStand
+    CabinetPedestal: CabinetPedestal
+    ElectricalBox: ElectricalBox
+    PowerInlet: PowerInlet
+    NetworkSocket: NetworkSocket
+    ProcessingHead: FillingHead
+    TubeClip: TubeClip
+    Tube: {about: "PTFE tube to the nozzle"}
+  stoppering:
+    <<: *enclosed
+    ProcessingHead: StopperingHead
+    TubeClip: TubeClipSide
+    Tube: {about: "PTFE tube to the head, with the servo's wires in it"}
+  capping:            # its head is a component with skills, the crimper
+    EnclosureTop: EnclosureTop
+    EnclosureBottom: EnclosureBottom
+    AxisStand: AxisStand
+    CabinetPedestal: CabinetPedestal
+    ElectricalBox: ElectricalBox
+    PowerInlet: PowerInlet
+    NetworkSocket: NetworkSocket
+  inspection:
+    Foot: CameraFoot
+    Profile: AluminiumProfile
+    BackPlate: CameraBackPlate
+    Housing: CameraHousing
+    Lid: CameraLid
+    RaspberryPi: RaspberryPi4
+    UsbCable: {title: USB cable, about: "The camera's USB cable, inside the housing"}
+    NetworkCable: {about: The network cable}
+    PowerCable: {about: The power cable (USB-C)}
+  loading: &robot
+    RobotController: {kind: RobotController, about: "A KR C4: runs the robot's program; the line reaches it over the network"}
+    NestHolder: {kind: NestHolder, count: 2}
+  unloading: *robot
+  rejecting:
+    RobotController: RobotController
+    RejectBin: {asset: RejectBin, about: "The box the rejected products go into, 300 x 200 x 75 mm"}
+  axis:
+    Stage: LinearStage
+    StepperMotor: StepperMotor
+    LimitSwitch: LimitSwitch
+  gripper:
+    GripperFinger: {kind: GripperFinger, count: 2}
+  table:
+    Frame: TableFrame
+    MountingPlate: {kind: TableMountingPlate, count: 18}
+    Flyway: {kind: Flyway, count: 12, unless: Flyway_}
+    PlanarMotorController: PlanarMotorController
+  shuttle:
+    Mover: {kind: Mover, unless: Xbot}
+    Pedestal: ShuttlePedestal
+    VialHolder: VialHolder

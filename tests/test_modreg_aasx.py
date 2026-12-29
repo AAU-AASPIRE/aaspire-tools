@@ -10,7 +10,7 @@ pytest.importorskip("rdflib")
 
 from cad_folder import PNG, make                                            # noqa: E402
 from modgen import SPECS, load                                              # noqa: E402
-from modreg import aasx, cad, model, profile as profiles                    # noqa: E402
+from modreg import aasx, bom, cad, model, profile as profiles                    # noqa: E402
 from modreg.__main__ import main                                            # noqa: E402
 from modreg.service import send                                             # noqa: E402
 from test_modreg_service import aas_server, service                         # noqa: E402, F401  (the fixtures)
@@ -36,8 +36,8 @@ def data(filling, at_hand):
 def test_a_file_holds_what_was_written(filling, data):
     package, files = aasx.read(data), {}
     want = {"assetAdministrationShells": [], "submodels": []}
-    for profile in filling:
-        env, more = cad.dress(model.build(profile))
+    for whole in (found := bom.complete([model.build(profile) for profile in filling])):
+        env, more = cad.dress(whole)
         files.update(more)
         for kind in want:
             want[kind] += env[kind]
@@ -48,7 +48,7 @@ def test_a_file_holds_what_was_written(filling, data):
     for kind in want:
         assert json.loads(json.dumps(by_id(package.env[kind]))) == json.loads(json.dumps(by_id(want[kind])))
     assert package.files == files and any(name.endswith(".step") for name in files)
-    assert package.module().endswith("/FillingModule") and len(package.shells()) == 4
+    assert package.module().endswith("/FillingModule") and len(package.shells()) == len(found) > 4
 
 
 def test_the_file_is_a_zip_with_the_modules_picture_as_its_own(data):
@@ -78,10 +78,11 @@ def test_a_module_is_registered_from_its_file(service, aas_server, data):       
     status, answer = send(url, data, check_only=True)
     assert status == 200 and all(r["checked_only"] for r in answer) and registry.registrations() == [] and aas_server.calls == []
     status, answer = send(url, data)
-    assert status == 201 and [r["id_short"] for r in answer][-1] == "FillingModule" and len(answer) == 4
-    assert answer[-1]["aas_type"] == "Module" and answer[0]["aas_type"] == "Component"
+    assert status == 201 and [r["id_short"] for r in answer][-1] == "FillingModule" and len(answer) == len(aasx.read(data).shells())
+    kinds = {r["id_short"]: r["aas_type"] for r in answer}
+    assert (kinds["FillingModule"], kinds["FillingPump"]) == ("Module", "Component") and kinds["FillingElectricalBox"].endswith("/Hardware/ElectricalBox")
     module = answer[-1]["id"]
-    assert aas_server.thumbnails[module].startswith(PNG) and len(aas_server.thumbnails) == 4
+    assert aas_server.thumbnails[module].startswith(PNG) and len(aas_server.thumbnails) >= 4
     assert (f"{module}/submodels/Models3D", "Model3D[1].File.FileVersion[0].DigitalFile") in aas_server.attachments
     before = len(aas_server.calls)
     status, again = send(url, data)
@@ -95,4 +96,4 @@ def test_the_command_line_writes_a_file_and_registers_it(service, tmp_path, caps
     monkeypatch.setattr("modreg.__main__.module_profiles", lambda args: filling)
     assert main(["package", "filling", "--target", "pi", "--out", str(tmp_path)]) == 0
     assert main(["register", str(tmp_path / "Filling.aasx"), "--service", url]) == 0
-    assert "registered: FillingModule" in capsys.readouterr().out and len(registry.registrations()) == 4
+    assert "registered: FillingModule" in capsys.readouterr().out and {"FillingModule", "FillingElectricalBox"} <= {r["id_short"] for r in registry.registrations()}

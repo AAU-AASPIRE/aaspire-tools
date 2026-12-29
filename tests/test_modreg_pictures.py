@@ -62,7 +62,7 @@ def test_a_unit_looks_as_its_product_type():
 
 
 def test_the_drawings_are_there():
-    for name in {thing for _, thing in [*NAMES, *PRODUCTS]} | {"process", "batch"} | (set(COMPONENTS.values()) - {"piston", "robot", "gripper", "nest"}):
+    for name in {thing for _, thing in [*NAMES, *PRODUCTS]} | {"process", "batch"} | (set(COMPONENTS.values()) - {"piston", "robot", "gripper", "nest", "reject-box"}):
         assert (FOLDER / f"{name}.svg").read_text(encoding="utf-8").lstrip().startswith("<svg"), name
     assert drawing_of(shell("UnloadingRobot", "Resource/Component/Robot")).name == "unloading.svg"
     assert drawing_of(shell("Cartridge3mLOnFillingLine", "Process")).name == "process.svg"

@@ -27,9 +27,11 @@ import pyecma376_2
 from aas_model.attachments import packaged
 
 from .cad import IN_PACKAGE, content_type, dress
+from .model import no_empty_ids
 
 CONTENT_TYPE = "application/asset-administration-shell-package"
 SUFFIX = ".aasx"
+CAPABILITY = "https://admin-shell.io/idta/CapabilityDescription/Capability/1/0"
 MODULE = "/Resource/Module/"                # in the type of a module's asset
 
 
@@ -79,10 +81,21 @@ def _with_shipped(env: dict, files: dict[str, bytes]) -> tuple[dict, dict[str, b
     return env, files
 
 
+def _with_meaning(element) -> None:
+    """Every capability that only says which one it is (its supplemental semantic id) with the template's own semantic id as well:
+    the metamodel has no second without a first (AASd-118), and the SDK refuses to write one. aas-model leaves it out."""
+    for child in element.values() if isinstance(element, dict) else element:
+        if isinstance(child, (dict, list)):
+            _with_meaning(child)
+    if isinstance(element, dict) and element.get("modelType") == "Capability" and element.get("supplementalSemanticIds") and not element.get("semanticId"):
+        element["semanticId"] = {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": CAPABILITY}]}
+
+
 def write(envs: list[dict], files: dict[str, bytes] | None = None, title: str = "") -> bytes:
     """An AASX file with the AASs of ``envs``, in their order, and the ``files`` they name."""
     env = {key: [item for env in envs for item in env.get(key, [])] for key in ("assetAdministrationShells", "submodels")}
     env, files = _with_shipped(env, files or {})
+    _with_meaning(env)
     objects = json_deserialization.read_aas_json_file(io.StringIO(json.dumps({**env, "conceptDescriptions": []})), failsafe=False)
     store = DictSupplementaryFileContainer()
     for path, content in files.items():
@@ -108,6 +121,7 @@ def read(data: bytes) -> Package:
     except (ValueError, KeyError, TypeError, zipfile.BadZipFile, OSError) as e:
         raise NotAPackage(f"not an AASX file with AASs: {type(e).__name__}: {e}") from e
     env = json.loads(json_serialization.object_store_to_json(objects))
+    no_empty_ids(env)
     if not env.get("assetAdministrationShells"):
         raise NotAPackage("the AASX file holds no AAS")
     for shell in env["assetAdministrationShells"]:          # the SDK keeps them as a set, in another order each time
@@ -121,12 +135,17 @@ def read(data: bytes) -> Package:
 
 
 def of(profiles: list[dict], title: str = "") -> bytes:
-    """The AASX file of a module: the AASs its ``profiles`` describe (its own and its components'), with their pictures and
-    3D models."""
-    from . import model
+    """The AASX file of a module: the AASs its ``profiles`` describe (its own and its components') and those of all its other parts
+    (``modreg.bom``), with their pictures and 3D models."""
+    from . import bom, model
+    return packed(bom.complete([model.build(profile) for profile in profiles]), title)
+
+
+def packed(found: list[dict], title: str = "") -> bytes:
+    """An AASX file with the AASs ``found``, each with its picture and its 3D models."""
     envs, files = [], {}
-    for profile in profiles:
-        env, more = dress(model.build(profile))
+    for env in found:
+        env, more = dress(env)
         envs.append(env)
         files.update(more)
     return write(envs, files, title)
