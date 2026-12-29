@@ -35,7 +35,7 @@ if not (BESIDE / "pddl_planner").is_dir():
 
 AAS = "https://smartproductionlab.aau.dk/aas/"
 TODAY = date(2026, 12, 26)
-MODULES = {"LoadingModule": ("Loading", "Vial2R", 100.0), "FillingModule": ("Filling", "DemoLiquid", 250.0), "StopperingModule": ("Stoppering", "RubberStopper13", 100.0),
+MODULES = {"LoadingModule": ("Loading", "Vial19x65", 100.0), "FillingModule": ("Filling", "DemoLiquid", 250.0), "StopperingModule": ("Stoppering", "RubberStopper13", 100.0),
            "CappingModule": ("Capping", "CrimpCap13", 100.0)}
 
 
@@ -113,7 +113,7 @@ def test_what_a_unit_takes_is_what_the_capabilities_say(line):
     needed = stock.needs([graph], read(merged(line)), line, ROLES, line[0], problem.requirement)
     # The empty vial the unit is made from, the volume the vial requires and how far the module's fill may be off, a stopper; the most that
     # fits into the module, where it says so, and the part the product's process uses there. An inspection takes nothing.
-    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 25.0, f"{AAS}Vial2R", nest=True),
+    assert needed == [stock.Need("LoadingModule", f"{AAS}LoadingModule", 1.0, 0.0, "piece", 25.0, f"{AAS}Vial19x65", nest=True),
                       stock.Need("FillingModule", f"{AAS}FillingModule", 2.0, 0.05, "mL", None, f"{AAS}DemoLiquid"),
                       stock.Need("StopperingModule", f"{AAS}StopperingModule", 1.0, 0.0, "piece", None, f"{AAS}RubberStopper13")]
 
@@ -125,14 +125,14 @@ def test_an_order_the_modules_hold_enough_for_is_not_stopped(line, facts):
 
 def test_no_order_is_larger_than_what_fits_into_a_module(line, facts):
     """The nest at the loading module has 25 places, and it is filled up between orders only: so not even full modules make 26."""
-    assert asked(line, facts, 26).never == ["LoadingModule takes 25 pieces of Vial2R at most; the order needs 26 pieces: make it as smaller orders"]
+    assert asked(line, facts, 26).never == ["LoadingModule takes 25 pieces of Vial19x65 at most; the order needs 26 pieces: make it as smaller orders"]
     # A second one beside it: 50 together. Of one that does not say how much fits in, nothing is known.
     second, roles = f"{AAS}LoadingModule2", {**ROLES, "LoadingModule": [f"{AAS}LoadingModule", f"{AAS}LoadingModule2"]}
     line.append(twin(next(e for e in line if e["assetAdministrationShells"][0]["id"] == f"{AAS}LoadingModule"), "LoadingModule", "LoadingModule2"))
     facts |= {(second, p): facts[f"{AAS}LoadingModule", p] for p in (stock.MATERIAL, stock.LOT, stock.AMOUNT)}
     assert asked(line, facts, 50, roles).never == []
     assert asked(line, facts, 51, roles).never == [
-        "LoadingModule, LoadingModule2 take 50 pieces of Vial2R at most; the order needs 51 pieces: make it as smaller orders"]
+        "LoadingModule, LoadingModule2 take 50 pieces of Vial19x65 at most; the order needs 51 pieces: make it as smaller orders"]
     load = next(e for e in next(s for s in line[-1]["submodels"] if s["idShort"] == "Parameters")["submodelElements"] if e["idShort"] == "MaterialLoad")
     load["value"] = [e for e in load["value"] if e["idShort"] != "Capacity"]
     assert asked(line, facts, 51, roles).never == []
@@ -168,7 +168,7 @@ def test_what_is_made_needs_a_place_in_the_nest_it_goes_into(line, facts):
 def test_an_order_they_hold_too_little_for_says_how_much(line, facts):
     assert asked(line, facts, 100).reasons == []
     assert asked(line, facts, 101).reasons == [
-        "Vial2R: 101 pieces needed (101 x 1 piece), 100 pieces left in LoadingModule",
+        "Vial19x65: 101 pieces needed (101 x 1 piece), 100 pieces left in LoadingModule",
         "RubberStopper13: 101 pieces needed (101 x 1 piece), 100 pieces left in StopperingModule",
         "CrimpCap13: 101 pieces needed (101 x 1 piece), 100 pieces left in CappingModule"]
     # Every fill may be off the same way: 100 x 2 mL would be there, 100 x 2.05 mL are not.
@@ -296,8 +296,8 @@ def test_an_order_too_large_for_the_modules_is_refused_when_it_is_checked(monkey
     aas.add(PRODUCT)
     planner = StockedPlanner(aas)
     m = Manager(aas, FakeBackend(), planner)
-    why = "LoadingModule takes 25 pieces of Vial2R at most; the order needs 26 pieces: make it as smaller orders"
-    planner.now = stock.Stocked(["Vial2R: 26 pieces needed, 25 pieces left"], never=[why])
+    why = "LoadingModule takes 25 pieces of Vial19x65 at most; the order needs 26 pieces: make it as smaller orders"
+    planner.now = stock.Stocked(["Vial19x65: 26 pieces needed, 25 pieces left"], never=[why])
     o = m.check(m.submit({"product": PRODUCT, "quantity": 26}).number)
     assert (o.state, o.reasons) == (REFUSED, [why])
     assert not [w for w in o.warnings if "not to be released yet" in w]                    # it never is

@@ -9,7 +9,7 @@ Resolving needs the AASs of what the action is bound to: the module's, those of 
 shuttle holding the unit, its table), and, where such a formula also reads the unit's state, the product's: the unit's
 variable as the product states it (its Initial, as the vial's RimHeight, a constant of the product; 12-15).
 
-    planned(capability, envs, {1: product_aas_id, 4: shuttle_aas_id})      # {"InsertPosition": 40.0}
+    planned(capability, envs, {1: product_aas_id, 4: shuttle_aas_id})      # {"InsertPosition": 10.0}
 """
 from __future__ import annotations
 

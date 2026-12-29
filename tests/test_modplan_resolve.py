@@ -43,10 +43,10 @@ def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_le
     envs = line()
     capability = filling(envs)
     holder = shuttle(envs)["assetAdministrationShells"][0]["id"]
-    # Only InsertPosition is read through the frames; the volume the tree evaluates. 100 - 30 - 35 + 5: the vial's rim as its
+    # Only InsertPosition is read through the frames; the volume the tree evaluates. 100 - 30 - 65 + 5: the vial's rim as its
     # product states it, the module's insert depth (12-15).
     assert [i.variable for i in capability.call.inputs if needs_plan(i.operand)] == ["InsertPosition"]
-    assert planned(capability, envs, {1: VIAL, 4: holder}) == {"InsertPosition": 40.0}
+    assert planned(capability, envs, {1: VIAL, 4: holder}) == {"InsertPosition": 10.0}
     with pytest.raises(Unresolved, match="RimHeight"):
         planned(capability, envs, {4: holder})                     # the unit's rim: the product's to say
     # A shuttle whose mount is higher (a taller mount on it) puts the vial nearer the needle.
@@ -55,8 +55,8 @@ def test_the_insert_position_is_the_axis_origin_less_the_mount_of_the_shuttle_le
     z = next(e for e in mount["value"] if e["idShort"] == "Z") if any(e["idShort"] == "Z" for e in mount["value"]) else None
     if z is None:
         mount["value"].append(z := {"idShort": "Z", "modelType": "Property", "valueType": "xs:double", "value": "0.0"})
-    z["value"] = "42.5"                                 # 12.5 above the shuttles' 30
-    assert planned(filling(raised), raised, {1: VIAL, 4: holder}) == {"InsertPosition": 27.5}
+    z["value"] = "37.5"                                 # 7.5 above the shuttles' 30
+    assert planned(filling(raised), raised, {1: VIAL, 4: holder}) == {"InsertPosition": 2.5}
 
 
 def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
@@ -86,7 +86,7 @@ def test_the_lab_module_on_the_table_takes_the_mount_of_a_planar_shuttle():
     unit = next(i for i, s in enumerate(capability.subjects) if getattr(s, "stands_for", "").endswith("/types/LiquidProduct"))
     vial = _json(EXAMPLES / "Vial2mL.json")
     assert planned(capability, [*resources.values(), *table.values(), vial], {holder: shuttle_id, unit: VIAL}) == {
-        "InsertPosition": 40.0}
+        "InsertPosition": 10.0}
 
 
 def test_what_the_planner_cannot_read_before_the_run_is_refused():

@@ -13,7 +13,8 @@ FOLDER = Path(__file__).parent / "pictures"
 NAMES = [("line$", "line"), ("unloading", "unloading"), ("loading", "loading"), ("rejecting", "rejecting"),
          ("stoppering", "stoppering"), ("filling", "filling"), ("capping", "capping"), ("inspection", "inspection"),
          ("shuttle", "shuttle"), ("table", "table")]
-PRODUCTS = [("syringe", "syringe"), ("cartridge", "cartridge"), ("vial", "vial")]
+# A vial that is a part, empty, looks as itself; one that is a product, filled and closed.
+PRODUCTS = [("syringe", "syringe"), ("cartridge", "cartridge"), ("vial19x65", "vial-19x65"), ("vial12x32", "vial-12x32"), ("vial", "vial")]
 # A component by its class, not by the module it belongs to; one without a picture gets none.
 COMPONENTS = {"LinearAxis": "axis", "CapCrimper": "crimper", "FillingPump": "pump", "Scale": "scale", "Camera": "camera",
               "StopperArm": "inserter", "StopperingPiston": "piston", "Robot": "robot", "Gripper": "gripper",

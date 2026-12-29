@@ -30,7 +30,7 @@ def line(base):                                                                 
 def two():
     """In a vial, which is what aas-model's stoppering module takes."""
     return built(lambda: dual_chamber("TwoChambers", "Two chambers", AAS + "Barrel", (COMPOUND_A, COMPOUND_B), (MIDDLE_STOPPER, END_STOPPER),
-                                      container_type="vial", grasp="16.0", stopper="13.0"))
+                                      container_type="vial", grasp="18.75", stopper="13.0"))
 
 
 def given(product, *envs):

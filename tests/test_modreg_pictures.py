@@ -56,6 +56,12 @@ def test_what_a_shell_describes(name, kind, thing):
     assert thing_of(shell(name, kind)) == thing
 
 
+def test_an_empty_vial_looks_as_itself_and_a_product_of_it_as_the_filled_one():
+    assert [thing_of(shell(name, "Part/Container/Vial")) for name in ("Vial19x65", "Vial19x65LotA", "Vial12x32")] == [
+        "vial-19x65", "vial-19x65", "vial-12x32"]
+    assert drawing_of(shell("Vial12x32", "Part/Container/Vial")).name == "vial.svg"          # without the CAD at hand
+
+
 def test_a_unit_looks_as_its_product_type():
     made = {"type": "ModelReference", "keys": [{"type": "AssetAdministrationShell", "value": LAB + "aas/Vial2mL"}]}
     assert thing_of(shell("Unit_17", "Product/VialProduct", derivedFrom=made)) == "vial"
@@ -63,7 +69,7 @@ def test_a_unit_looks_as_its_product_type():
 
 def test_the_drawings_are_there():
     for name in {thing for _, thing in [*NAMES, *PRODUCTS]} | {"process", "batch"} | (set(COMPONENTS.values()) - {"piston", "robot", "gripper", "nest", "reject-box"}):
-        assert (FOLDER / f"{name}.svg").read_text(encoding="utf-8").lstrip().startswith("<svg"), name
+        assert (FOLDER / f"{name.split('-')[0]}.svg").read_text(encoding="utf-8").lstrip().startswith("<svg"), name
     assert drawing_of(shell("UnloadingRobot", "Resource/Component/Robot")).name == "unloading.svg"
     assert drawing_of(shell("Cartridge3mLOnFillingLine", "Process")).name == "process.svg"
     assert drawing_of(shell("LoadingGripper", "Resource/Component/Gripper")) is None
