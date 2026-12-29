@@ -547,8 +547,21 @@ class Wiring:
             self.ev(a + ".INITO", z + ".INIT")
         self.ev(names[-1] + ".INITO", *([last] if isinstance(last, str) else last))
 
+    def check_channels(self):
+        """Every value of a PUBLISH or SUBSCRIBE is connected or given. FORTE takes the type of a pin from what is connected to it;
+        a loose one has none, and a local channel whose two ends differ in one type is refused as a whole, without a word."""
+        used = {end for link in self.data for end in link}
+        for name, typ, params in self.fbs:
+            ends = re.search(r"::(PUBLISH|SUBSCRIBE)_(\d+)$", typ)
+            if ends:
+                pins = [f"{'SD' if ends[1] == 'PUBLISH' else 'RD'}_{i}" for i in range(1, int(ends[2]) + 1)]
+                loose = [p for p in pins if p not in params and f"{name}.{p}" not in used]
+                if loose:
+                    raise ValueError(f"{getattr(self, 'name', 'network')}: {name} ({ends[0][2:]}) has loose values: {', '.join(loose)}")
+
     def emit(self, net, x, y, dx):
         """Write the instances in one row (no overlapping blocks) and the connections, then the groups."""
+        self.check_channels()
         for i, (name, typ, params) in enumerate(self.fbs):
             el = fb(net, name, typ, x + i * dx, y, **params)
             if name in self.comments:

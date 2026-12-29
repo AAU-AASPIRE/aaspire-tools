@@ -1,4 +1,4 @@
-"""Copy the aseptic line's specs (its modules' and its line program's) into the tests' fixture cell: python tests/fixtures/refresh.py [line]
+"""Copy the aseptic line's specs (its modules' and its line program's, with the AASs that is made from) into the tests' fixture cell: python tests/fixtures/refresh.py [line]
 
 The tools' tests run without a line, on copies of its specs. ``test_fixtures.py`` fails when the copies are
 behind the line beside this repository."""
@@ -13,9 +13,10 @@ LINE = HERE.parents[2] / "aseptic-line"
 
 
 def texts(cell: Path) -> dict[str, str]:
-    """The specs and components of ``cell``, by their path in it."""
+    """The specs, components and AASs of ``cell``, by their path in it."""
     return {path.relative_to(cell).as_posix(): path.read_text(encoding="utf-8")
-            for folder in FOLDERS for path in sorted((cell / folder).rglob("*.yaml"))}
+            for folder in FOLDERS for path in sorted((cell / folder).rglob("*.*"))
+            if path.suffix in (".yaml", ".json")}
 
 
 if __name__ == "__main__":
