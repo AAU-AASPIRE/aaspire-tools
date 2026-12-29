@@ -815,6 +815,22 @@ def test_what_a_run_has_kept_is_let_go_before_the_units_but_a_module_one_is_in()
     assert line.asks(World(store.states, [inside]), None)[0] == [] and set(line.asks(World(store.states, [inside]), inside)[0]) == {"urn:t", run}
 
 
+def test_of_a_run_that_has_the_whole_line_each_part_lets_go_all_but_what_a_unit_is_on():
+    """D94: the carriers are the run's too, so two loaded ones and an empty one are held by the same session."""
+    line, store, run, other, empty = FakeLine(), Store(), "urn:Order0001Process/runs/1", OTHER, SHUTTLE.replace("2", "9")
+    for shuttle, on in ((SHUTTLE, "1"), (other, "1"), (empty, "0")):
+        store.now(shuttle, "Execute", Occupancy=on, OccupiedBy=run)
+    store.now(MODULE, "Execute", OccupiedBy=run)
+    first, second = Unit(VIAL, ["urn:t"], SHUTTLE), Unit(SECOND, ["urn:u"], other)
+    world = World(store.states, [first, second])
+    frees, then, steps, _ = line.asks(world, None)
+    assert frees == [run] and set(then.claims()[run]) == {SHUTTLE, other}
+    assert steps == ["FillingModule: Releasing", "PlanarShuttle9: Releasing"]
+    frees, then, steps, _ = line.asks(then, first)
+    assert frees == [run] and then.claims() == {run: [other]} and not any(OTHER.rsplit("/", 1)[-1] in s for s in steps)
+    assert line.asks(then, second)[1].claims() == {}
+
+
 def test_nothing_is_let_go_that_a_unit_is_on():
     line, store = FakeLine(), Store()
     store.now(SHUTTLE, "Execute", "Maintenance", Occupancy="1", OccupiedBy="urn:recovery/tasks/2")           # by a recovery that was stopped

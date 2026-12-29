@@ -225,10 +225,13 @@ class Line:
     def _let_go(self, world: World, tasks: list[str], holder: str | None = None) -> tuple[World, list[str]]:
         """The line once ``tasks`` have let go what they hold, as bt-controller has them do it, and the steps that takes: each
         resource released, but what the unit is on (``holder``): that is stopped where it runs and taken out of production.
-        What cannot be (a module with the unit in it) stays occupied until the unit is out."""
+        What cannot be (a module with the unit in it) stays occupied until the unit is out, and so does what another unit is on: a
+        run has all of the line, the carriers of its other units too (D94)."""
         steps = []
         for task in tasks:
             for r in world.claims().get(task, []):
+                if r != holder and world.on(r):
+                    continue
                 if r != holder:
                     steps.append(f"{_name(r)}: Releasing")
                 elif r not in self.taken_out:
@@ -256,7 +259,7 @@ class Line:
             back = holder in self.starts and not in_place and holder not in left_out and len(world.on(holder)) == 1
             return tasks, then, steps, {holder: self.starts[holder]} if back else {}
         theirs = {t for u in world.units if u.held_by for t in u.tasks}   # and nothing is let go that a unit is on
-        tasks = [t for t, held in world.claims().items() if t not in theirs and not any(world.on(r) for r in held)]
+        tasks = [t for t, held in world.claims().items() if t not in theirs and not all(world.on(r) for r in held)]
         then, steps = self._let_go(world, tasks)
         return tasks, then, steps, {r: self.starts[r] for r in self.gone(then) if not world.on(r) and r not in left_out}
 
