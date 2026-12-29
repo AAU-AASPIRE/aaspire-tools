@@ -329,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))        # (the controller is ended on the way out)
     logging.basicConfig(level=os.environ.get("LOG", "ERROR"), format="%(name)s %(message)s", stream=sys.stderr)
     line = json.load(sys.stdin)
-    if why := simulate.problem(line):
+    if why := simulate.problem(line, repeats=True):          # (as the service that starts this, modsim.__main__)
         print(why, file=sys.stderr)
         return 2
     lab = json.loads(Path(args.lab).read_text(encoding="utf-8"))

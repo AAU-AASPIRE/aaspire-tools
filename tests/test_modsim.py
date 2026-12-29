@@ -3,6 +3,7 @@ calls; the test with the real one runs where ``BT_CONTROLLER`` or ``BT_CONTROLLE
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import sys
@@ -212,6 +213,17 @@ def test_what_this_control_does_not_run():
     assert "operator" in describe.problem(faulty)
     told = run.one(faulty, 3, {})
     assert not told["ok"] and told["seed"] == 3 and "operator" in told["why"]
+
+
+def test_the_runs_own_process_takes_a_step_twice(monkeypatch, tmp_path, capsys):
+    """The service lets a product with two fills through, and the process it starts for the run looks at the line again."""
+    given = line(recipe=["filling", "stoppering", "filling", "stoppering", "inspection"], product="https://smartproductionlab.aau.dk/aas/Vial2mLTwoFills")
+    (tmp_path / "lab.json").write_text("{}")
+    monkeypatch.setattr(run, "one", lambda line_, seed, *_: {"seed": seed, "made": line_["recipe"]})
+    monkeypatch.setattr(run.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(given)))
+    assert run.main(["1", "--lab", str(tmp_path / "lab.json")]) == 0
+    assert json.loads(capsys.readouterr().out)["made"] == given["recipe"]
 
 
 def test_a_place_is_where_the_vial_is():
