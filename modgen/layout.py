@@ -248,10 +248,10 @@ def packed(sizes: list[tuple[float, float]]) -> list[list[int]]:
     return min((rows_of(sizes, most) for most in ROW_WIDTHS), key=cost)
 
 
-def relayout(net, size, x0: float = 1000, y0: float = 1000):
+def relayout(net, size, x0: float = 1000, y0: float = 1000, in_a_row: tuple[str, ...] = ()):
     """Lay out a network: each group's blocks in a table inside it, the groups in rows whose edges line up (the groups of a row as
     high as its highest, the last one as wide as the rest of the row), blocks in no group below them; the steps of a sequence (a
-    subapplication without groups) as they run (``flow``)."""
+    subapplication without groups) as they run (``flow``). ``in_a_row``: groups whose blocks stand in one row, however many."""
     blocks = [el for el in net if el.tag in ("FB", "SubApp")]
     if not blocks:
         return
@@ -260,7 +260,7 @@ def relayout(net, size, x0: float = 1000, y0: float = 1000):
     sizes = []
     for g in groups:
         members = [b for b in blocks if group_of(b) == g.get("Name")]
-        w, h = grid(members, box, PAD, TOP, columns(len(members))) if members else (1000, 0)
+        w, h = grid(members, box, PAD, TOP, len(members) if g.get("Name") in in_a_row else columns(len(members))) if members else (1000, 0)
         g.set("width", num(w + 2 * PAD))
         sizes.append((w + 2 * PAD, header(g) + TOP + h + PAD))
     y = y0

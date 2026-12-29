@@ -1355,7 +1355,7 @@ def make_system(p: Project, spec: LineSpec):
         p.use(node.get("Type"))
     size = Sizer(p.types)
     for net in networks(root):
-        relayout(net, size)
+        relayout(net, size, in_a_row=("Process",))
     for i, (target, t) in enumerate(spec.targets.items()):
         device = elem(root, "Device", Name=device_name(target), Type=STD["FORTE_PC"], x=1000 + i * 3000, y=1000)
         elem(device, "Parameter", Name="MGR_ID", Comment="Device manager socket ID", Value=wstr(f"{t.host}:{t.port}"))
