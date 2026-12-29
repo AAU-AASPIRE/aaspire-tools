@@ -28,7 +28,7 @@ from modgen.spec import CapabilityProperty, ModuleSpec, always, walk
 from modplan.bind import bind
 
 from . import typed
-from .model import type_aas
+from .model import StatedPropertySet, type_aas
 from .execution_form import TASK_REF, UNIT_TYPE, local, skill_start
 from .profile import CAPABILITIES, OFFERED_SET, SMC, capability_property, judgements, meaning, path
 
@@ -360,7 +360,8 @@ def write_call(container, id_short: str, cls: str, composite_name: str, spec: Mo
             inputs.append((variable(name), source.handle))
         else:
             p = composite.parameters[name]
-            held = container.PropertySet.get("PropertySet")
+            # A module that states nothing of the capability has no set of its properties yet.
+            held = container.PropertySet.setdefault("PropertySet", StatedPropertySet(id_short="PropertySet", PropertyContainer={}))
             held.PropertyContainer[name] = capability_property(
                 name, iri, CapabilityProperty(minimum=p.minimum, maximum=p.maximum, unit=p.unit), derived=True)
             inputs.append((variable(name), path(CAPABILITIES, (SMC, OFFERED_SET), (SMC, id_short), (SMC, "PropertySet"), (SMC, name),
