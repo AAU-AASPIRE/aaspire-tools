@@ -23,9 +23,10 @@ from .pictures import drawing_of, thing_of
 SUBMODEL = "Models3D"
 SEMANTIC = "https://admin-shell.io/idta/Models3D"
 IN_PACKAGE = "/aasx/files/"                 # where a package keeps its files
-CONTENT_TYPES = {".glb": "model/gltf-binary", ".step": "model/step", ".png": "image/png", ".svg": "image/svg+xml",
+CONTENT_TYPES = {".glb": "model/gltf-binary", ".step": "model/step", ".stl": "model/stl", ".png": "image/png", ".svg": "image/svg+xml",
                  ".jpg": "image/jpeg", ".pdf": "application/pdf"}
-FORMATS = {".glb": ("glTF", "2.0", "binary (.glb)"), ".step": ("STEP", "ISO 10303-21", "CAD exchange (.step)")}
+FORMATS = {".glb": ("glTF", "2.0", "binary (.glb)"), ".step": ("STEP", "ISO 10303-21", "CAD exchange (.step)"),
+           ".stl": ("STL", "1.0", "mesh for 3D printing (.stl)")}
 
 
 def folder() -> Path | None:
@@ -69,23 +70,26 @@ def _list(name: str, meaning: str, value: list[dict], of: str = "SubmodelElement
                     **({"valueTypeListElement": "xs:string"} if of == "Property" else {}))
 
 
-def _model(thing: str, said: dict, path: Path, primary: bool, picture: str | None) -> dict:
-    """One model: its file, what it is for, its geometry. The names of the semantic ids are the template's, with its
+def _model(thing: str, said: dict, path: Path, primary: bool, picture: str | None, several: bool = False) -> dict:
+    """One model: its file, what it is for, its geometry; ``several``: there are more in its format,
+    told apart by their files' names. The names of the semantic ids are the template's, with its
     spelling (FileDomaniId, NegModelPurpos)."""
     file, version = "Model3D/File", "Model3D/File/FileVersion"
-    step = path.suffix == ".step"
-    title = said["title"] + (f": {said['step']} (CAD)" if step and said.get("step") else " (CAD)" if step else "")
+    step, stl = path.suffix == ".step", path.suffix == ".stl"
+    title = said["title"] + (f": {said['step']} (CAD)" if step and said.get("step") else " (CAD)" if step else
+                             f": {said['print']} (for printing)" if stl and said.get("print") else " (for printing)" if stl else "")
+    title += f", {path.stem}" if several else ""
     name, number, qualifier = FORMATS[path.suffix]
-    purposes = ("Design", "Manufacturing") if step else ("Visualisation", "Simulation")
-    against = "Visualisation in the browser" if step else "Manufacturing (not a CAD model)"
-    simplified = [] if step or not said.get("simplified") else [
+    purposes = ("Design", "Manufacturing") if step else ("Manufacturing",) if stl else ("Visualisation", "Simulation")
+    against = "Visualisation in the browser" if step else "Design (a mesh, not a CAD model)" if stl else "Manufacturing (not a CAD model)"
+    simplified = [] if step or stl or not said.get("simplified") else [
         _collection("Simplification", "Model3D/Capability/Simplification",
                     _text("Description", "Model3D/Capability/Simplification/LevelDescription", said["simplified"]))]
     return _collection(None, "Model3D",
         _collection("File", file,
             _list("FileId", f"{file}/FileId", [_collection(None, f"{file}/FileId",
                 _text("FileDomainId", f"{file}/FileId/FileDomaniId", "AASPIRE"),
-                _text("ValueId", f"{file}/FileId/ValueId", f"{thing}-{'cad' if step else 'view'}"),
+                _text("ValueId", f"{file}/FileId/ValueId", f"{path.stem if several else thing}-{'cad' if step else 'print' if stl else 'view'}"),
                 _text("IsPrimary", f"{file}/FileId/IsPrimary", "true" if primary else "false", "xs:boolean"))]),
             _list("FileVersion", version, [_collection(None, version,
                 _element("MultiLanguageProperty", "Title", f"{version}/Title", [{"language": "en", "text": title}]),
@@ -102,9 +106,9 @@ def _model(thing: str, said: dict, path: Path, primary: bool, picture: str | Non
                     _text("OrganizationName", f"{version}/ProvidingOrganization/OrganizationName", "AAU"),
                     _text("OrganizationOfficialName", f"{version}/ProvidingOrganization/OrganizationOfficialName", "Aalborg University")))]),
             _list("FileClassification", f"{file}/FileClassification", [_collection(None, f"{file}/FileClassification",
-                _text("ClassId", f"{file}/FileClassification/ClassId", "3D-CAD" if step else "3D-VIS"),
+                _text("ClassId", f"{file}/FileClassification/ClassId", "3D-CAD" if step else "3D-PRINT" if stl else "3D-VIS"),
                 _element("MultiLanguageProperty", "ClassName", f"{file}/FileClassification/ClassName",
-                         [{"language": "en", "text": "3D CAD model" if step else "3D visualisation model"}]),
+                         [{"language": "en", "text": "3D CAD model" if step else "3D printing model" if stl else "3D visualisation model"}]),
                 _text("ClassificationSystem", f"{file}/ClassificationSystem", "AASPIRE"))])),
         _collection("Capability", "Model3D/Capability",
             _list("PosModelPurpose", "Model3D/Capability/PosModelPurpose",
@@ -115,7 +119,7 @@ def _model(thing: str, said: dict, path: Path, primary: bool, picture: str | Non
             _text("Origin", "Model3D/Capability/Origin", "Designed"), *simplified),
         _collection("Geometry", "Model3D/Geometry",
             _text("Representation", "Model3D/Geometry/Representation", "Boundary representation" if step else "Mesh"),
-            _text("LengthUnit", "Model3D/Geometry/LengthUnit", "mm" if step else "m")))
+            _text("LengthUnit", "Model3D/Geometry/LengthUnit", "mm" if step or stl else "m")))
 
 
 def submodel_id(shell_id: str) -> str:
@@ -130,7 +134,7 @@ def models(shell_id: str, thing: str) -> tuple[dict | None, dict[str, bytes]]:
         return None, {}
     picture = at / "files" / f"{thing}.png"
     shown = IN_PACKAGE + picture.name if picture.is_file() else None
-    found = [_model(thing, said, path, i == 0, shown) for i, path in enumerate(paths)]
+    found = [_model(thing, said, path, i == 0, shown, sum(p.suffix == path.suffix for p in paths) > 1) for i, path in enumerate(paths)]
     files = {IN_PACKAGE + path.name: path.read_bytes() for path in [*paths, *([picture] if shown else [])]}
     reference = {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": f"{SEMANTIC}/1/0"}]}
     return {"modelType": "Submodel", "idShort": SUBMODEL, "id": submodel_id(shell_id), "semanticId": reference,
