@@ -17,7 +17,9 @@ def main():
     parser.add_argument("spec", nargs="*", help="Module specifications (default: all cell/modules/*.yaml and the test module)")
     parser.add_argument("--list", action="store_true", help="Only list the projects, generate nothing")
     parser.add_argument("--relayout", action="store_true",
-                        help="Lay every block and state machine out anew (default: keep where they are, also as arranged in the IDE)")
+                        help="Lay every block and state machine of the given projects out anew. This throws away what somebody "
+                             "arranged in the IDE (Filling and Stoppering are): only when they ask for it. "
+                             "Default: keep everything where it is")
     args = parser.parse_args()
     paths = [Path(p) for p in args.spec] or [*specs(), *library_specs()]
     if args.list:
