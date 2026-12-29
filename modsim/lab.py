@@ -19,25 +19,32 @@ def read(basyx: str, store: str) -> dict:
     order whose process has every step, the state store's vocabulary and the table's routing. RuntimeError: why not."""
     server = AasServer(basyx, timeout=30)
     shells = {s["id"]: s for s in server.listing("shells")}
-    orders = sorted((int(m[1]) for s in shells.values() if (m := re.fullmatch(r"Order(\d+)Process", s.get("idShort", "")))),
-                    reverse=True)
+    orders = sorted((int(m[1]) for s in shells.values() if (m := re.fullmatch(r"Order(\d+)", s.get("idShort", "")))), reverse=True)
     of = lambda shell: [r["keys"][-1]["value"] for r in shell.get("submodels", [])]        # noqa: E731
     get = lambda id_: server.get(f"submodels/{b64(id_)}")                                  # noqa: E731
     for number in orders:
         order = f"Order{number:04d}"
-        structures = f"{AAS}{order}Process/submodels/ProcessStructures"
-        if f"{AAS}{order}" in shells and structures in of(shells[f"{AAS}{order}Process"]) and whole(get(structures)):
+        process = runs(next((get(id_) for id_ in of(shells.get(f"{AAS}{order}", {})) if id_.endswith("/OrderInformation")), None)) or f"{AAS}{order}Process"
+        structures = f"{process}/submodels/ProcessStructures"
+        if f"{AAS}{order}" in shells and process in shells and structures in of(shells[process]) and whole(get(structures)):
             break
     else:
         raise RuntimeError("no order on the AAS server has a process with every step")
-    mine = [s for s in shells.values() if (not re.fullmatch(r"Order\d+(Process)?", s.get("idShort", ""))
-            or s["idShort"] in (order, f"{order}Process"))
+    mine = [s for s in shells.values() if (not re.fullmatch(r"Order\d+(Process)?|.+Process_[0-9a-f]{12}(_\d+)?", s.get("idShort", ""))
+            or s["idShort"] == order or s["id"] == process)
             and not ((s.get("assetInformation") or {}).get("assetType") or "").startswith(HARDWARE)]    # (no part without skills)
     wanted = [id_ for s in mine for id_ in of(s) if id_.rsplit("/", 1)[-1] not in NOT_NEEDED]
     with ThreadPoolExecutor(8) as pool:
         submodels = {id_: found for id_, found in zip(wanted, pool.map(get, wanted)) if found}
     routing = server.get(f"submodels/{b64(f'{AAS}{LINE}/submodels/Parameters')}/submodel-elements/PlanarRouting/$value")
-    return {"shells": mine, "submodels": submodels, "vocabulary": vocabulary(store), "routing": routing or {}, "order": order}
+    return {"shells": mine, "submodels": submodels, "vocabulary": vocabulary(store), "routing": routing or {}, "order": order, "process": process}
+
+
+def runs(information: dict | None) -> str | None:
+    """The Process AAS an order names in its OrderInformation: its own, or one it shares with others (D95)."""
+    lines = next((e.get("value") for e in (information or {}).get("submodelElements") or [] if e.get("idShort") == "OrderLines"), None)
+    process = next((e.get("value") for e in (lines or [{}])[0].get("value") or [] if e.get("idShort") == "Process"), None)
+    return process["keys"][-1]["value"] if process else None
 
 
 def whole(structures: dict | None) -> bool:

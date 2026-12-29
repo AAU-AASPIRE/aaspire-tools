@@ -260,6 +260,15 @@ def test_the_newest_order_with_the_whole_process(monkeypatch):
     assert found["order"] == "Order0002" and found["routing"] == {"Lanes": {}}
     assert {s["idShort"] for s in found["shells"]} == {"Order0002", "Order0002Process", "Vial2mL"}
     assert set(found["submodels"]) == {k for k in submodels if "Order0002" in k or "Vial2mL" in k}
+    # An order made on a process it shares with others names it (D95); the other shared ones stay out.
+    shells += [shell("Order0004", "OrderInformation"), shell("VialProcess_0123456789ab", "ProcessStructures"), shell("VialProcess_ba9876543210")]
+    submodels[f"{aas}Order0004/submodels/OrderInformation"] = {"submodelElements": [{"idShort": "OrderLines", "value": [
+        {"value": [{"idShort": "Process", "value": {"keys": [{"value": f"{aas}VialProcess_0123456789ab"}]}}]}]}]}
+    submodels[f"{aas}VialProcess_0123456789ab/submodels/ProcessStructures"] = graph(*whole)
+    found = lab.read("http://x", "http://y")
+    assert (found["order"], found["process"]) == ("Order0004", f"{aas}VialProcess_0123456789ab")
+    assert {s["idShort"] for s in found["shells"]} == {"Order0004", "VialProcess_0123456789ab", "Vial2mL"}
+    del shells[-3:]
     submodels[f"{aas}Order0002Process/submodels/ProcessStructures"] = submodels[f"{aas}Order0001Process/submodels/ProcessStructures"] = None
     with pytest.raises(RuntimeError, match="every step"):
         lab.read("http://x", "http://y")

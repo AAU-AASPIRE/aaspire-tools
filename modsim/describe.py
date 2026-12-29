@@ -156,7 +156,7 @@ def describe(lab: dict, line: dict) -> dict:
         if line.get("motion"):
             drives(child(does, "MoveToPosition", "PropertySet"), line["motion"])
     return {"shells": shells, "submodels": submodels, "modules": modules, "ends": [name for name, *_ in at_ends],
-            "process": f"{AAS}{lab['order']}Process"}
+            "process": lab["process"]}
 
 
 def drives(properties: dict, motion: dict) -> None:
