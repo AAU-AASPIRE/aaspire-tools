@@ -189,10 +189,13 @@ def wstr(text):
 
 
 def declare(group, variables):
-    """Add VarDeclarations from {name: type or (type, initial)}."""
+    """Add VarDeclarations from {name: type or (type, initial)}; ``UINT[4]``: an array, counted from 1."""
     for name, value in variables.items():
         typ, initial = spec(value)
         attrs = dict(Name=name, Type=typ)
+        if typ.endswith("]"):
+            typ, _, size = typ[:-1].partition("[")
+            attrs = dict(Name=name, Type=typ, ArraySize=f"1..{size}")
         if initial is not None:
             attrs["InitialValue"] = initial
         elem(group, "VarDeclaration", **attrs)
@@ -510,6 +513,11 @@ class Wiring:
 
     def __init__(self):
         self.fbs, self.events, self.data, self.groups, self.links = [], [], [], [], []
+        self.comments = {}
+
+    def say(self, **comments):
+        """What a block is there for, by its name: the comment the IDE shows on it."""
+        self.comments |= comments
 
     def group(self, name, comment, members, cols=8, dx=4600, dy=3400):
         """Show ``members`` together in a titled group (see :func:`arrange`); groups stack in the order given."""
@@ -542,7 +550,9 @@ class Wiring:
     def emit(self, net, x, y, dx):
         """Write the instances in one row (no overlapping blocks) and the connections, then the groups."""
         for i, (name, typ, params) in enumerate(self.fbs):
-            fb(net, name, typ, x + i * dx, y, **params)
+            el = fb(net, name, typ, x + i * dx, y, **params)
+            if name in self.comments:
+                el.set("Comment", self.comments[name])
         connections(net, self.events, self.data, self.links)
         order = {"FB": 0, "SubApp": 1}                  # FBs ahead of subapps already in the network
         net[:] = sorted(net, key=lambda e: order.get(e.tag, 2))
