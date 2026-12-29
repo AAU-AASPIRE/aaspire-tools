@@ -9,6 +9,7 @@ BASE = "https://smartproductionlab.aau.dk"
 SKILL = f"{BASE}/skill"
 # The variables every command has; a command's other variables are its parameters and results.
 OWN = ("Session", "Accepted", "ErrorID")
+HARDWARE = f"{BASE}/Resource/Hardware"     # the class of the parts without skills (modreg/parts.yaml)
 
 
 def children(element: dict | None) -> list[dict]:
@@ -40,9 +41,10 @@ def also(element: dict) -> list[str]:
 
 def parts(structure: dict | None) -> list[dict]:
     """The Nodes of a Hierarchical Structures submodel's EntryNode that are parts, not points of
-    interest (ARSO 0.12: a point is a CoManagedEntity with a meaning, where a shuttle stands, say)."""
-    return [n for n in children(at(structure, "EntryNode"))
-            if not (n.get("entityType") == "CoManagedEntity" and also(n))]
+    interest (ARSO 0.12: a point is a CoManagedEntity with a meaning, where a shuttle stands, say), and
+    not hardware either: a part without skills (``HARDWARE``), which is no equipment of a program."""
+    return [n for n in children(at(structure, "EntryNode")) if n.get("modelType", "Entity") == "Entity"
+            and not (n.get("entityType") == "CoManagedEntity" and also(n)) and not any(k.startswith(HARDWARE) for k in also(n))]
 
 
 def skill_path(held: dict | None, name: str) -> list[str]:
