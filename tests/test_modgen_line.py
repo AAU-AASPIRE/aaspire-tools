@@ -10,6 +10,7 @@ import yaml
 
 from iec61499_mgmt.sysfile import load_application
 from modgen import LINES, generate, line_specs, load_any, load_line, project_dir, spec_file
+from modgen.fbxml import Wiring, subscribe
 from modgen.line import PARK
 from modgen.lineaas import derive, dock, environments, shell, stations_of, with_process
 from modgen.lineflow import HANDLING, OUTCOMES, Walk, flow, local
@@ -318,3 +319,15 @@ def test_every_block_and_pin_says_what_it_is_for(spec):
         assert len(set(names)) == len(names), path.name                  # IEC names do not tell case apart
     system = ET.parse(root / f"{spec.project}.sys").getroot()
     assert [b.get("Name") for b in system.iter() if b.tag in ("FB", "SubApp") and not b.get("Comment")] == []
+
+
+def test_a_channel_with_a_loose_value_is_not_generated(tmp_path):
+    """FORTE refuses a local channel whose ends differ in one type, and a value nothing is connected to has no type."""
+    net = Wiring()
+    net.fb("From", subscribe(2), QI="TRUE")
+    net.da("Ids.Id", "From.ID")
+    net.da("From.RD_1", "Logic.Where")
+    with pytest.raises(ValueError, match="RD_2"):
+        net.check_channels()
+    net.da("From.RD_2", "Logic.Phase")
+    net.check_channels()
