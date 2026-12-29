@@ -15,13 +15,15 @@ A skill planned for a capability narrower than what its steps contribute says wh
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import chain, count
 
-from modgen.spec import Composite
+from modgen.spec import Composite, ModuleSpec
+from modsync.aasjson import submodel
 from modsync.described import described
 
 from .check import check
-from .domain import Domain
+from .domain import PRODUCT, Domain
 from .lift import flow, names
 from .plan import NoPlan, Planned, plan, start_state
 from .read import read
@@ -37,6 +39,7 @@ class Composed:
     skill: Composite
     steps: list[Planned]
     domain: Domain
+    made_for: dict[str, float | bool] = field(default_factory=dict)     # the product's values the plan rests on (``rests_on``)
 
 
 def requiring(domain: Domain, capability: str, vocabulary: Vocabulary | None = None) -> Domain:
@@ -64,11 +67,32 @@ def planned(domain: Domain, capability: str, values: dict, results: tuple[str, .
     return domain, steps
 
 
+def rests_on(domain: Domain, capability: str, values: dict) -> dict[str, float | bool]:
+    """The ``values`` the plan for ``capability`` depends on, by their names: those the requirement's own conditions and bounds
+    name (MinImmersion), and the state of the product it starts from (its container's InnerDiameter). For a product where one of
+    them is another the plan was not checked."""
+    cap = domain.capabilities[capability]
+    named = {name for c in (*cap.pre, *cap.post, *cap.invariant) for name in c.expression.names}
+    named |= {v.meaning for c in domain.capabilities.values() for v in c.variables.values() if v.subject == PRODUCT}
+    return {name: value for name, value in values.items() if name in named and isinstance(value, (int, float))}
+
+
+def unused(name: str, skill: Composite, spec: ModuleSpec, made_for: dict, others: dict[str, dict]) -> str:
+    """``name``, or with a number after it where a skill of the module has it that does something else: a skill planned for one
+    product stays as it is when another needs its own. ``others``: what each of them was planned for, where it says so."""
+    def alike(n: str) -> bool:
+        other = spec.composites[n]
+        return all(made_for.get(k) == v for k, v in others.get(n, {}).items()) and (other.execute, other.stop, other.results, other.capability) == (
+            skill.execute, skill.stop, skill.results, skill.capability)
+    names = chain((name,), (f"{name}{n}" for n in count(2)))
+    return next(n for n in names if n not in spec.skills and (n not in spec.composites or alike(n)))
+
+
 def compose(module: dict, components: list[dict], capability: str, values: dict, results: tuple[str, ...] = (),
             name: str | None = None) -> Composed:
     """Plan ``capability`` with ``values`` (and ``results``) on the module and describe the skill that
-    carries it out as ``name`` (default: Planned<capability>). NoPlan if the module cannot."""
-    from modreg.offer import described_skill           # modreg writes AASs; it reads the vocabulary from here
+    carries it out as ``name`` (default: Planned<capability>, numbered where the module has another of that name). NoPlan if the module cannot."""
+    from modreg.offer import described_skill, planned_for           # modreg writes AASs; it reads the vocabulary from here
     domain, steps = planned(read(module, components), capability, values, results)
     spec = described(module, components)
     named = names(domain, steps)
@@ -88,5 +112,7 @@ def compose(module: dict, components: list[dict], capability: str, values: dict,
     skill = Composite(description=f"{capability} ({told}{', giving ' + ', '.join(results) if results else ''}), planned",
                       execute=flow(domain, steps), stop=list(spec.procedures.get(STOP, [])), results=sources,
                       capability=capability if narrower else None)
-    name = name or f"Planned{capability}"
-    return Composed(described_skill(module, components, name, skill), name, skill, steps, domain)
+    made_for = rests_on(domain, capability, values)
+    others = {n: v for (c, n), v in planned_for(submodel(module, "CapabilityDescription")).items() if c == capability}
+    name = name or unused(f"Planned{capability}", skill, spec, made_for, others)
+    return Composed(described_skill(module, components, name, skill), name, skill, steps, domain, made_for)

@@ -29,6 +29,7 @@ class Property:
     maximum: str | None = None
     value: str | None = None
     parameter: str | None = None         # the element of the parameter that sets it
+    planned: bool = False                # no parameter: the product's value the skill was planned for
 
 
 @dataclass

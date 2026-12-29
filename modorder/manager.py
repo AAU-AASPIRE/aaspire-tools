@@ -1,7 +1,7 @@
 """The order manager: an order's life from the GUI's request to its end (plan D56 (1)).
 
     Created   the request read; refused (400) if it cannot be an order
-    Planning  its Process AAS generated: the product's Bill of Process and the order's nests, planned (``planning``)
+    Planning  a skill a step needs and no module has made for it (``adapting``); its Process AAS generated: the product's Bill of Process and the order's nests, planned (``planning``)
               and published; or, where the order names a Process AAS, that one
     Checked   the backend can run it (else Refused, with why); what the modules lack of its material is a warning
     Scheduled the backend's schedule (none yet: bt-controller admits the units in turn); first, where the line's
@@ -65,8 +65,9 @@ def instances(envs: list[dict]) -> list[str]:
 
 
 class Manager(Queueing, Modules, Recovering):
-    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None):
+    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None, adapting=None):
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
+        self.adapting = adapting                    # gives a module a skill a product needs (``adapting``); None: never
         self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
         self.lock = threading.RLock()
         self.orders: dict[int, Order] = {}
@@ -210,9 +211,11 @@ class Manager(Queueing, Modules, Recovering):
     def _plan_or_match(self, order: Order, reasons: list[str], warnings: list[str], envs: list[dict] | None = None) -> None:
         """Its Process AAS, planned and published or the one it names, and who can run it (D76), into the order. ``envs``: the line
         it is made on; none: as its configuration has it, or as it stands."""
+        could: list[str] = []                       # what a module could be given for it (``adapting``): said where it is refused
+
         def line_for_it():
             line = self._line_of(order)
-            whole = line_environments(self.aas)
+            whole = self._adapted(order, line_environments(self.aas), line, could, warnings)
             return self._planned_line(order, on_line(whole, line) if line else whole, line)
         if not order.process or order.process == self.process_id(order):
             if self.planner is None:
@@ -233,6 +236,19 @@ class Manager(Queueing, Modules, Recovering):
             reasons += matched.reasons
             warnings += matched.warnings
             order.eligibility = matched.eligibility
+        reasons += could if reasons else []
+
+    def _adapted(self, order: Order, whole: list[dict], line: str | None, could: list[str], warnings: list[str]) -> list[dict]:
+        """The line with the skills its product lacks made for it (``adapting``), told in the order's warnings; into ``could`` what
+        did not succeed or is not allowed. A module in storage is switched off: it is given none."""
+        product = next((e for e in whole if e["assetAdministrationShells"][0]["id"] == order.product), None)
+        if self.adapting is None or product is None:
+            return whole
+        found = self.adapting(product, on_line(whole, line) if line else whole, self.aas.publish, in_storage(whole, line))
+        could += found.reasons
+        warnings += found.done
+        now = {e["assetAdministrationShells"][0]["id"]: e for e in found.line}
+        return [now.get(e["assetAdministrationShells"][0]["id"], e) for e in whole]
 
     @staticmethod
     def _stored_away(roles: dict[str, list[str]], envs: list[dict], line: str | None) -> list[str]:

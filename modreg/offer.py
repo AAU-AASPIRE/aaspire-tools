@@ -42,7 +42,7 @@ from aas_model.submodel_templates.knowledge import Knowledge
 from aas_model.submodel_templates.parameters import ResourceParameters
 from aas_model.submodel_templates.variables import Variables
 from .call_form import axes_by_aas, held_by_aas
-from .profile import OFFERED_SET, Aimc, AimcMappingConfigurations, Describer, capability_description, prop, put
+from .profile import OFFERED_SET, PLANNED_FOR, Aimc, AimcMappingConfigurations, Describer, capability_description, prop, put
 from .projection import project, target
 
 
@@ -186,6 +186,22 @@ def bare(element):
     return [bare(v) for v in element] if isinstance(element, list) else element
 
 
+def planned_for(description: dict | None) -> dict[tuple[str, str], dict[str, float | bool]]:
+    """What the planned skills say they were planned for: (capability, skill) by their names -> the product's values, by name."""
+    found = {}
+    for box in children(at(description, OFFERED_SET)):
+        values = {}
+        for container in children(at(box, "PropertySet")):
+            value = at(container, "Value")
+            if qualifiers(value).get(PLANNED_FOR) == "true":
+                values[container["idShort"]] = value["value"] == "true" if value.get("valueType") == "xs:boolean" else float(value["value"])
+        meant = (at(box, "Capability") or {}).get("supplementalSemanticIds")
+        for relation in children(at(box, "CapabilityRelations")) if values and meant else ():
+            if relation.get("modelType") == "RelationshipElement" and (relation.get("second") or {}).get("keys"):
+                found[(local(meant[0]["keys"][0]["value"]), relation["second"]["keys"][-1]["value"])] = values
+    return found
+
+
 def stated_facts(description: dict | None) -> tuple[dict, dict, list[dict]]:
     """What a Capability Description states beyond the skills: per capability class (meaning ->
     (name, its facts)), the names its containers have (capability, skill element) -> idShort, and
@@ -205,7 +221,7 @@ def stated_facts(description: dict | None) -> tuple[dict, dict, list[dict]]:
         facts = {}
         for container in children(at(box, "PropertySet")):
             value = at(container, "Value")
-            if value is None or qualifiers(value).get("Derived") == "true":
+            if value is None or {"Derived", PLANNED_FOR} & {k for k, v in qualifiers(value).items() if v == "true"}:
                 continue
             if value["modelType"] != "Range" and value.get("value") is None:
                 continue                                  # a state its constraints are about, not a fact
@@ -377,17 +393,25 @@ def declare(module: dict, asset: Module) -> None:
         add(parameters, children(submodel(made, "Parameters")), "submodelElements")
 
 
-def capabilities(module: dict, components: list[dict]) -> dict:
+def capabilities(module: dict, components: list[dict], made_for: dict[tuple[str, str], dict] | None = None) -> dict:
     """The module's AAS with its offered capabilities derived anew from its skills and those of its
     components (``modreg.derive``): what a skill sets is replaced, the facts the description states
     for a capability are kept, a container keeps its name, a capability written by hand that no
     skill offers stays, and one a skill no longer offers goes. A skill described but not built
-    offers its capability after a reconfiguration."""
+    offers its capability after a reconfiguration. ``made_for``: what skills planned just now were planned for (``planned_for``,
+    which is kept too): a skill planned for one container is not offered for another."""
+    from .capabilities import vocabulary
     module = copy.deepcopy(module)
     old = next((s for s in module["submodels"] if s["idShort"] == "CapabilityDescription"), None)
     stated, named, by_hand = stated_facts(old)
     found = reached_offers(module, components, derived_offers(project([module, *components], structure=False)))
     found += planned_offers(module, components, {o.capability for o in found})
+    made_for = {**planned_for(old), **(made_for or {})}
+    for offer in found:
+        has = {local(p.meaning) for p in offer.properties}
+        offer.properties += [Property(f"{BASE_URL}/semantics/{name}", vocabulary().unit(name), planned=True,
+                                      value=str(value).lower() if isinstance(value, bool) else str(value))
+                             for name, value in made_for.get((offer.name, offer.skill_name), {}).items() if name not in has]
     spec = described(module, components)
     spec = spec.model_copy(update={"capabilities": {**(spec.capabilities or {}), **{n: s for n, s in stated.values() if s.at}}})  # where each needs its unit
     description = capability_description(found, stated, named, composed(module, components), execution=written(module, components, found),

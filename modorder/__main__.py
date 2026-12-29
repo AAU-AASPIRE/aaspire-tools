@@ -8,6 +8,7 @@ import argparse
 
 from modreg.service import AasServer
 
+from .adapting import Adapting
 from .backends import BtController, StoreUnits
 from .manager import Manager
 from .planning import LINE, Planner
@@ -28,6 +29,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8096)
     p.add_argument("--poll", type=float, default=2.0, help="seconds between progress queries (default: 2)")
+    p.add_argument("--reconfigure", action="store_true", help="where no module can do a step of an order, plan the skill it "
+                   "lacks and create it on the running module (modplan, modsync); without this the order is refused, and says "
+                   "which module could be given which skill")
     p.add_argument("--learn", action="store_true", help="after each order, learn the line's durations from the trace "
                    "(modlearn, D65; InfluxDB from INFLUX_URL, INFLUX_ORG, INFLUX_TOKEN)")
     p.add_argument("--learn-valid-from", action="append", default=[], metavar="AAS=TIME", help="runs of this resource, or "
@@ -46,7 +50,7 @@ def main(argv: list[str] | None = None) -> None:
         else:
             print("--learn without INFLUX_TOKEN: the line's durations are not learned", flush=True)
     manager = Manager(aas, BtController(args.controller, aas, store=StoreUnits(args.store) if args.store else None),
-                      Planner(args.planner, args.store, args.line), learn=learn)
+                      Planner(args.planner, args.store, args.line), learn=learn, adapting=Adapting(args.reconfigure))
     follow(manager, args.poll)
     server = serve(manager, args.host, args.port)
     print(f"modorder on {args.host}:{args.port}, {len(manager.orders)} orders on {args.basyx}", flush=True)

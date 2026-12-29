@@ -434,17 +434,17 @@ class Registry:
                     self.file(registration.id_short, kind).unlink(missing_ok=True)
         return registration
 
-    def derive(self, shell: str) -> dict:
+    def derive(self, shell: str, made_for: dict | None = None) -> dict:
         """The offered capabilities of a module on the AAS server derived anew from its skills and
         those of its components (``modreg.offer.capabilities``), and put back: after the skill
-        editor saved the Skills submodel, or a skill was built."""
+        editor saved the Skills submodel, or a skill was built (``made_for``: what one planned just now was planned for)."""
         if self.server is None:
             raise Refused(400, "derive", ["the service has no AAS server (--basyx) to read the module from"])
         try:
             module, components = desired.load(self.server.url, shell)
         except desired.NotDescribed as e:
             raise Refused(404, "derive", [str(e)]) from e
-        derived = capabilities(module, components)
+        derived = capabilities(module, components, made_for)
         stored = desired.store(self.server.url, derived, module)
         found = []
         for box in offer_children(offer_at(desired.submodel(derived, "CapabilityDescription"), OFFERED_SET)):
@@ -570,7 +570,7 @@ class Registry:
         if request.get("write"):
             # Whoever planned it (the skill editor, Match and plan) is told what the module offers now.
             try:
-                found["derived"] = self.derive(shell)
+                found["derived"] = self.derive(shell, {(capability, composed.name): composed.made_for})
             except Refused as e:
                 found["derived"] = {"error": str(e), "reasons": e.reasons}
         return found

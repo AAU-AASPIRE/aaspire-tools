@@ -1299,12 +1299,17 @@ class Describer:
                   for item, part in parts.items()]]
 
 
-def capability_property(name: str, iri: str, value: CapabilityProperty, derived: bool):
+PLANNED_FOR = "PlannedFor"                          # marks a value of the product a planned skill rests on: true of that skill alone
+
+
+def capability_property(name: str, iri: str, value: CapabilityProperty, derived: bool, planned: bool = False):
     """A property of a capability: a value, the values it takes (IDTA 02020's list) or a range, in a
-    unit; ``derived``: a skill sets it."""
+    unit; ``derived``: a skill sets it; ``planned``: what the skill was planned for."""
     marks = [Qualifier(type_="Unit", value=value.unit, kind="ConceptQualifier")] if value.unit else []
     if derived:
         marks.append(Qualifier(type_="Derived", value="true", kind="ConceptQualifier"))
+    if planned:
+        marks.append(Qualifier(type_=PLANNED_FOR, value="true", kind="ConceptQualifier"))
     about = dict(id_short="Value", supplemental_semantic_ids=[iri], display_name={"en": name},
                  description=value.description, qualifiers=marks)
     if value.values:
@@ -1369,7 +1374,7 @@ def capability_description(found: list[Offer], stated: dict[str, tuple[str, Capa
             prop = local(found_prop.meaning)
             value = (CapabilityProperty(value=constant(found_prop.value), unit=found_prop.unit) if found_prop.value is not None else
                      CapabilityProperty(minimum=float(found_prop.minimum), maximum=float(found_prop.maximum), unit=found_prop.unit))
-            put(properties, prop, capability_property(prop, found_prop.meaning, value, derived=True))
+            put(properties, prop, capability_property(prop, found_prop.meaning, value, derived=not found_prop.planned, planned=found_prop.planned))
         # A capability only a plan would realize has no skill yet (``offer.planned_offers``).
         realized = {"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=capability_path(id_short),
                                                         second=path(offer.keys[0][1], *offer.keys[1:]))} if offer.keys else {}

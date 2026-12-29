@@ -39,3 +39,23 @@ def test_a_planned_skill_is_created_online_and_runs(module):                 # n
     assert ua.value("Skills/PlannedFilling/Results/FillWeight") == pytest.approx(2.0)      # the simulated scale
     # The program is what the recorded AAS describes.
     assert read(module.client, module.host, module.port, recorded, components, record_=config).differences.empty
+
+
+def test_the_order_manager_creates_the_skill_an_order_lacks(module):         # noqa: F811
+    """Central control does what a module's agent does: a syringe has to be filled from the bottom up, which no skill does; the
+    skill is planned, created on the running module, and the order planned on what the module offers then."""
+    from modorder.adapting import Adapting
+    from modorder.order import CHECKED
+    from test_modorder_adapting import ordered, server, syringe
+    ua, a = module.ua, "orchestrator-1"
+    aas_server = server(syringe(), *(lambda m, c: [m, *c])(*aas(module.cand.spec, "pc")))
+    _, order = ordered(aas_server, Adapting(reconfigure=True, port=module.port))
+    assert order.state == CHECKED, order.reasons
+    assert any("was given the skill PlannedBottomUpFilling, planned for it: create" in w for w in order.warnings), order.warnings
+    assert ua.call("Occupation/Occupy", a) == [True, 0]
+    assert ua.call("Module/Reset", a) == [True, 0]
+    ua.expect("Module/State", STATES["Idle"], timeout=20)
+    assert ua.call("Module/Start", a) == [True, 0]
+    ua.expect("Module/State", STATES["Execute"])
+    assert ua.call("Skills/PlannedBottomUpFilling/Start", a)[:2] == [True, 0]
+    assert ua.value("Skills/PlannedBottomUpFilling/State") == SKILL_STATES["Succeeded"]
