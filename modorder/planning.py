@@ -146,6 +146,13 @@ def merged(envs: list[dict]) -> dict:
                                                                   "conceptDescriptions")}
 
 
+def _title(env: dict) -> str:
+    """What a person calls an AAS: its display name, else its idShort."""
+    shell = env["assetAdministrationShells"][0]
+    names = {n.get("language"): n.get("text") for n in shell.get("displayName") or []}
+    return names.get("en") or next(iter(names.values()), None) or shell.get("idShort") or shell["id"]
+
+
 def steps_of(product: dict) -> dict[str, str]:
     """The product's steps: NodeId -> the step's identity in its Production Sequence (``<submodel id>#Steps.<key>``)."""
     for sm in product.get("submodels", []):
@@ -168,6 +175,11 @@ class Planner:
 
     def __init__(self, root: Path | str | None = None, store: str | None = None, line: str = LINE):
         self.root, self.store, self.line = Path(root) if root else BESIDE, store, line
+
+    def key(self, product: str, envs: list[dict], line: str | None) -> str | None:
+        """What the process of ``product`` on the line of ``envs`` depends on (D95): ``processes.key``."""
+        from . import processes
+        return processes.key(product, envs, line, processes.planner_print(self.root))
 
     def _load(self):
         if not (self.root / "pddl_planner").is_dir():
@@ -234,7 +246,7 @@ class Planner:
         line = order.line or self.line
         process = Process(
             id_short=process_id.rsplit("/", 1)[-1], id=process_id,
-            display_name={"en": f"{order.id_short}: its units' process"},
+            display_name={"en": f"{order.id_short if process_id == f'{order.id}Process' else _title(product)}: its units' process"},
             process_information=pi.ProcessInformation(
                 id_short="ProcessInformation", Product=pi.Product(value=shell(order.product)),
                 Line=pi.Line(value=shell(line)),

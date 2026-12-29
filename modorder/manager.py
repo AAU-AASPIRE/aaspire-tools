@@ -1,8 +1,9 @@
 """The order manager: an order's life from the GUI's request to its end (plan D56 (1)).
 
     Created   the request read; refused (400) if it cannot be an order
-    Planning  a skill a step needs and no module has made for it (``adapting``); its Process AAS generated: the product's Bill of Process and the order's nests, planned (``planning``)
-              and published; or, where the order names a Process AAS, that one
+    Planning  a skill a step needs and no module has made for it (``adapting``); its Process AAS: the one kept for the product on the
+              modules the line has (``processes``, D95), else generated: the product's Bill of Process planned (``planning``) and
+              published, for the next order too; or, where the order names a Process AAS, that one
     Checked   the backend can run it (else Refused, with why); what the modules lack of its material is a warning
     Scheduled the backend's schedule (none yet: bt-controller admits the units in turn); first, where the line's
               resources are not all running, the readiness task that brings them up (D64 (4)), and the units once
@@ -43,6 +44,7 @@ from .modules import Modules
 from .order import (ABORTED, ACTIVE, CHANGING, CHECKED, CREATED, ENDED, FINISHED, HELD, INTERRUPTED, PLANNING, QUEUED, REFUSED, RELEASED,
                     RUNNING, SCHEDULED, Order, OrderError, now, readiness_process, requested)
 from .planning import CATALOG, line_environments, on_line, resource_states
+from .processes import NAMED, Processes
 from .queueing import Queueing
 from .recovering import PLANNING as RECOVERY_PLANNED
 from .recovering import RUNS, WAITING, Recovering
@@ -64,12 +66,13 @@ def instances(envs: list[dict]) -> list[str]:
             and ((s.get("assetInformation") or {}).get("assetType") or "").startswith(RESOURCE)]
 
 
-class Manager(Queueing, Modules, Recovering):
+class Manager(Queueing, Modules, Recovering, Processes):
     def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None, adapting=None):
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
         self.adapting = adapting                    # gives a module a skill a product needs (``adapting``); None: never
         self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
         self.lock = threading.RLock()
+        self.sharing = threading.Lock()             # held while a shared process is looked for and planned (D95)
         self.orders: dict[int, Order] = {}
         self.called_off: set[int] = set()          # orders being aborted: a release under way begins nothing for them
         self.preparing: dict[int, str] = {}         # an order's readiness task running: its Process AAS (D64 (4))
@@ -173,16 +176,16 @@ class Manager(Queueing, Modules, Recovering):
             return order
 
     def check(self, number: int) -> Order:
-        """Plan the order's Process AAS (or take the one it names) and ask the backend: Checked, or Refused with why."""
+        """Find or plan the order's Process AAS (or take the one it names) and ask the backend: Checked, or Refused with why."""
         with self.lock:
             order = self.get(number)
             if order.state != CREATED:
                 raise OrderError(409, [f"{order.id_short} is {order.state}; only a Created order is checked"])
-            order.move(PLANNING, "the order's own Process AAS" if order.process else (self.planner.name if self.planner else ""))
+            order.move(PLANNING, NAMED if order.process else (self.planner.name if self.planner else ""))
             self._keep(order)
-        reasons, warnings = [], []
+        reasons, warnings, kept = [], [], False
         try:
-            self._plan_or_match(order, reasons, warnings)
+            kept = self._plan_or_match(order, reasons, warnings)
         except OrderError as e:                      # the configuration it asks for is none of the line's
             reasons += e.reasons
         except RuntimeError as e:                    # the AAS server did not answer: refused, not left in Planning
@@ -204,39 +207,32 @@ class Manager(Queueing, Modules, Recovering):
                 order.reasons = reasons
                 order.move(REFUSED, "cannot be run as asked")
             else:
-                order.move(CHECKED, f"{order.process} for {self.backend.name}")
+                order.move(CHECKED, f"{order.process}{', planned before,' if kept else ''} for {self.backend.name}")
             self._keep(order)
             return order
 
-    def _plan_or_match(self, order: Order, reasons: list[str], warnings: list[str], envs: list[dict] | None = None) -> None:
-        """Its Process AAS, planned and published or the one it names, and who can run it (D76), into the order. ``envs``: the line
-        it is made on; none: as its configuration has it, or as it stands."""
+    def _plan_or_match(self, order: Order, reasons: list[str], warnings: list[str], envs: list[dict] | None = None) -> bool:
+        """Its Process AAS, the one kept for it, a new one or the one it names, and who can run it (D76), into the order. ``envs``: the line
+        it is made on; none: as its configuration has it, or as it stands. True where the process is one kept (``processes``)."""
         could: list[str] = []                       # what a module could be given for it (``adapting``): said where it is refused
+        kept = False
 
         def line_for_it():
             line = self._line_of(order)
             whole = self._adapted(order, line_environments(self.aas), line, could, warnings)
             return self._planned_line(order, on_line(whole, line) if line else whole, line)
-        if not order.process or order.process == self.process_id(order):
+        if not self._asked_for(order):
             if self.planner is None:
                 reasons.append("no planner, and the order names no Process AAS")
             else:
-                planned = self.planner.plan(order, envs or line_for_it(), self.process_id(order))
-                reasons += planned.reasons
-                warnings += planned.warnings
-                order.eligibility = planned.eligibility
-                if planned.environment is not None:
-                    try:
-                        self.aas.publish(planned.environment)
-                        order.process, order.revision = planned.process, "0"
-                    except RuntimeError as e:
-                        reasons.append(f"the AAS server did not take the Process AAS: {e}")
+                kept = self._find_or_plan(order, envs or line_for_it(), reasons, warnings)
         elif hasattr(self.planner, "match") and (process := self._process(order.process)) is not None:
             matched = self.planner.match(order, envs or line_for_it(), process)           # one it names: who can run it (D76)
             reasons += matched.reasons
             warnings += matched.warnings
             order.eligibility = matched.eligibility
         reasons += could if reasons else []
+        return kept
 
     def _adapted(self, order: Order, whole: list[dict], line: str | None, could: list[str], warnings: list[str]) -> list[dict]:
         """The line with the skills its product lacks made for it (``adapting``), told in the order's warnings; into ``could`` what

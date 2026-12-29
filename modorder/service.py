@@ -96,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
                                          "orders": len(m.orders)})
             if method == "GET" and parts == ["products"]:
                 return self.answer(200, m.products())
+            if parts[:1] == ["processes"]:
+                return self.processes(method, parts[1:])
             if parts and parts[0] in ("queue", "modules", "configurations"):
                 return self.line(method, parts)
             if parts[:1] != ["orders"] or len(parts) > 4:
@@ -162,6 +164,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.answer(200, {"unresolved": m.unresolved(number, deviation)})
                 return self.answer(200, m.close(number, deviation, body.get("reason"), body.get("unresolved")).body())
         return self.answer(405, {"error": f"{method} {self.path}"})
+
+    def processes(self, method: str, parts: list[str]):
+        """The processes orders share (D95): all of them, the one an order of ?product (on ?configuration) would run, one withdrawn."""
+        m = self.manager
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        match (method, *parts):
+            case ("GET",):
+                return self.answer(200, m.processes())
+            case ("GET", "for"):
+                if not asked.get("product"):
+                    raise OrderError(400, ["product: the product type AAS's id"])
+                return self.answer(200, m.process_for(asked["product"], asked.get("configuration")))
+            case ("POST", name, "withdraw"):
+                return self.answer(200, m.withdraw(name))
+        return self.answer(404 if method == "GET" else 405, {"error": f"{method} {self.path}"})
 
     def line(self, method: str, parts: list[str]):
         """What concerns the line and not one order (D85): the queue, the modules, the configurations."""
