@@ -16,7 +16,7 @@ it will have (``_fit``), again where these are not the ones it was planned for."
 from __future__ import annotations
 
 from . import changeover as c
-from .order import ABORTED, ACTIVE, CHANGING, CHECKED, ENDED, FULFILLED, QUEUED, Order, OrderError, now
+from .order import ABORTED, ACTIVE, CHANGING, CHECKED, ENDED, FULFILLED, MAS, QUEUED, Order, OrderError, now
 from .planning import line_environments, on_line, resource_states
 from .stock import PLACE
 
@@ -40,6 +40,8 @@ class Queueing:
             order = self.get(number)
             if order.state not in (CHECKED, QUEUED):
                 raise OrderError(409, [f"{order.id_short} is {order.state}; only a Checked order is queued"])
+            if order.controller == MAS:
+                raise OrderError(409, [f"{order.id_short} is for the agents, which change no line over: release it when its turn is"])
             waiting = [o for o in self.queued() if o is not order]
             at = len(waiting) if position is None else min(max(position - 1, 0), len(waiting))
             if order.state != QUEUED:

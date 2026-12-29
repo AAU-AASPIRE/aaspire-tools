@@ -221,6 +221,7 @@ def order_aas(order: Order) -> OrderAas:
         OrderNumber=t.OrderNumber(value=f"{order.number:04d}"),
         Line=t.OrderProductionLine(value=_shell(order.line)) if order.line else None,
         Configuration=t.OrderConfiguration(value=_shell(order.configuration)) if order.configuration else None,
+        Controller=t.OrderController(value=order.controller),
         DueDate=t.OrderDueDate(value=order.due) if order.due else None,
         Priority=t.OrderPriority(value=str(order.priority)), Instances=t.OrderInstances(value=str(order.instances)),
         OrderGoal=_goal(order.goal), OrderLines=t.OrderLines(value=[line]))
@@ -307,7 +308,7 @@ def read_order(shell: dict, submodels: list[dict]) -> Order | None:
         number=int(named.group(1)), id=shell["id"], product=_target(first.get("ProductType")),
         quantity=value(first.get("Quantity"), int, 0), line=_target(i.get("Line")), process=_target(first.get("Process")),
         revision=value(first.get("RecipeRevision")), due=value(i.get("DueDate")), priority=value(i.get("Priority"), int, 0),
-        instances=value(i.get("Instances"), int, 0), configuration=_target(i.get("Configuration")), position=value(m.get("Position"), int),
+        instances=value(i.get("Instances"), int, 0), configuration=_target(i.get("Configuration")), controller=value(i.get("Controller")) or "bt", position=value(m.get("Position"), int),
         changeover=_read_changeover(by_name.get("Changeover")),
         sampling=Sampling(kind=sampling.get("Kind") or "All", every=int(sampling.get("Every") or 1),
                           offset=int(sampling.get("Offset") or 0), rate=float(sampling.get("Rate") or 1.0),

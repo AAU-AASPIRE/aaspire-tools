@@ -23,7 +23,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from .changeover import on_the_line
-from .order import ABORTED, ACTIVE, ENDED, HELD, INTERRUPTED, RUNNING, Order, OrderError, instant, now
+from .order import ABORTED, ACTIVE, ENDED, HELD, INTERRUPTED, MAS, RUNNING, Order, OrderError, instant, now
 from .planning import line_environments, on_line, resource_states
 from .recovery import OCCUPANCY, Unplanned, World, units_left
 
@@ -100,6 +100,8 @@ class Recovering:
         planned yet: a person says first where the units are."""
         with self.lock:
             order = self.get(number)
+            if order.controller == MAS:
+                raise OrderError(409, [f"{order.id_short} is the agents': the line's Reset, given under Agents (MAS), brings it back"])
             if other := self.asked_back(but=order):
                 raise OrderError(409, [f"the line is to be brought back for {other.id_short} already, all of it"])
             record, begins = order.recovery, False

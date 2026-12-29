@@ -20,6 +20,8 @@ A Checked order may also be put into the queue (D85, ``queueing``): Queued until
 line is made ready for it, and Scheduled as above. What a person does to the line meanwhile, a module moved, loaded or
 counted, they enter through ``modules``.
 
+The order says who runs it (D96): bt-controller, or the agents (``agents``), which bring up, count and recover by themselves.
+
 A task of it that failed raised a deviation (D66), kept in the order's AAS. The line is brought back on request, the whole of it at
 once (``recovering``, D88): planned, run once a person has approved it, and never beside an order. That closes the deviations it
 puts right. No order is released while a shuttle in Maintenance stands at a module.
@@ -41,7 +43,7 @@ from .aas import order_environment, read_order
 from .backends import Backend, NoAnswer, StoreUnits
 from .changeover import in_storage, on_the_line
 from .modules import Modules
-from .order import (ABORTED, ACTIVE, CHANGING, CHECKED, CREATED, ENDED, FINISHED, HELD, INTERRUPTED, PLANNING, QUEUED, REFUSED, RELEASED,
+from .order import (ABORTED, ACTIVE, BT, CHANGING, CHECKED, CREATED, ENDED, FINISHED, HELD, INTERRUPTED, MAS, PLANNING, QUEUED, REFUSED, RELEASED,
                     RUNNING, SCHEDULED, Order, OrderError, now, readiness_process, requested)
 from .planning import CATALOG, line_environments, on_line, resource_states
 from .processes import NAMED, Processes
@@ -67,8 +69,10 @@ def instances(envs: list[dict]) -> list[str]:
 
 
 class Manager(Queueing, Modules, Recovering, Processes):
-    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None, adapting=None):
+    def __init__(self, aas, backend: Backend, planner=None, base: str = f"{BASE_URL}/aas", learn=None, adapting=None,
+                 agents=None, gateway=None):
         self.aas, self.backend, self.planner, self.base = aas, backend, planner, base.rstrip("/")
+        self.agents, self.gateway = agents, gateway  # the agents as a backend, and who says which of the two is in charge (D96)
         self.adapting = adapting                    # gives a module a skill a product needs (``adapting``); None: never
         self.learn = learn                          # called on a thread of its own when an order ends (modlearn, D65)
         self.lock = threading.RLock()
@@ -110,6 +114,22 @@ class Manager(Queueing, Modules, Recovering, Processes):
         self.look, self.planning = threading.Event(), threading.Lock()      # look: the forecast is to be made again
         if self.queued():
             self.look.set()
+
+    def _by(self, order: Order) -> Backend:
+        """Who runs the order (D96)."""
+        if order.controller == MAS and self.agents is None:
+            raise RuntimeError("the order manager was started without the agents (--agents, --gateway)")
+        return self.agents if order.controller == MAS else self.backend
+
+    def _in_charge(self, order: Order) -> list[str]:
+        """Why the order is not released: the line's other orchestrator is in charge. Nothing where the gateway does not say."""
+        try:
+            now_ = self.gateway.line().get("orchestrator") if self.gateway is not None else None
+        except RuntimeError:
+            return []
+        names = {BT: "bt-controller", MAS: "the agents"}
+        return [f"the line is under {names[now_]}, and {order.id_short} is for {names[order.controller]}: switch the line's orchestrator first"] \
+            if now_ in names and now_ != order.controller else []
 
     def _store(self) -> StoreUnits | None:
         url = getattr(self.planner, "store", None)
@@ -191,9 +211,12 @@ class Manager(Queueing, Modules, Recovering, Processes):
         except RuntimeError as e:                    # the AAS server did not answer: refused, not left in Planning
             reasons.append(str(e))
         if not reasons:
-            found = self.backend.check(order)
-            reasons += found.reasons
-            warnings += found.warnings
+            try:
+                found = self._by(order).check(order)
+                reasons += found.reasons
+                warnings += found.warnings
+            except RuntimeError as e:
+                reasons.append(str(e))
         if not reasons:
             try:
                 stocked = self._stocked(order)
@@ -207,7 +230,7 @@ class Manager(Queueing, Modules, Recovering, Processes):
                 order.reasons = reasons
                 order.move(REFUSED, "cannot be run as asked")
             else:
-                order.move(CHECKED, f"{order.process}{', planned before,' if kept else ''} for {self.backend.name}")
+                order.move(CHECKED, f"{order.process}{', planned before,' if kept else ''} for {self._by(order).name}")
             self._keep(order)
             return order
 
@@ -262,6 +285,8 @@ class Manager(Queueing, Modules, Recovering, Processes):
         envs = on_line(envs, line) if line else envs
         if missing := self._stored_away(roles, envs, line):
             return Stocked(missing, roles=roles)
+        if order.controller == MAS:                 # what a module holds its agent counts, and has refilled
+            return Stocked(roles=roles)
         away, asked = in_storage(envs, line), roles
         roles = {r: [m for m in able if m not in away] for r, able in roles.items()}
         store = self._store()
@@ -296,7 +321,7 @@ class Manager(Queueing, Modules, Recovering, Processes):
             if asked := self.asked_back():
                 raise OrderError(409, [f"the line is to be brought back for {asked.id_short}: have that done, or decline it"])
             try:                                  # since it was Checked its Process AAS may have changed, or the form read
-                reasons = self.backend.check(order).reasons
+                reasons = self._in_charge(order) or self._by(order).check(order).reasons
                 stocked = Stocked(reasons) if reasons else self._stocked(replace(order, quantity=order.quantity - order.begun()))
             except RuntimeError as e:
                 raise OrderError(503, [str(e)]) from e
@@ -337,7 +362,7 @@ class Manager(Queueing, Modules, Recovering, Processes):
         """Plan and start the readiness task ``order`` needs (D64 (4)): its Process AAS, None where none is needed (or there
         is no store to tell). OrderError where a resource cannot be brought up or the task not started."""
         store = getattr(self.planner, "store", None)
-        if store is None or not hasattr(self.planner, "readiness"):
+        if store is None or not hasattr(self.planner, "readiness") or order.controller == MAS:      # (its agent brings a module up)
             return None
         line = self._line_of(order)
         envs = line_environments(self.aas)
@@ -379,10 +404,10 @@ class Manager(Queueing, Modules, Recovering, Processes):
         order.move(SCHEDULED, "no scheduler yet: the backend admits the units in turn")
         units = [{k: u[k] for k in ("index", "line", "sampled")} for u in order.to_come()]
         order.mark("Released")
-        order.move(RELEASED, f"{len(units)} units to {self.backend.name}")
+        order.move(RELEASED, f"{len(units)} units to {self._by(order).name}")
         try:
             self._keep(order)                       # before they begin: read back later, it is not taken for one that did not
-            self.backend.submit(order, units)
+            self._by(order).submit(order, units)
         except NoAnswer as e:                       # it may have begun: ``_whether_begun`` finds out
             raise OrderError(503, [f"{e}; whether it took {order.id_short} shows in a moment"]) from e
         except (OrderError, RuntimeError) as e:
@@ -423,7 +448,7 @@ class Manager(Queueing, Modules, Recovering, Processes):
             changed += [o for o in self.orders.values() if o.state == RELEASED and self._whether_begun(o)]
             for order in [o for o in self.orders.values() if o.state in (RUNNING, HELD) and o not in changed]:
                 try:
-                    found = self.backend.progress(order)
+                    found = self._by(order).progress(order)
                 except RuntimeError as e:
                     note = f"progress: {e}"
                     if not order.warnings or order.warnings[-1] != note:
@@ -462,7 +487,7 @@ class Manager(Queueing, Modules, Recovering, Processes):
                     order.move(FINISHED, self._ended(order))
                     moved = True
                 elif found.get("aborted"):
-                    order.reasons.append(f"{self.backend.name} is {found.get('state')}")
+                    order.reasons.append(f"{self._by(order).name}: {found.get('state')}")
                     order.mark("Aborted", only=("Scheduled", "Released", "Running"))
                     order.move(ABORTED)
                     order.judge()
@@ -511,15 +536,15 @@ class Manager(Queueing, Modules, Recovering, Processes):
         """An order handed to a backend that did not answer, or by a manager that ended there: it runs where the backend has
         begun with its units, else it is as before."""
         try:
-            found = self.backend.progress(order)
+            found = self._by(order).progress(order)
         except RuntimeError:
             return False
         if found.get("units") or found.get("state") in ("EXECUTE", "HELD", "SUSPENDED", "COMPLETING"):
             order.move(RUNNING)
-        elif found.get("units_error") or not self._at_rest():
+        elif found.get("units_error") or not (order.controller == MAS or self._at_rest()):
             return False
         else:
-            order.reasons.append(f"{self.backend.name} did not begin with it")
+            order.reasons.append(f"{self._by(order).name} did not begin with it")
             self._not_begun(order, "not released")
         self._record(order)
         return True
@@ -548,10 +573,10 @@ class Manager(Queueing, Modules, Recovering, Processes):
         return f"{order.outcome}: {counts}, {p['failed']} failed" + (", late" if order.late else "")
 
     def hold(self, number: int) -> Order:
-        return self._command(number, RUNNING, HELD, self.backend.hold)
+        return self._command(number, RUNNING, HELD, lambda order: self._by(order).hold(order))
 
     def unhold(self, number: int) -> Order:
-        return self._command(number, HELD, RUNNING, self.backend.unhold)
+        return self._command(number, HELD, RUNNING, lambda order: self._by(order).unhold(order))
 
     def abort(self, number: int) -> Order:
         """End the order, whatever it does. It is noted before the lock: a release may hold that for as long as it plans, and then
@@ -578,8 +603,9 @@ class Manager(Queueing, Modules, Recovering, Processes):
             if self.recovering == number:
                 self.stop_recovery(number)
             elif (order.state in ACTIVE and order.state != INTERRUPTED) or preparing:
-                self.backend.abort(order)
-                self.stopping.add(number)                     # what it leaves on the line, it says once it has stopped
+                self._by(order).abort(order)
+                if order.controller != MAS:
+                    self.stopping.add(number)                 # what it leaves on the line, it says once it has stopped
             if order.changeover.get("result") == "Running":
                 order.changeover |= {"endedAt": now(), "result": "Failed", "reasons": ["aborted on request"]}
             waited, order.position = order.state == QUEUED, None

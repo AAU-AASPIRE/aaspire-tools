@@ -3,7 +3,8 @@
     POST /orders                 an order: {"product": <product type AAS id>, "quantity": n, and optionally "line",
                                  "process" (a Process AAS to run instead of one planned for the order; no nests: the
                                  modules own theirs, D57), "due" (ISO 8601), "priority", "instances",
-                                 "configuration" (the line configuration it is made on, D85), "sampling": {"kind": "All" | "Every" | "Rate", "every", "offset", "rate", "method":
+                                 "configuration" (the line configuration it is made on, D85), "controller": "bt" (bt-controller; where
+                                 omitted) or "mas" (the agents, D96), "sampling": {"kind": "All" | "Every" | "Rate", "every", "offset", "rate", "method":
                                  "Systematic" | "Random", "seed"}}; 202 Created, then planned in the background
                                  (Planning → Checked, or Refused with its reasons); 400 not an order
     GET  /orders                 every order
@@ -91,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
         m = self.manager
         try:
             if method == "GET" and parts == ["health"]:
-                return self.answer(200, {"status": "ok", "backend": m.backend.name,
+                return self.answer(200, {"status": "ok", "backend": m.backend.name, "controllers": ["bt", *(["mas"] if m.agents is not None else [])],
                                          "aas_server": getattr(m.aas, "url", None),
                                          "orders": len(m.orders)})
             if method == "GET" and parts == ["products"]:

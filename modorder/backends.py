@@ -3,8 +3,8 @@
 ``BtController`` runs an order on bt-controller (its REST API, ``docs/ARCHITECTURE.md`` there): the order's Process
 AAS, the precedence graph planned for it (``modorder.planning``), is started as one batch of ``quantity`` units. The
 scheduler (CP-SAT, plan step 8) is not between them yet, so Scheduled passes straight on; bt-controller's batch admits
-the units in turn and compiles each unit's tree from the graph (plan 4.14 step 7). An adapter for AAS-MAS's agents (its manager's ``POST /orders``) is to come, without
-changing AAS-MAS.
+the units in turn and compiles each unit's tree from the graph (plan 4.14 step 7). The agents of AAS-MAS are the other
+backend (``agents``).
 
 What each unit became (4.16 gap 8) bt-controller does not report: its counts do not tell delivered from rejected, nor
 which unit ended how. The state store does (``StoreUnits``): bt-controller's journal holds each unit it admitted, its

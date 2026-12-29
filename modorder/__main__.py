@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 import argparse
+import os
 
 from modreg.service import AasServer
 
 from .adapting import Adapting
+from .agents import Agents, Gateway
 from .backends import BtController, StoreUnits
 from .manager import Manager
 from .planning import LINE, Planner
@@ -22,6 +24,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--basyx", required=True, help="the AAS server: the line, products and nests; the orders and their "
                                                  "Process AASs are kept there")
     p.add_argument("--controller", required=True, help="bt-controller's REST API, e.g. http://<host>:8000")
+    p.add_argument("--agents", help="the agents' manager (aaspire_mas --http), e.g. http://<host>:8095: orders may then ask for the "
+                                    "agents (D96); needs --gateway")
+    p.add_argument("--gateway", help="the line's gateway, e.g. http://<host>:8096: an order is released only while its own orchestrator "
+                                     "is in charge, and one for the agents is started, held and aborted there; where it asks for a "
+                                     "key: LINE_KEY")
     p.add_argument("--store", help="the state store (SPARQL): the line's state when an order is planned, and how each "
                                    "unit ended")
     p.add_argument("--planner", help="pddl-planner's folder (default: beside aaspire-tools)")
@@ -37,10 +44,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--learn-valid-from", action="append", default=[], metavar="AAS=TIME", help="runs of this resource, or "
                    "of this type's, are learned from only from then on (its controller changed); may be repeated")
     args = parser.parse_args(argv)
+    if args.agents and not args.gateway:
+        parser.error("--agents needs --gateway")
     aas = AasServer(args.basyx)
+    gateway = Gateway(args.gateway, os.environ.get("LINE_KEY", "")) if args.gateway else None
     learn = None
     if args.learn:
-        import os
         from modlearn.run import learn_from_trace, valid_of
         valid = dict(map(valid_of, args.learn_valid_from))
         token = os.environ.get("INFLUX_TOKEN")
@@ -50,7 +59,8 @@ def main(argv: list[str] | None = None) -> None:
         else:
             print("--learn without INFLUX_TOKEN: the line's durations are not learned", flush=True)
     manager = Manager(aas, BtController(args.controller, aas, store=StoreUnits(args.store) if args.store else None),
-                      Planner(args.planner, args.store, args.line), learn=learn, adapting=Adapting(args.reconfigure))
+                      Planner(args.planner, args.store, args.line), learn=learn, adapting=Adapting(args.reconfigure),
+                      agents=Agents(args.agents, aas, gateway) if args.agents else None, gateway=gateway)
     follow(manager, args.poll)
     server = serve(manager, args.host, args.port)
     print(f"modorder on {args.host}:{args.port}, {len(manager.orders)} orders on {args.basyx}", flush=True)

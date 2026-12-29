@@ -17,6 +17,7 @@ SCHEDULED, RELEASED, RUNNING = "Scheduled", "Released", "Running"
 FINISHED, REFUSED, ABORTED, HELD, INTERRUPTED = "Finished", "Refused", "Aborted", "Held", "Interrupted"
 ENDED = (FINISHED, REFUSED, ABORTED)
 ACTIVE = (CHANGING, RELEASED, RUNNING, HELD, INTERRUPTED)
+BT, MAS = "bt", "mas"                              # who runs an order (D96): bt-controller or the agents, as the line's gateway names them
 FULFILLED, NOT_FULFILLED = "Fulfilled", "NotFulfilled"
 
 
@@ -167,6 +168,7 @@ class Order:
     # amount, unit), forecast (planned with orders still to run before it), plannedAt, result (NotNeeded, Planned, Impossible,
     # Approved, Running, Succeeded, Failed), reasons and, as it goes, approvedAt, startedAt, endedAt.
     configuration: str | None = None
+    controller: str = BT                  # who runs it (D96)
     position: int | None = None
     changeover: dict = field(default_factory=dict)
 
@@ -336,7 +338,7 @@ class Order:
         return cls(**data)
 
 
-REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal", "configuration"}   # no nests (D57)
+REQUEST = {"product", "quantity", "line", "process", "due", "priority", "instances", "sampling", "goal", "configuration", "controller"}   # no nests (D57)
 
 
 def requested(number: int, order_id: str, request: dict) -> Order:
@@ -353,6 +355,8 @@ def requested(number: int, order_id: str, request: dict) -> Order:
     for name in ("line", "process", "due", "configuration"):
         if request.get(name) is not None and not isinstance(request[name], str):
             problems.append(f"{name}: a string")
+    if request.get("controller") not in (None, BT, MAS):
+        problems.append(f"controller: {BT} (bt-controller) or {MAS} (the agents)")
     for name in ("priority", "instances"):
         if not isinstance(request.get(name, 0), int) or request.get(name, 0) < 0:
             problems.append(f"{name}: a whole number, at least 0")
@@ -375,6 +379,6 @@ def requested(number: int, order_id: str, request: dict) -> Order:
         raise OrderError(400, problems)
     order = Order(number=number, id=order_id, product=product, quantity=quantity, sampling=sampling, goal=goal,
                   **{k: request.get(k) or None for k in ("line", "process", "due", "configuration")},
-                  priority=request.get("priority", 0), instances=request.get("instances", 0))
+                  priority=request.get("priority", 0), instances=request.get("instances", 0), controller=request.get("controller") or BT)
     order.move(CREATED)
     return order
