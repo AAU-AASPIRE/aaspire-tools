@@ -1,0 +1,325 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="MOD_Member" Comment="A physical module that belongs to this software module. The member keeps its own program on its own controller; this block commands it over OPC UA as any client does: it occupies it and brings it to Execute when this module resets, stops it and lets it go when this module stops, and aborts it when this module aborts. Technical: A physical module that this software module commands over OPC UA: TAKE occupies it and brings it to Execute -&gt; TAKEN, GIVE stops it and frees it -&gt; GIVEN, else FAILED(ErrorID) after TakeTimeout; aborted with this module; State, Connected and Ready are published">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="INIT" Type="EInit" Comment="Initialise, once at start-up (the INIT chain); takes the values given with it">
+        <With Var="Module" />
+        <With Var="UaRoot" />
+        <With Var="UaEnable" />
+        <With Var="Name" />
+        <With Var="Endpoint" />
+        <With Var="MemberRoot" />
+        <With Var="Session" />
+        <With Var="TakeTimeout" />
+      </Event>
+      <Event Name="TAKE" Type="Event" Comment="Occupy the member and bring it to Execute" />
+      <Event Name="GIVE" Type="Event" Comment="Stop the member and let it go" />
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="INITO" Type="EInit" Comment="Initialised: the next block of the INIT chain goes on" />
+      <Event Name="TAKEN" Type="Event" Comment="The member is in Execute and ours" />
+      <Event Name="GIVEN" Type="Event" Comment="The member is stopped and free" />
+      <Event Name="FAILED" Type="Event" Comment="It could not be taken or given back (ErrorID)">
+        <With Var="ErrorID" />
+      </Event>
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="Module" Type="WSTRING" Comment="The module's name; its local channels are named after it (loc[&lt;Module&gt;/...])" />
+      <VarDeclaration Name="UaRoot" Type="WSTRING" Comment="The module's OPC UA folder, e.g. /Objects/Filling" />
+      <VarDeclaration Name="UaEnable" Type="BOOL" Comment="Publish on OPC UA" />
+      <VarDeclaration Name="Name" Type="WSTRING" Comment="What the member is called here; it is published at UaRoot/Members/&lt;Name&gt;" />
+      <VarDeclaration Name="Endpoint" Type="WSTRING" Comment="The member's controller: opc.tcp://&lt;host&gt;:&lt;port&gt;" />
+      <VarDeclaration Name="MemberRoot" Type="WSTRING" Comment="The member's OPC UA folder, e.g. /Objects/Filling" />
+      <VarDeclaration Name="Session" Type="WSTRING" Comment="The session id the member is occupied under: this module's name" />
+      <VarDeclaration Name="TakeTimeout" Type="TIME" InitialValue="T#90s" Comment="How long taking the member or giving it back may take (it homes meanwhile)" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode, 10 ConnectionLost (nothing heard from the member)" />
+    </OutputVars>
+  </InterfaceList>
+  <FBNetwork>
+    <Group Name="Watching" Comment="The member's state and owner, read again and again; this module's own state" x="1000" y="1000" width="7945" height="3180" locked="false" />
+    <Group Name="Deciding" Comment="What the member needs next to be where it should be" x="9245" y="1000" width="7865" height="3180" locked="false" />
+    <Group Name="Commanding" Comment="The member's own methods, called as any client calls them" x="1000" y="4480" width="16110" height="2480" locked="false" />
+    <FB Name="Ids" Type="modlib::MOD_MemberIds" x="1110" y="150" Comment="Builds the addresses of the member's methods and state.">
+      <Attribute Name="GroupName" Type="STRING" Value="Watching" />
+    </FB>
+    <FB Name="Own" Type="modlib::MOD_StateView" x="3735" y="150" Comment="Watches this module's own state: when it aborts, so does the member.">
+      <Attribute Name="GroupName" Type="STRING" Value="Watching" />
+    </FB>
+    <FB Name="Read" Type="iec61499::net::CLIENT_0_2" x="6165" y="150" Comment="Reads the member's state and who occupies it.">
+      <Parameter Name="QI" Value="TRUE" />
+      <Attribute Name="GroupName" Type="STRING" Value="Watching" />
+    </FB>
+    <FB Name="Logic" Type="modlib::MOD_MemberLogic" x="990" y="150" Comment="Decides what the member needs next.">
+      <Attribute Name="GroupName" Type="STRING" Value="Deciding" />
+    </FB>
+    <FB Name="Occupy" Type="modlib::MOD_MethodCall" x="1030" y="150" Comment="The member's method Occupation/Occupy.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="Release" Type="modlib::MOD_MethodCall" x="3720" y="150" Comment="The member's method Occupation/Release.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="Clear" Type="modlib::MOD_MethodCall" x="6290" y="150" Comment="The member's method Module/Clear.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="Reset" Type="modlib::MOD_MethodCall" x="8860" y="150" Comment="The member's method Module/Reset.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="Start" Type="modlib::MOD_MethodCall" x="1030" y="1150" Comment="The member's method Module/Start.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="Stop" Type="modlib::MOD_MethodCall" x="3720" y="1150" Comment="The member's method Module/Stop.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="Abort" Type="modlib::MOD_MethodCall" x="6290" y="1150" Comment="The member's method Module/Abort.">
+      <Attribute Name="GroupName" Type="STRING" Value="Commanding" />
+    </FB>
+    <FB Name="PubUa" Type="iec61499::net::PUBLISH_3" x="4035" y="150" Comment="Writes the member's State, Connected and Ready to OPC UA, below Members/.">
+      <Attribute Name="GroupName" Type="STRING" Value="Deciding" />
+    </FB>
+    <FB Name="PollT" Type="iec61499::events::E_DELAY" x="1110" y="1650" Comment="Reads the member again 0.2 s after the last answer.">
+      <Parameter Name="DT" Value="T#200ms" />
+      <Attribute Name="GroupName" Type="STRING" Value="Watching" />
+    </FB>
+    <FB Name="SilenceT" Type="iec61499::events::E_DELAY" x="3735" y="1650" Comment="Says the connection is lost when nothing is heard for 8 s.">
+      <Parameter Name="DT" Value="T#8s" />
+      <Attribute Name="GroupName" Type="STRING" Value="Watching" />
+    </FB>
+    <FB Name="LimitT" Type="iec61499::events::E_DELAY" x="6385" y="150" Comment="Gives up taking the member, or giving it back, after TakeTimeout.">
+      <Attribute Name="GroupName" Type="STRING" Value="Deciding" />
+    </FB>
+    <EventConnections>
+      <Connection Source="INIT" Destination="Ids.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.INITO" Destination="Own.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Own.INITO" Destination="PubUa.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="PubUa.INITO" Destination="Read.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Read.INITO" Destination="Occupy.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Occupy.INITO" Destination="Release.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Release.INITO" Destination="Clear.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Clear.INITO" Destination="Reset.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Reset.INITO" Destination="Start.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Start.INITO" Destination="Stop.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Stop.INITO" Destination="Abort.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Abort.INITO" Destination="Logic.INIT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.INITO" Destination="INITO">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_OCCUPY" Destination="Occupy.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_RELEASE" Destination="Release.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_CLEAR" Destination="Clear.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_RESET" Destination="Reset.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_START" Destination="Start.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_STOP" Destination="Stop.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.CALL_ABORT" Destination="Abort.CALL">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Own.CHG" Destination="Logic.OWN">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="TAKE" Destination="Logic.TAKE">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="GIVE" Destination="Logic.GIVE">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Read.CNF" Destination="Logic.READ_CNF">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.NEXT" Destination="PollT.START">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="PollT.EO" Destination="Read.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.HEARD" Destination="SilenceT.STOP">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.LISTEN" Destination="SilenceT.START">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="SilenceT.EO" Destination="Logic.NOTHING_HEARD">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.LIMIT_START" Destination="LimitT.START">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.LIMIT_STOP" Destination="LimitT.STOP">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="LimitT.EO" Destination="Logic.TOO_LONG">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.PUB" Destination="PubUa.REQ">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.TAKEN" Destination="TAKEN">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.GIVEN" Destination="GIVEN">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.FAILED" Destination="FAILED">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+    </EventConnections>
+    <DataConnections>
+      <Connection Source="Module" Destination="Own.Module">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Name" Destination="Ids.Name">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="UaRoot" Destination="Ids.UaRoot">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Ids.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="MemberRoot" Destination="Ids.MemberRoot">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="UaEnable" Destination="PubUa.QI">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Logic.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Occupy.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Release.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Clear.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Reset.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Start.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Stop.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Session" Destination="Abort.Session">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="TakeTimeout" Destination="LimitT.DT">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Occupy.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathOccupy" Destination="Occupy.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Release.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathRelease" Destination="Release.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Clear.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathClear" Destination="Clear.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Reset.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathReset" Destination="Reset.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Start.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathStart" Destination="Start.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Stop.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathStop" Destination="Stop.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Endpoint" Destination="Abort.Endpoint">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.PathAbort" Destination="Abort.Path">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.IdRead" Destination="Read.ID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Ids.IdPub" Destination="PubUa.ID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Own.State" Destination="Logic.OwnState">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Read.QO" Destination="Logic.ReadOk">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Read.RD_1" Destination="Logic.MemberState">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Read.RD_2" Destination="Logic.MemberOwner">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.State" Destination="PubUa.SD_1">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.Connected" Destination="PubUa.SD_2">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.Ready" Destination="PubUa.SD_3">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+      <Connection Source="Logic.ErrorID" Destination="ErrorID">
+        <Attribute Name="Visible" Value="false" />
+      </Connection>
+    </DataConnections>
+  </FBNetwork>
+</FBType>

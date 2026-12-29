@@ -19,7 +19,8 @@ from .fbxml import STD, Adapter, Basic, Composite, Project, Simple
 LIB = "modlib"
 # Error codes returned by OPC UA methods and skills.
 ERRORS = {"PreconditionViolated": 1, "InvariantViolated": 2, "Timeout": 3, "NotReady": 4,
-          "NotPermitted": 5, "Busy": 6, "Interrupted": 7, "OutOfRange": 8, "WrongMode": 9}
+          "NotPermitted": 5, "Busy": 6, "Interrupted": 7, "OutOfRange": 8, "WrongMode": 9,
+          "ConnectionLost": 10}                    # of a combined module's member (modgen.members)
 # Module PackML states (ISA-TR88 numbering) used by the module state manager.
 STATES = {"Clearing": 1, "Stopped": 2, "Starting": 3, "Idle": 4, "Execute": 6, "Stopping": 7, "Aborting": 8,
           "Aborted": 9, "Resetting": 15}
@@ -1240,3 +1241,6 @@ def make_library(p: Project):
     make_skill_run(p)
     make_parameters(p)
     make_flow(p)
+    from .members import make_members
+
+    make_members(p)

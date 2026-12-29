@@ -6,7 +6,7 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import LIBRARY_PROJECT, generate, generate_library, load, manifest_path, project_dir, specs, library_specs
+from . import LIBRARY_PROJECT, generate, generate_library, load, manifest_path, project_dir, combined_specs, specs, library_specs
 from .fbxml import laid_out_anew
 from .library import LIB
 
@@ -21,7 +21,7 @@ def main():
                              "arranged in the IDE (Filling and Stoppering are): only when they ask for it. "
                              "Default: keep everything where it is")
     args = parser.parse_args()
-    paths = [Path(p) for p in args.spec] or [*specs(), *library_specs()]
+    paths = [Path(p) for p in args.spec] or [*specs(), *combined_specs(), *library_specs()]
     if args.list:
         rows = [(LIBRARY_PROJECT, LIB)] + [(s.project, s.package) for s in map(load, paths)]
         for project, package in rows:

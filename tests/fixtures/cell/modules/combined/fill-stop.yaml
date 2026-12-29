@@ -1,0 +1,37 @@
+# One software module out of two physical ones: the filling and the stoppering module as a single module that
+# fills one vial while the vial before it gets its stopper. It has no IO. Each member keeps its own program on its
+# own controller and is commanded over OPC UA (modgen.members), so this program can run on any controller: on one
+# of the two Pis, on a third, or on a PC. What the members' skills take and give is read from their own
+# specifications; nothing changes in them, and each is still a module of its own when this one lets it go.
+# An example: no module of the line (the planners do not see it, specs() leaves this folder out).
+# Regenerate: python -m modgen
+module: FillStop
+project: FillStopModule
+package: fillstop
+opcua_root: /Objects/FillStop
+
+targets:
+  pc: {host: localhost}
+  pi: {host: 172.20.100.181, user: admin, io: gpio}      # any controller that reaches both members
+
+# Side by side at the table, one flyway (240 mm) apart: so two shuttles stand at them at the same time.
+members:
+  Filler: {module: filling, endpoints: {pc: "opc.tcp://localhost:4841"}}
+  StopperPress: {module: stoppering, endpoints: {pc: "opc.tcp://localhost:4842"}, location: {y: 240.0}}
+
+skills:
+  Filling: {member: Filler, skill: Filling}
+  Stoppering: {member: StopperPress, skill: Stoppering}
+
+composites:
+  FillAndStopper:
+    description: Fill the vial at the filling point while the vial at the stoppering point gets its stopper
+    parameters:
+      Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
+      InsertPosition: {unit: mm, minimum: 0.0, maximum: 60.0, default: 40.0, meaning: InsertPosition,
+                       description: Where along the axis the needle's tip goes}
+    execute:
+      - parallel:
+          - [{Filling: {Volume: Volume, InsertPosition: InsertPosition}}]
+          - [Stoppering]
+    results: {FillWeight: Filling.FillWeight}

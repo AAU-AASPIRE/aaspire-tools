@@ -360,6 +360,54 @@
     "exported": false
   },
   {
+    "type": "modlib::MOD_MethodLatch",
+    "kind": "SimpleFB",
+    "file": "Members/Base/MOD_MethodLatch.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::MOD_MethodCall",
+    "kind": "CompositeFB",
+    "file": "Members/Base/MOD_MethodCall.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::MOD_MemberIds",
+    "kind": "SimpleFB",
+    "file": "Members/Base/MOD_MemberIds.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::MOD_MemberLogic",
+    "kind": "BasicFB",
+    "file": "Members/Base/MOD_MemberLogic.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::MOD_Member",
+    "kind": "CompositeFB",
+    "file": "Members/MOD_Member.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::SKILL_MemberIds",
+    "kind": "SimpleFB",
+    "file": "Members/Base/SKILL_MemberIds.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::SKILL_MemberLogic",
+    "kind": "BasicFB",
+    "file": "Members/Base/SKILL_MemberLogic.fbt",
+    "exported": false
+  },
+  {
+    "type": "modlib::SKILL_Member",
+    "kind": "CompositeFB",
+    "file": "Members/SKILL_Member.fbt",
+    "exported": false
+  },
+  {
     "type": "filler::EL_NeedleAxis",
     "kind": "BasicFB",
     "file": "Equipment/Base/EL_NeedleAxis.fbt",
@@ -412,6 +460,18 @@
     "kind": "CompositeFB",
     "file": "Skills/SK_MoveNeedleUp.fbt",
     "exported": true
+  },
+  {
+    "type": "iec61499::net::CLIENT_0_2",
+    "kind": "GenericComm",
+    "file": "Generic/CLIENT_0_2.fbt",
+    "exported": false
+  },
+  {
+    "type": "iec61499::net::CLIENT_1_2",
+    "kind": "GenericComm",
+    "file": "Generic/CLIENT_1_2.fbt",
+    "exported": false
   },
   {
     "type": "iec61499::net::PUBLISH_0",

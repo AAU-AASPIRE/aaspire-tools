@@ -42,6 +42,7 @@ WAIT_FREE = 0.5                      # s a primitive waits for an item another h
 def unsupported(spec: ModuleSpec) -> list[str]:
     """What of ``spec`` this runtime cannot run (empty: all of it)."""
     found = [f"{name}: an item with a position" for name, eq in spec.equipment.items() if eq.position]
+    found += [f"{name}: another module, commanded over OPC UA" for name in spec.members]
     flows = [(name, c.execute) for name, c in spec.composites.items()] + \
             [(name, c.stop) for name, c in spec.composites.items()] + list(spec.procedures.items())
     found += [f"{name}: a parallel or decision block" for name, nodes in flows if not linear(nodes)]

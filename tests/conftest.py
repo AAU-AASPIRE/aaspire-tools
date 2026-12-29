@@ -27,8 +27,8 @@ if not os.environ.get("MODGEN_CELL"):
     FIXTURE_CELL = Path(tempfile.mkdtemp(prefix="modgen-cell-")) / "cell"
     shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "cell" / "modules", FIXTURE_CELL / "modules")
     os.environ["MODGEN_CELL"] = str(FIXTURE_CELL)
-    from modgen import SPECS, generate, load       # noqa: E402
-    for spec in sorted(SPECS.glob("*.yaml")):
+    from modgen import combined_specs, generate, load, specs       # noqa: E402
+    for spec in [*specs(), *combined_specs()]:
         generate(load(spec))
 
 # The lab's CAD (aaspire-internal/cad/aas, private) is not used, so the results are the same without it: the tests of the

@@ -19,6 +19,16 @@ module must give one), ``equipment`` (the item) and ``skills``. ``$Name`` in it 
 
 A module that is another one but for a few values is ``like: <spec>`` with those values.
 
+A combined module (``members``, modgen.members) names the specification of each physical module it commands,
+and a skill of its own names the member's skill that carries it out:
+
+    members: {Filler: {module: filling}}
+    skills: {Filling: {member: Filler, skill: Filling}}
+
+What the member's specification says is written into them: its OPC UA folder and controllers, the skill's
+parameters and results, and what the member states of itself for the capabilities it now lends (the container it
+takes, the point it works at, moved by the member's ``location``), unless this specification states it.
+
 ``read_spec`` gives the whole specification as plain data, as if it had been written out: nothing after it
 (the generator, modreg, modsync, modpy) knows of components. It is fail-closed as the specification is:
 an unknown component, parameter or skill is an error, not ignored.
@@ -115,6 +125,72 @@ def expanded(data: dict, folder: Path) -> dict:
     return {**data, "equipment": equipment, "skills": merged(skills, data.get("skills") or {})}
 
 
+def joined(data: dict, folder: Path, targets) -> dict:
+    """A combined module's specification with what its members' specifications say written into its members and skills."""
+    if not data.get("members"):
+        return data
+    from .spec import load                          # spec reads its files with this module
+
+    members, of = {}, {}
+    for name, given in data["members"].items():
+        given = dict(given)
+        file = str(given.get("module"))
+        path = next((p for f in (folder, folder.parent) if (p := f / f"{file}.yaml").is_file()), None)
+        if path is None:
+            raise ValueError(f"members.{name}: no specification {file}.yaml in {folder.as_posix()} or above it")
+        spec = of[name] = load(path)
+        if spec.members:
+            raise ValueError(f"members.{name}: {spec.module} is itself a combined module")
+        where = {t: f"opc.tcp://{spec.targets[t].host}:4840" for t in targets if t in spec.targets}
+        members[name] = merged({"opcua_root": spec.opcua_root, "endpoints": where, "description":
+                                f"The physical module {spec.module} ({spec.project})"}, {**given, "module": spec.module})
+    skills = dict(data.get("skills") or {})
+    used = {given.get("member") for given in skills.values() if isinstance(given, dict)}
+    if unknown := sorted(m for m in used if m is not None and m not in of):
+        raise ValueError(f"skills: unknown member {', '.join(unknown)}")
+    points, capabilities = {}, {}
+    for name, spec in of.items():
+        if name not in used:
+            raise ValueError(f"members.{name}: no skill of this module is carried out by it")
+        members[name] = merged({"aas": spec.aas.model_dump(exclude_none=True)}, members[name])
+        at = members[name].get("location") or {}
+        for found, own, what in ((points, spec.points, "points"), (capabilities, spec.capabilities, "capabilities")):
+            stated = data.get(what) or {}
+            if twice := sorted((set(found) & set(own)) - set(stated)):
+                raise ValueError(f"members.{name}: {what} {', '.join(twice)} come from another member too; state them here")
+            found |= {k: v.model_dump(exclude_none=True) for k, v in own.items()}
+        for point in spec.points:
+            place = points[point]["location"]
+            points[point] = {**points[point], "location": {**place, **{a: place[a] + at.get(a, 0) for a in "xyz"}}}
+    for name, given in skills.items():
+        if not (isinstance(given, dict) and given.get("member") in of):
+            continue                                # another primitive
+        spec, called = of[given["member"]], given.get("skill")
+        its = spec.skills.get(called) or spec.composites.get(called)
+        if its is None or not its.offered:
+            raise ValueError(f"skills.{name}: {spec.module} offers no skill {called} (it offers "
+                             f"{', '.join(n for n, s in [*spec.composites.items(), *spec.skills.items()] if s.offered)})")
+        base = {"description": its.description, "modes": list(its.modes), "results": {r: r for r in its.results},
+                "parameters": {p: pr.model_dump(exclude_none=True) for p, pr in its.parameters.items()},
+                "result_types": {r: spec.outcome(called, r) for r in its.results}}
+        skills[name] = merged(base, given)
+        for p, pr in skills[name]["parameters"].items():
+            within(f"skills.{name}.{p}", pr, its.parameters.get(p))
+    return {**data, "members": members, "skills": skills, "points": merged(points, data.get("points") or {}),
+            "capabilities": merged(capabilities, data.get("capabilities") or {})}
+
+
+def within(where: str, given: dict, its) -> None:
+    """A parameter of a member's skill may be narrower here than at the member, never wider: the member checks it again,
+    and refuses."""
+    if its is None:
+        raise ValueError(f"{where}: the member's skill has no such parameter")
+    low, high = given.get("minimum"), given.get("maximum")
+    if given.get("type", "LREAL") != its.type or (its.minimum is not None and (low is None or low < its.minimum)) or (
+            its.maximum is not None and (high is None or high > its.maximum)):
+        raise ValueError(f"{where}: beyond the member's own limits ({its.type}, {its.minimum} to {its.maximum})")
+
+
 def written(path: Path, seen: tuple = ()) -> dict:
     """The specification at ``path`` as it is written, laid over the one it is ``like``."""
     if path in seen:
@@ -132,4 +208,5 @@ def written(path: Path, seen: tuple = ()) -> dict:
 def read_spec(path: Path) -> dict:
     """The specification at ``path`` (YAML) as plain data, written out in full."""
     path = Path(path).resolve()
-    return expanded(written(path), path.parent)
+    data = expanded(written(path), path.parent)
+    return joined(data, path.parent, list(data.get("targets") or {"pc": None}))

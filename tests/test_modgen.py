@@ -5,13 +5,13 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from iec61499_mgmt.sysfile import load_application
-from modgen import (LIBRARY_PROJECT, LIBRARY_SPECS, SPECS, generate, generate_library, library_specs, load,
+from modgen import (LIBRARY_PROJECT, LIBRARY_SPECS, SPECS, combined_specs, generate, generate_library, library_specs, load,
                     manifest_path, project_dir, read_spec, specs, system_file)
 from modgen.module import app_name
 from modgen.spec import ModuleSpec
 
 FILLER = LIBRARY_SPECS / "filler.yaml"
-ALL = [*specs(), *library_specs()]                 # the line's modules and the generator's test module
+ALL = [*specs(), *combined_specs(), *library_specs()]   # the line's modules, the combined ones and the generator's test module
 
 
 def raw(path=FILLER):

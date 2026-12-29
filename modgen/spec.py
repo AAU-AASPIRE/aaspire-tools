@@ -56,6 +56,8 @@ RESERVED = {"CONTROL", "UASTART", "PUBPARAMS", "PUBRESULTS", "RELEASE", "EXECUTE
 CONTRACT = {"PRE", "POST", "INV", "TIMED", "RUNTIME", "COMMAND", "ARG", "STOPCOMMAND", "TIMEOUT", "UAROOT", "UAPATH",
             "IDPARAMS", "IDRESULTS", "MODULE", "UAENABLE", "METHODS", "HOLDER", "RELEASEAFTER", "STATE", "ERRORID",
             "MODES"}
+# The further inputs of a member's skill's block.
+MEMBER_PINS = {"ENDPOINT", "MEMBERROOT", "SKILLPATH", "MEMBERSESSION"}
 # What an equipment item with a position adds itself: where it is, whether that is known (it has
 # been at its home switch) and whether a move is under way; and the command that moves it to its argument.
 ACTUAL, HOMED, MOVING, MOVE = "ActualPosition", "Homed", "Moving", "MoveTo"
@@ -383,6 +385,42 @@ class Parameter(Model):
         return repr(float(value)) if self.type == "LREAL" else str(int(value))
 
 
+class Result(Model):
+    """What a member's skill gives as a result: its type and unit, read from the member's specification."""
+    type: Literal["BOOL", "LREAL"] = "LREAL"
+    unit: str | None = None
+
+
+class Member(Model):
+    """A physical module that this one commands over OPC UA (a combined module's; ``modgen.members``): a module
+    of its own, with its own program on its own controller. In a specification ``module`` names the member's
+    specification; ``modgen.components`` reads from it its OPC UA folder, where it is on each target (its own
+    target of that name, port 4840) and what its skills take and give."""
+    module: str
+    opcua_root: str = Field(pattern=r"^(/[A-Za-z][A-Za-z0-9_]*)+$")
+    endpoints: dict[str, str]                  # target -> opc.tcp://<host>:<port>, the member's controller
+    take_timeout: str = Field(default="90s", pattern=DURATION)   # homing included; and giving it back
+    description: str = ""
+    # Where the member's base is in this module's frame, turned as this one: its points are moved by it.
+    location: Location = Location()
+    aas: "Aas" = Field(default_factory=lambda: Aas())            # the member's own identity, to name it by
+
+    @field_validator("location")
+    @classmethod
+    def not_turned(cls, value):
+        if value.rx or value.ry or value.rz:
+            raise ValueError("a member stands as the module stands: x, y and z only")
+        return value
+
+    @field_validator("endpoints")
+    @classmethod
+    def opc_tcp(cls, value):
+        for target, endpoint in value.items():
+            if not re.fullmatch(r"opc\.tcp://[^/#;\]\s]+:\d+", endpoint):
+                raise ValueError(f"{target}: {endpoint} is not opc.tcp://<host>:<port>")
+        return value
+
+
 class Skill(Model):
     """Skill primitive: one equipment command until ``postcondition`` holds or ``after`` has passed.
 
@@ -391,9 +429,15 @@ class Skill(Model):
 
     ``move_to: <parameter>`` on an item with a position is short for: the command ``MoveTo`` with
     that parameter as its argument, requiring that the position is known, until the item is there.
+
+    ``member: <Member>`` with ``skill: <its skill>``: the member carries it out. Its parameters are the member's
+    skill's (with this specification's changes laid over them), its results too.
     """
     description: str = ""
     equipment: str | None = None
+    member: str | None = None
+    skill: str | None = None                   # the member's skill
+    result_types: dict[str, Result] = Field(default_factory=dict)
     move_to: str | None = None                 # parameter holding the position to move to
     command: str | None = None
     arg: str | float | None = None             # ST expression over parameters -> the command's argument
@@ -427,7 +471,17 @@ class Skill(Model):
 
     @model_validator(mode="after")
     def ends(self):
-        """Exactly one end condition; no equipment means no command."""
+        """Exactly one end condition; no equipment means no command. A member's skill ends as the member says."""
+        if (self.member is None) != (self.skill is None):
+            raise ValueError("A member's skill names both: member and skill")
+        if self.member is not None:
+            if given := [k for k in ("equipment", "command", "arg", "stop", "postcondition", "after") if getattr(self, k) is not None]:
+                raise ValueError(f"A member's skill is carried out by the member: not {given}")
+            if self.precondition != "TRUE" or self.invariant != "TRUE" or set(self.results) != set(self.result_types):
+                raise ValueError("A member's skill has the member's conditions and results")
+            if taken := sorted(p for p in self.parameters if p.upper() in CONTRACT | MEMBER_PINS):
+                raise ValueError(f"parameter names taken by the skill's block {taken}")
+            return self
         if (self.postcondition is None) == (self.after is None):
             raise ValueError("A skill ends either by postcondition (a sensor) or by after (a time)")
         if self.equipment is None and (self.command or self.postcondition or self.results):
@@ -696,6 +750,7 @@ class ModuleSpec(Model):
     # The first target is the default one (run_module.py, the live tests).
     targets: dict[str, Target] = Field(default_factory=lambda: {"pc": Target()})
     equipment: dict[str, Equipment] = Field(default_factory=dict)
+    members: dict[str, Member] = Field(default_factory=dict, max_length=4)   # of a combined module (SKILL_Join4)
     skills: dict[str, Skill] = Field(default_factory=dict)
     composites: dict[str, Composite] = Field(default_factory=dict)
     procedures: dict[PROCEDURES, list[Step]] = Field(default_factory=dict)
@@ -710,11 +765,15 @@ class ModuleSpec(Model):
     @model_validator(mode="after")
     def check(self):
         """References resolve, names are unique and expressions use only known names."""
-        for name in [*self.equipment, *self.skills, *self.composites]:
+        for name in [*self.equipment, *self.members, *self.skills, *self.composites]:
             if not re.match(IDENT, name):
                 raise ValueError(f"Not an identifier: {name}")
-        if clash := (set(self.skills) & set(self.composites)) | (set(self.equipment) & (set(self.skills) | set(self.composites))):
+        kinds = [set(self.equipment), set(self.members), set(self.skills), set(self.composites)]
+        if clash := {n for i, a in enumerate(kinds) for b in kinds[i + 1:] for n in a & b}:
             raise ValueError(f"Names used twice: {sorted(clash)}")
+        for name, member in self.members.items():
+            if missing := set(self.targets) - set(member.endpoints):
+                raise ValueError(f"members.{name}: no endpoint on target {sorted(missing)}")
         for name, skill in self.skills.items():
             self.check_skill(name, skill)
         for name, comp in self.composites.items():
@@ -767,6 +826,8 @@ class ModuleSpec(Model):
     def check_skill(self, name, skill: Skill):
         """A primitive's equipment, commands and expressions."""
         known = set(skill.parameters) | ST_WORDS
+        if skill.member is not None and skill.member not in self.members:
+            raise ValueError(f"{name}: unknown member {skill.member}")
         if skill.equipment is not None:
             eq = self.equipment.get(skill.equipment)
             if eq is None:
@@ -838,9 +899,7 @@ class ModuleSpec(Model):
             for node in seq:
                 if isinstance(node, Step):
                     self.check_handed(f"{owner}.{node.name}", node, parent_params, known)
-                    skill = self.skills[node.skill]
-                    eq = self.equipment.get(skill.equipment) if skill.equipment else None
-                    known.update({f"{node.name}.{r}": eq.inputs[i].type for r, i in skill.results.items()} if eq else {})
+                    known.update({f"{node.name}.{r}": self.result(node.skill, r).type for r in self.skills[node.skill].results})
                 elif isinstance(node, Parallel):
                     items = [{e for s in walk(branch) for e in self.uses(s.skill)} for branch in node.branches]
                     for i, a in enumerate(items):
@@ -862,9 +921,7 @@ class ModuleSpec(Model):
         results of execute steps that run on every path, all numbers; it is an LREAL."""
         known = {p: pr.type for p, pr in comp.parameters.items()}
         for step in always(comp.execute):
-            skill = self.skills[step.skill]
-            eq = self.equipment.get(skill.equipment) if skill.equipment else None
-            known.update({f"{step.name}.{r}": eq.inputs[i].type for r, i in skill.results.items()} if eq else {})
+            known.update({f"{step.name}.{r}": self.result(step.skill, r).type for r in self.skills[step.skill].results})
         for name in binding.parse(source).names:
             if name not in known:
                 raise ValueError(f"{owner}.results.{result}: {name} in {source!r} is neither a parameter of {owner} nor a result "
@@ -1010,11 +1067,27 @@ class ModuleSpec(Model):
         endpoint = f"{m.host}:{m.port}:{m.unit}"
         return f"modbus[{endpoint}:0::{address}]" if write else f"modbus[{endpoint}:{m.poll_ms}:{address}:]"
 
+    def result(self, skill: str, result: str) -> "Input | Result":
+        """What a primitive's result is (its ``type`` and ``unit``): the equipment input it is read from, or as the member says."""
+        decl = self.skills[skill]
+        return decl.result_types[result] if decl.member else self.equipment[decl.equipment].inputs[decl.results[result]]
+
+    def outcome(self, skill: str, result: str) -> dict:
+        """Type and unit of a result of any skill, a module level skill's too: one of a step's, or a formula (an LREAL)."""
+        if skill in self.composites:
+            step, _, inner = self.composites[skill].results[result].partition(".")
+            found = next((s for s in walk(self.composites[skill].execute) if s.name == step), None)
+            if found is None or binding.RESULT.match(self.composites[skill].results[result]) is None:
+                return {"type": "LREAL"}
+            return self.outcome(found.skill, inner)
+        found = self.result(skill, result)
+        return {"type": found.type, **({"unit": found.unit} if found.unit else {})}
+
     def uses(self, skill: str) -> list[str]:
-        """Equipment a skill (primitive or composite) commands, in order of first use."""
+        """Equipment and members a skill (primitive or composite) commands, in order of first use."""
         if skill in self.skills:
-            eq = self.skills[skill].equipment
-            return [eq] if eq else []
+            used = self.skills[skill].equipment or self.skills[skill].member
+            return [used] if used else []
         comp = self.composites[skill]
         return list(dict.fromkeys(e for s in [*walk(comp.execute), *walk(comp.stop)] for e in self.uses(s.skill)))
 

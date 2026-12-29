@@ -47,7 +47,51 @@ COMMON = {
     "Timeout": "How long the run may take before it fails with Timeout (3)",
 }
 
+MEMBER_ERROR = f"Error code: {ERRORS}, 10 ConnectionLost (nothing heard from the member)"
+REMOTE = {
+    "Endpoint": "The member's controller: opc.tcp://<host>:<port>",
+    "MemberRoot": "The member's OPC UA folder, e.g. /Objects/Filling",
+    "SkillPath": "The member's skill below MemberRoot, e.g. /Skills/Filling",
+    "ErrorID": MEMBER_ERROR,
+    "Session": "The session id the member is occupied under: this module's name",
+    "ReadOk": "The member answered the last reading",
+    "MemberState": "What the member published, as last read",
+    "NOTHING_HEARD": "No reading was answered for 8 s: the connection is lost",
+    "READ_CNF": "The member was read, or could not be (ReadOk)",
+    "NEXT": "Read again after a moment",
+    "HEARD": "The member answered: stop waiting",
+    "LISTEN": "Start waiting for the member's next answer",
+}
 KINDS = {
+    "MOD_Method": {**REMOTE, "Path": "The method's OPC UA path, e.g. /Objects/Filling/Module/Reset",
+                   "CALL": "Call the method", "CNF": "The method answered, or could not be called (Answered)",
+                   "REQ": "An answer arrived", "GotAnswer": "The call came through", "GotAccepted": "Accepted, as answered",
+                   "GotError": "ErrorID, as answered", "Answered": "The method answered",
+                   "ErrorID": f"Error code: {ERRORS}"},
+    "MOD_Member": {**REMOTE,
+                   "Name": "What the member is called here; it is published at UaRoot/Members/<Name>",
+                   "TakeTimeout": "How long taking the member or giving it back may take (it homes meanwhile)",
+                   "TAKE": "Occupy the member and bring it to Execute", "TAKEN": "The member is in Execute and ours",
+                   "GIVE": "Stop the member and let it go", "GIVEN": "The member is stopped and free",
+                   "FAILED": "It could not be taken or given back (ErrorID)",
+                   "State": PACKML, "Connected": "The member answers", "Ready": "The member is ours and in Execute",
+                   "OWN": "This module's own state changed", "OwnState": PACKML,
+                   "MemberOwner": "Who occupies the member (its OccupiedBy), as last read",
+                   "TOO_LONG": "TakeTimeout is over", "PUB": "Publish State, Connected and Ready",
+                   "LIMIT_START": "Start TakeTimeout", "LIMIT_STOP": "Stop TakeTimeout",
+                   **{f"CALL_{m}": f"Call the member's {m.capitalize()}"
+                      for m in ("OCCUPY", "RELEASE", "CLEAR", "RESET", "START", "STOP", "ABORT")}},
+    "SKILL_Member": {**REMOTE,
+                     "CALL_START": "Call the member skill's Start", "ANSWERED": "Its Start answered, or the call was given up (AnswerOk)",
+                     "AnswerOk": "The answer came (FALSE: no connection, or the run took longer than the client waits, 5 s)",
+                     "AnswerError": "ErrorID, as Start answered", "GET_RESULTS": "Read the results from the member",
+                     "GOT_RESULTS": "The results were read, or could not be (ResultsOk)", "ResultsOk": "The results were read",
+                     "MemberError": "The member skill's ErrorID, as last read", "READ": "Read the member skill's State now",
+                     "NEXT_STOP": "Stop reading", "DONE": "The member's skill succeeded", "FAILED": "It failed (ErrorID)",
+                     **{f"CALL_{m}": f"Call the member skill's {m.capitalize()}" for m in ("STOP", "ABORT", "RESET")}},
+    "SM_": {**REMOTE, "ANSWERED": "The member's Start answered (AnswerOk), with the results", "TOLD": "The answer was taken over",
+            "RECEIVED": "The results were read from the member", "CNF": "The results are taken over",
+            "AnswerOk": "The answer came; it holds the results"},
     "SKILL_Param_": {
         "INIT": "Publish the default as the value",
         "CHECK": "Check Requested against Lower..Upper",
@@ -284,6 +328,8 @@ KINDS = {
     "SK_": {
         "INIT": "Initialise: its OPC UA nodes and its equipment's channels",
         "ReleaseAfter": "Give up the equipment when the run ends (FALSE: the next step keeps it)",
+        **{k: REMOTE[k] for k in ("Endpoint", "MemberRoot", "SkillPath")},      # a member's skill
+        "MemberSession": "The session id the member is occupied under: this module's name",
     },
     "SKILL_Run": {
         "Contract": "From the skill's contract (AContract): what to do, and when it is done",
@@ -424,6 +470,8 @@ KINDS = {
 
 PATTERNS = [
     (r"I_(\w+)", "{0} as read or received"),
+    (r"A_(\w+)", "{0} as answered"),
+    (r"Path(\w+)", "OPC UA path of the member's {0}"),
     (r"CE_(\w+)", "Commanded: {0} enabled"),
     (r"C_(\w+)", "Commanded value of {0}"),
     (r"NE_(\w+)", "Sent: {0} enabled"),

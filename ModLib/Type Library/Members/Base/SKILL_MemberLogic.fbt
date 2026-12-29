@@ -1,0 +1,194 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="SKILL_MemberLogic" Comment="The state machine of SKILL_Member: start, follow, stop or abort, fetch the results. Technical: One run of a member's skill: its Start called, its State followed until it has ended, Stop repeated while it runs on after a HALT; ends with the member's error, or ConnectionLost when nothing is heard">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="START" Type="Event" Comment="Start a run, from the parent (a step of a sequence): no session check" />
+      <Event Name="HALT" Type="Event" Comment="Stop the run, from the parent" />
+      <Event Name="ABORT" Type="Event" Comment="Abort: everything off at once" />
+      <Event Name="RESET" Type="Event" Comment="Reset from Failed or Aborted to Idle" />
+      <Event Name="ANSWERED" Type="Event" Comment="Its Start answered, or the call was given up (AnswerOk)">
+        <With Var="AnswerOk" />
+        <With Var="Accepted" />
+        <With Var="AnswerError" />
+      </Event>
+      <Event Name="READ_CNF" Type="Event" Comment="The member was read, or could not be (ReadOk)">
+        <With Var="ReadOk" />
+        <With Var="MemberState" />
+        <With Var="MemberError" />
+      </Event>
+      <Event Name="GOT_RESULTS" Type="Event" Comment="The results were read, or could not be (ResultsOk)">
+        <With Var="ResultsOk" />
+      </Event>
+      <Event Name="NOTHING_HEARD" Type="Event" Comment="No reading was answered for 8 s: the connection is lost" />
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="CALL_START" Type="Event" Comment="Call the member skill's Start" />
+      <Event Name="CALL_STOP" Type="Event" Comment="Call the member skill's Stop" />
+      <Event Name="CALL_ABORT" Type="Event" Comment="Call the member skill's Abort" />
+      <Event Name="CALL_RESET" Type="Event" Comment="Call the member skill's Reset" />
+      <Event Name="READ" Type="Event" Comment="Read the member skill's State now" />
+      <Event Name="NEXT" Type="Event" Comment="Read again after a moment" />
+      <Event Name="NEXT_STOP" Type="Event" Comment="Stop reading" />
+      <Event Name="HEARD" Type="Event" Comment="The member answered: stop waiting" />
+      <Event Name="LISTEN" Type="Event" Comment="Start waiting for the member's next answer" />
+      <Event Name="GET_RESULTS" Type="Event" Comment="Read the results from the member" />
+      <Event Name="DONE" Type="Event" Comment="The member's skill succeeded" />
+      <Event Name="FAILED" Type="Event" Comment="It failed (ErrorID)">
+        <With Var="ErrorID" />
+      </Event>
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="AnswerOk" Type="BOOL" Comment="The answer came (FALSE: no connection, or the run took longer than the client waits, 5 s)" />
+      <VarDeclaration Name="Accepted" Type="BOOL" Comment="The call was accepted" />
+      <VarDeclaration Name="AnswerError" Type="UINT" Comment="ErrorID, as Start answered" />
+      <VarDeclaration Name="ReadOk" Type="BOOL" Comment="The member answered the last reading" />
+      <VarDeclaration Name="MemberState" Type="USINT" Comment="What the member published, as last read" />
+      <VarDeclaration Name="MemberError" Type="UINT" Comment="The member skill's ErrorID, as last read" />
+      <VarDeclaration Name="ResultsOk" Type="BOOL" Comment="The results were read" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode, 10 ConnectionLost (nothing heard from the member)" />
+    </OutputVars>
+  </InterfaceList>
+  <BasicFB>
+    <InternalVars>
+      <VarDeclaration Name="Seen" Type="BOOL" />
+      <VarDeclaration Name="HasAnswer" Type="BOOL" />
+      <VarDeclaration Name="InTime" Type="BOOL" />
+      <VarDeclaration Name="Halting" Type="BOOL" />
+      <VarDeclaration Name="Outcome" Type="USINT" />
+    </InternalVars>
+    <ECC>
+      <ECState Name="Idle" x="2242" y="0" />
+      <ECState Name="Begin" x="905" y="1260">
+        <ECAction Algorithm="Alg_Begin" Output="CALL_START" />
+        <ECAction Output="READ" />
+        <ECAction Output="HEARD" />
+        <ECAction Output="LISTEN" />
+      </ECState>
+      <ECState Name="Running" x="2175" y="2820" />
+      <ECState Name="Halt" x="0" y="4080">
+        <ECAction Algorithm="Alg_Halt" Output="CALL_STOP" />
+      </ECState>
+      <ECState Name="Answer" x="1945" y="4080">
+        <ECAction Algorithm="Alg_Answer" />
+      </ECState>
+      <ECState Name="Follow" x="3565" y="4080">
+        <ECAction Algorithm="Alg_Follow" Output="NEXT" />
+      </ECState>
+      <ECState Name="Heard" x="2035" y="5340">
+        <ECAction Output="HEARD" />
+        <ECAction Output="LISTEN" />
+      </ECState>
+      <ECState Name="StopAgain" x="1878" y="6700">
+        <ECAction Output="CALL_STOP" />
+      </ECState>
+      <ECState Name="Judge" x="2220" y="7960" />
+      <ECState Name="Fetch" x="1180" y="9220">
+        <ECAction Output="GET_RESULTS" />
+      </ECState>
+      <ECState Name="Fetching" x="2152" y="10680" />
+      <ECState Name="Done" x="230" y="11940">
+        <ECAction Output="NEXT_STOP" />
+        <ECAction Output="HEARD" />
+        <ECAction Output="DONE" />
+      </ECState>
+      <ECState Name="Fail" x="2800" y="9220">
+        <ECAction Output="NEXT_STOP" />
+        <ECAction Output="HEARD" />
+        <ECAction Output="FAILED" />
+      </ECState>
+      <ECState Name="Lost" x="1715" y="11940">
+        <ECAction Algorithm="Alg_Lost" Output="NEXT_STOP" />
+        <ECAction Output="FAILED" />
+      </ECState>
+      <ECState Name="Abort" x="3660" y="11940">
+        <ECAction Output="CALL_ABORT" />
+        <ECAction Output="NEXT_STOP" />
+        <ECAction Output="HEARD" />
+      </ECState>
+      <ECState Name="Reset" x="2985" y="1260">
+        <ECAction Output="CALL_RESET" />
+      </ECState>
+      <ECTransition Source="Idle" Destination="Begin" Condition="START" x="1988" y="785" />
+      <ECTransition Source="Idle" Destination="Reset" Condition="RESET" x="2902" y="710" />
+      <ECTransition Source="Begin" Destination="Running" Condition="1" x="1989" y="2195" />
+      <ECTransition Source="Running" Destination="Abort" Condition="ABORT" x="4640" y="7510" />
+      <ECTransition Source="Running" Destination="Halt" Condition="HALT" x="1502" y="3530" />
+      <ECTransition Source="Running" Destination="Answer" Condition="ANSWERED" x="2394" y="3530" />
+      <ECTransition Source="Running" Destination="Follow" Condition="READ_CNF" x="3274" y="3530" />
+      <ECTransition Source="Running" Destination="Lost" Condition="NOTHING_HEARD" x="960" y="7485" />
+      <ECTransition Source="Halt" Destination="Running" Condition="1" x="1502" y="3380" />
+      <ECTransition Source="Answer" Destination="Judge" Condition="1" x="4294" y="6100" />
+      <ECTransition Source="Follow" Destination="Heard" Condition="[ReadOk]" x="3274" y="4815" />
+      <ECTransition Source="Follow" Destination="Running" Condition="1" x="3274" y="3380" />
+      <ECTransition Source="Heard" Destination="StopAgain" Condition="[Halting AND (MemberState = 1)]" x="2383" y="6125" />
+      <ECTransition Source="Heard" Destination="Judge" Condition="1" x="482" y="6755" />
+      <ECTransition Source="StopAgain" Destination="Judge" Condition="1" x="2383" y="7410" />
+      <ECTransition Source="Judge" Destination="Done" Condition="[(Outcome = 1) AND HasAnswer AND InTime]" x="3902" y="10080" />
+      <ECTransition Source="Judge" Destination="Fetch" Condition="[(Outcome = 1) AND HasAnswer]" x="2011" y="8670" />
+      <ECTransition Source="Judge" Destination="Fail" Condition="[(Outcome = 2) AND HasAnswer]" x="2788" y="8870" />
+      <ECTransition Source="Judge" Destination="Running" Condition="1" x="-18" y="5470" />
+      <ECTransition Source="Fetch" Destination="Fetching" Condition="1" x="2011" y="10030" />
+      <ECTransition Source="Fetching" Destination="Done" Condition="GOT_RESULTS[ResultsOk]" x="1502" y="11440" />
+      <ECTransition Source="Fetching" Destination="Lost" Condition="GOT_RESULTS" x="2360" y="11265" />
+      <ECTransition Source="Fetching" Destination="Lost" Condition="NOTHING_HEARD" x="2600" y="11415" />
+      <ECTransition Source="Fetching" Destination="Abort" Condition="ABORT" x="3240" y="11440" />
+      <ECTransition Source="Done" Destination="Idle" Condition="1" x="4402" y="5950" />
+      <ECTransition Source="Fail" Destination="Idle" Condition="1" x="-113" y="4740" />
+      <ECTransition Source="Lost" Destination="Idle" Condition="1" x="5760" y="6075" />
+      <ECTransition Source="Abort" Destination="Idle" Condition="1" x="-160" y="6100" />
+      <ECTransition Source="Reset" Destination="Idle" Condition="1" x="2902" y="560" />
+    </ECC>
+    <Algorithm Name="Alg_Begin">
+      <ST>Seen := FALSE;
+HasAnswer := FALSE;
+InTime := FALSE;
+Halting := FALSE;
+Outcome := 0;
+ErrorID := 0;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Halt">
+      <ST>Halting := TRUE;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Answer">
+      <ST>HasAnswer := TRUE;
+InTime := AnswerOk;
+IF AnswerOk AND Accepted AND (AnswerError = 0) THEN
+  Outcome := 1;
+ELSIF AnswerOk THEN
+  Outcome := 2;
+  ErrorID := AnswerError;
+  IF ErrorID = 0 THEN
+    ErrorID := 4;
+  END_IF;
+END_IF;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Follow">
+      <ST>IF ReadOk AND ((MemberState = 1) OR (MemberState = 2)) THEN
+  Seen := TRUE;
+ELSIF ReadOk AND (Outcome = 0) THEN
+  IF Seen THEN
+    IF (MemberState = 3) OR ((MemberState = 0) AND (MemberError = 0)) THEN
+      Outcome := 1;
+    ELSE
+      Outcome := 2;
+      ErrorID := MemberError;
+      IF ErrorID = 0 THEN
+        ErrorID := 7;
+      END_IF;
+    END_IF;
+  ELSIF HasAnswer THEN
+    Outcome := 2;
+    ErrorID := 10;
+  END_IF;
+END_IF;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Lost">
+      <ST>ErrorID := 10;</ST>
+    </Algorithm>
+  </BasicFB>
+</FBType>

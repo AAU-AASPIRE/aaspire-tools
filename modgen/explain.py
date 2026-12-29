@@ -77,6 +77,19 @@ LIBRARY = {
     "SKILL_FailMerge": "Joins two failure events (with their error codes) into one, because a data input can only be "
                        "wired once.",
     "SKILL_Merge": "Where the two branches of a decision meet again: either branch's end goes on.",
+    "MOD_Member": "A physical module that belongs to this software module. The member keeps its own program on its own "
+                  "controller; this block commands it over OPC UA as any client does: it occupies it and brings it to Execute "
+                  "when this module resets, stops it and lets it go when this module stops, and aborts it when this module "
+                  "aborts.",
+    "MOD_MemberIds": "Builds the OPC UA addresses of a member's methods and state from its controller and its folder.",
+    "MOD_MemberLogic": "Decides what a member needs next. Each time the member is read, its state is compared with where "
+                       "it should be, and the next command goes out: so it does not matter which state it was found in.",
+    "MOD_MethodCall": "Calls one method of another module over OPC UA, with a session id, and gives its answer.",
+    "MOD_MethodLatch": "Builds the method's OPC UA address, and takes over the answer.",
+    "SKILL_Member": "One run of a member's skill: starts it at the member, reads its State until it has ended, and ends the "
+                    "same way. If nothing is heard from the member for 8 s, the run has failed with ConnectionLost.",
+    "SKILL_MemberIds": "Builds the OPC UA addresses of a member's skill.",
+    "SKILL_MemberLogic": "The state machine of SKILL_Member: start, follow, stop or abort, fetch the results.",
     "IO_DI": "One digital input (a switch, a sensor). Its Address says where the signal is: a Raspberry Pi pin, a "
              "Modbus register, or simulated. It reads the value when asked.",
     "IO_DO": "One digital output (a motor's enable, a direction, a valve). Its Address says where the signal goes: a "
@@ -104,6 +117,7 @@ MODULE_PREFIX = {
     "SC_": "The contract of a skill primitive, the only part that is its own: which command it sends (and with what "
            "argument, and which when it ends), how long it may run, and three conditions on the equipment's signals "
            "and its parameters: when it may start, when it is done, what must hold while it runs.",
+    "SM_": "Where the parameters and results of a member's skill are, here and at the member; it takes over the results.",
     "EP_": "The equipment as its skills see it, the same in every skill that uses it: plays a command (its output "
            "values, phase by phase) on the equipment's command channel, and gives the equipment's newest state.",
     "EQ_": "An equipment block: the only block that touches this equipment's pins. Skills send it what to switch "
@@ -149,6 +163,34 @@ INSIDE = {
                    "Start is refused, when the run ends when it is accepted.",
         "PubParams": "Writes the parameter values of the current run to OPC UA (Parameters/...).",
         "PubResults": "Writes the skill's results to OPC UA (Results/...) when a run succeeds.",
+        "Member": "One run at the member (SKILL_Member): starts its skill, follows it, and ends as it ends.",
+        "StartIt": "Calls the member skill's Start over OPC UA, with this module's session id and the parameters.",
+        "Results": "Reads the results from the member, when its answer to Start did not bring them.",
+    },
+    "MOD_MethodCall": {
+        "Latch": "Builds the method's address and takes over its answer.",
+        "Remote": "The OPC UA call itself.",
+    },
+    "MOD_Member": {
+        "Ids": "Builds the addresses of the member's methods and state.",
+        "Own": "Watches this module's own state: when it aborts, so does the member.",
+        "Read": "Reads the member's state and who occupies it.",
+        "Logic": "Decides what the member needs next.",
+        "PubUa": "Writes the member's State, Connected and Ready to OPC UA, below Members/.",
+        "PollT": "Reads the member again 0.2 s after the last answer.",
+        "SilenceT": "Says the connection is lost when nothing is heard for 8 s.",
+        "LimitT": "Gives up taking the member, or giving it back, after TakeTimeout.",
+        "Occupy": "The member's method Occupation/Occupy.",
+        "Release": "The member's method Occupation/Release.",
+        **{m: f"The member's method Module/{m}." for m in ("Clear", "Reset", "Start", "Stop", "Abort")},
+    },
+    "SKILL_Member": {
+        "Ids": "Builds the addresses of the member's skill.",
+        "Read": "Reads the member skill's State and ErrorID.",
+        "Logic": "The run's state machine.",
+        "PollT": "Reads the member again 0.1 s after the last answer.",
+        "SilenceT": "Says the connection is lost when nothing is heard for 8 s.",
+        **{f"Ua{m}": f"The member skill's method {m}." for m in ("Stop", "Abort", "Reset")},
     },
     "SKILL_Run": {
         "Logic": "The run's state machine (SKILL_RunLogic).",
@@ -300,6 +342,12 @@ def top_level(block, spec, root: str, module: str) -> str:
                 "the Stopping procedure; skills may be started only in Execute. The unit mode (1 Production, 2 "
                 f"Maintenance, 3 Manual) is at {root}/Module/Mode and on loc[{module}/mode]; the owner changes it with "
                 "SetMode while the module is Stopped, and a skill starts only in the modes it allows.")
+    if typ == "MOD_Member":
+        return (f"The physical module at {given.get('Endpoint')}{given.get('MemberRoot')}, commanded over OPC UA. Reset takes it "
+                f"(TAKE: occupied by {given.get('Session')}, homed, in Execute), Stop gives it back (GIVE). What it is doing is at "
+                f"{root}/Members/{name}.")
+    if typ.startswith("SKILL_Join"):
+        return "Waits for every member, so the module goes on when all are taken or given back; fails when one fails."
     if typ.startswith("EQ_"):
         eq = spec.equipment.get(name)
         pins = ", ".join(f"{k[:-len('_Address')]} = {v}" for k, v in given.items() if k.endswith("_Address")) or "no pins"
@@ -311,7 +359,8 @@ def top_level(block, spec, root: str, module: str) -> str:
         skill = typ[len("SK_"):]
         decl = spec.skills.get(skill)
         about = decl.description if decl is not None and decl.description else skill
-        equipment = f", using {decl.equipment}" if decl is not None and decl.equipment else ""
+        equipment = (f", using {decl.equipment}" if decl is not None and decl.equipment else
+                     f", carried out by the member {decl.member}" if decl is not None and decl.member else "")
         return (f"Skill {skill}, offered on its own: {about}{equipment}. A client calls Start (with the parameters), "
                 f"Stop, Abort or Reset at {root}{given.get('UaPath', '')}; State, ErrorID, Parameters and Results "
                 "are there too.")
@@ -331,7 +380,8 @@ def comment_sequence(net, spec, root: str, trail: list[str]) -> None:
             n = steps.index(block) + 1
             skill = typ[len("SK_"):]
             constants = ", ".join(f"{k} = {v}" for k, v in given.items()
-                                  if k not in ("Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAfter"))
+                                  if k not in ("Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAfter",
+                                               "Endpoint", "MemberRoot", "SkillPath", "MemberSession"))
             whose = " / ".join(trail)
             # What the skill hands the step (a wire from the sequence's input) and what the step hands back.
             handed = [f"{d.split('.', 1)[1]} from {trail[0]}'s {s}" for s, d in wires
@@ -340,8 +390,9 @@ def comment_sequence(net, spec, root: str, trail: list[str]) -> None:
                     if s.startswith(f"{name}.R_") and "." not in d]
             text = (f"Step {n} of {whose}: runs the skill {skill}" + (f" with {constants}" if constants else "")
                     + (f"; {', '.join(handed)}" if handed else "") + (f"; {', '.join(back)}" if back else "")
-                    + f". Its State and ErrorID are at {root}{given.get('UaPath', '')}; it keeps the equipment under "
-                    f"the name {given.get('Holder', '')}.")
+                    + f". Its State and ErrorID are at {root}{given.get('UaPath', '')}; "
+                    + (f"it runs at {given['Endpoint']}." if "Endpoint" in given else
+                       f"it keeps the equipment under the name {given.get('Holder', '')}."))
         elif typ == "SKILL_Core":
             text = (f"The state machine of the skill {trail[0]}: checks a client's Start (occupation, module in Execute, "
                     f"not running, values in range), publishes State and ErrorID at {root}{given.get('UaPath', '')}, "

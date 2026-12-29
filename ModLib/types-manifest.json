@@ -360,6 +360,66 @@
     "exported": true
   },
   {
+    "type": "modlib::MOD_MethodLatch",
+    "kind": "SimpleFB",
+    "file": "Members/Base/MOD_MethodLatch.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::MOD_MethodCall",
+    "kind": "CompositeFB",
+    "file": "Members/Base/MOD_MethodCall.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::MOD_MemberIds",
+    "kind": "SimpleFB",
+    "file": "Members/Base/MOD_MemberIds.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::MOD_MemberLogic",
+    "kind": "BasicFB",
+    "file": "Members/Base/MOD_MemberLogic.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::MOD_Member",
+    "kind": "CompositeFB",
+    "file": "Members/MOD_Member.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::SKILL_MemberIds",
+    "kind": "SimpleFB",
+    "file": "Members/Base/SKILL_MemberIds.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::SKILL_MemberLogic",
+    "kind": "BasicFB",
+    "file": "Members/Base/SKILL_MemberLogic.fbt",
+    "exported": true
+  },
+  {
+    "type": "modlib::SKILL_Member",
+    "kind": "CompositeFB",
+    "file": "Members/SKILL_Member.fbt",
+    "exported": true
+  },
+  {
+    "type": "iec61499::net::CLIENT_0_2",
+    "kind": "GenericComm",
+    "file": "Generic/CLIENT_0_2.fbt",
+    "exported": false
+  },
+  {
+    "type": "iec61499::net::CLIENT_1_2",
+    "kind": "GenericComm",
+    "file": "Generic/CLIENT_1_2.fbt",
+    "exported": false
+  },
+  {
     "type": "iec61499::net::PUBLISH_0",
     "kind": "GenericComm",
     "file": "Generic/PUBLISH_0.fbt",
@@ -375,6 +435,12 @@
     "type": "iec61499::net::PUBLISH_2",
     "kind": "GenericComm",
     "file": "Generic/PUBLISH_2.fbt",
+    "exported": false
+  },
+  {
+    "type": "iec61499::net::PUBLISH_3",
+    "kind": "GenericComm",
+    "file": "Generic/PUBLISH_3.fbt",
     "exported": false
   },
   {

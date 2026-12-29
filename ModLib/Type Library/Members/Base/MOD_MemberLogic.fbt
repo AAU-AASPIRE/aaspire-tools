@@ -1,0 +1,254 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="MOD_MemberLogic" Comment="Decides what a member needs next. Each time the member is read, its state is compared with where it should be, and the next command goes out: so it does not matter which state it was found in. Technical: Compares the member with where it should be (taken: occupied and in Execute; given back: stopped and free) each time it is read, and sends the next command. Taking it clears and resets it first where it needs that">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="INIT" Type="EInit" Comment="Initialise, once at start-up (the INIT chain); takes the values given with it">
+        <With Var="Session" />
+      </Event>
+      <Event Name="TAKE" Type="Event" Comment="Occupy the member and bring it to Execute" />
+      <Event Name="GIVE" Type="Event" Comment="Stop the member and let it go" />
+      <Event Name="OWN" Type="Event" Comment="This module's own state changed">
+        <With Var="OwnState" />
+      </Event>
+      <Event Name="READ_CNF" Type="Event" Comment="The member was read, or could not be (ReadOk)">
+        <With Var="ReadOk" />
+        <With Var="MemberState" />
+        <With Var="MemberOwner" />
+      </Event>
+      <Event Name="NOTHING_HEARD" Type="Event" Comment="No reading was answered for 8 s: the connection is lost" />
+      <Event Name="TOO_LONG" Type="Event" Comment="TakeTimeout is over" />
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="INITO" Type="EInit" Comment="Initialised: the next block of the INIT chain goes on" />
+      <Event Name="TAKEN" Type="Event" Comment="The member is in Execute and ours" />
+      <Event Name="GIVEN" Type="Event" Comment="The member is stopped and free" />
+      <Event Name="FAILED" Type="Event" Comment="It could not be taken or given back (ErrorID)">
+        <With Var="ErrorID" />
+      </Event>
+      <Event Name="PUB" Type="Event" Comment="Publish State, Connected and Ready">
+        <With Var="State" />
+        <With Var="Connected" />
+        <With Var="Ready" />
+      </Event>
+      <Event Name="CALL_OCCUPY" Type="Event" Comment="Call the member's Occupy" />
+      <Event Name="CALL_RELEASE" Type="Event" Comment="Call the member's Release" />
+      <Event Name="CALL_CLEAR" Type="Event" Comment="Call the member's Clear" />
+      <Event Name="CALL_RESET" Type="Event" Comment="Call the member's Reset" />
+      <Event Name="CALL_START" Type="Event" Comment="Call the member's Start" />
+      <Event Name="CALL_STOP" Type="Event" Comment="Call the member's Stop" />
+      <Event Name="CALL_ABORT" Type="Event" Comment="Call the member's Abort" />
+      <Event Name="NEXT" Type="Event" Comment="Read again after a moment" />
+      <Event Name="HEARD" Type="Event" Comment="The member answered: stop waiting" />
+      <Event Name="LISTEN" Type="Event" Comment="Start waiting for the member's next answer" />
+      <Event Name="LIMIT_START" Type="Event" Comment="Start TakeTimeout" />
+      <Event Name="LIMIT_STOP" Type="Event" Comment="Stop TakeTimeout" />
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="Session" Type="WSTRING" Comment="The session id the member is occupied under: this module's name" />
+      <VarDeclaration Name="OwnState" Type="USINT" Comment="PackML state: 1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting" />
+      <VarDeclaration Name="ReadOk" Type="BOOL" Comment="The member answered the last reading" />
+      <VarDeclaration Name="MemberState" Type="USINT" Comment="What the member published, as last read" />
+      <VarDeclaration Name="MemberOwner" Type="WSTRING" Comment="Who occupies the member (its OccupiedBy), as last read" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="State" Type="USINT" Comment="PackML state: 1 Clearing, 2 Stopped, 3 Starting, 4 Idle, 6 Execute, 7 Stopping, 8 Aborting, 9 Aborted, 15 Resetting" />
+      <VarDeclaration Name="Connected" Type="BOOL" Comment="The member answers" />
+      <VarDeclaration Name="Ready" Type="BOOL" Comment="The member is ours and in Execute" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode, 10 ConnectionLost (nothing heard from the member)" />
+    </OutputVars>
+  </InterfaceList>
+  <BasicFB>
+    <InternalVars>
+      <VarDeclaration Name="Goal" Type="USINT" />
+      <VarDeclaration Name="Asked" Type="USINT" />
+      <VarDeclaration Name="Mine" Type="BOOL" />
+      <VarDeclaration Name="Quiet" Type="BOOL" />
+    </InternalVars>
+    <ECC>
+      <ECState Name="START" x="8908" y="0" />
+      <ECState Name="Init" x="8745" y="1260">
+        <ECAction Output="INITO" />
+        <ECAction Output="NEXT" />
+        <ECAction Output="LISTEN" />
+      </ECState>
+      <ECState Name="Wait" x="8930" y="2720" />
+      <ECState Name="Take" x="3888" y="3980">
+        <ECAction Algorithm="Alg_Take" Output="LIMIT_STOP" />
+        <ECAction Output="LIMIT_START" />
+      </ECState>
+      <ECState Name="Give" x="5922" y="3980">
+        <ECAction Algorithm="Alg_Give" Output="LIMIT_STOP" />
+        <ECAction Output="LIMIT_START" />
+      </ECState>
+      <ECState Name="Look" x="7958" y="3980">
+        <ECAction Algorithm="Alg_Look" Output="PUB" />
+        <ECAction Output="NEXT" />
+      </ECState>
+      <ECState Name="Heard" x="7592" y="5440">
+        <ECAction Output="HEARD" />
+        <ECAction Output="LISTEN" />
+      </ECState>
+      <ECState Name="Decide" x="8885" y="6800" />
+      <ECState Name="DoOccupy" x="0" y="8060">
+        <ECAction Output="CALL_OCCUPY" />
+      </ECState>
+      <ECState Name="DoRelease" x="1755" y="8060">
+        <ECAction Output="CALL_RELEASE" />
+      </ECState>
+      <ECState Name="DoClear" x="3600" y="8060">
+        <ECAction Output="CALL_CLEAR" />
+      </ECState>
+      <ECState Name="DoReset" x="5265" y="8060">
+        <ECAction Output="CALL_RESET" />
+      </ECState>
+      <ECState Name="DoStart" x="6930" y="8060">
+        <ECAction Output="CALL_START" />
+      </ECState>
+      <ECState Name="DoStop" x="8595" y="8060">
+        <ECAction Output="CALL_STOP" />
+      </ECState>
+      <ECState Name="DoAbort" x="10170" y="8060">
+        <ECAction Output="CALL_ABORT" />
+      </ECState>
+      <ECState Name="Taken" x="11835" y="8060">
+        <ECAction Algorithm="Alg_Reached" Output="LIMIT_STOP" />
+        <ECAction Output="TAKEN" />
+      </ECState>
+      <ECState Name="GivenBack" x="14005" y="8060">
+        <ECAction Algorithm="Alg_Reached" Output="LIMIT_STOP" />
+        <ECAction Output="GIVEN" />
+      </ECState>
+      <ECState Name="GivenQuietly" x="16355" y="8060">
+        <ECAction Algorithm="Alg_Reached" Output="LIMIT_STOP" />
+      </ECState>
+      <ECState Name="Refused" x="8290" y="9420">
+        <ECAction Algorithm="Alg_Refused" Output="LIMIT_STOP" />
+        <ECAction Output="FAILED" />
+      </ECState>
+      <ECState Name="TooLong" x="9678" y="3980">
+        <ECAction Algorithm="Alg_TooLong" Output="FAILED" />
+      </ECState>
+      <ECState Name="Silent" x="11758" y="3980">
+        <ECAction Algorithm="Alg_Silent" Output="PUB" />
+        <ECAction Output="NEXT" />
+        <ECAction Output="LISTEN" />
+      </ECState>
+      <ECState Name="OwnChange" x="13748" y="3980" />
+      <ECState Name="AbortIt" x="8988" y="5440">
+        <ECAction Algorithm="Alg_Reached" Output="LIMIT_STOP" />
+        <ECAction Output="CALL_ABORT" />
+      </ECState>
+      <ECTransition Source="START" Destination="Init" Condition="INIT" x="9070" y="760" />
+      <ECTransition Source="Init" Destination="Wait" Condition="1" x="9070" y="2120" />
+      <ECTransition Source="Wait" Destination="Take" Condition="TAKE" x="6813" y="3455" />
+      <ECTransition Source="Wait" Destination="Give" Condition="GIVE" x="7830" y="3455" />
+      <ECTransition Source="Wait" Destination="OwnChange" Condition="OWN" x="11535" y="3430" />
+      <ECTransition Source="Wait" Destination="Look" Condition="READ_CNF" x="8769" y="3455" />
+      <ECTransition Source="Wait" Destination="Silent" Condition="NOTHING_HEARD" x="10736" y="3480" />
+      <ECTransition Source="Wait" Destination="TooLong" Condition="TOO_LONG[Goal &lt;&gt; 0]" x="9719" y="3430" />
+      <ECTransition Source="Take" Destination="Wait" Condition="1" x="6813" y="3305" />
+      <ECTransition Source="Give" Destination="Wait" Condition="1" x="7830" y="3305" />
+      <ECTransition Source="Silent" Destination="Wait" Condition="1" x="10736" y="3330" />
+      <ECTransition Source="TooLong" Destination="Wait" Condition="1" x="9719" y="3280" />
+      <ECTransition Source="Taken" Destination="Wait" Condition="1" x="12220" y="5495" />
+      <ECTransition Source="GivenBack" Destination="Wait" Condition="1" x="10790" y="5495" />
+      <ECTransition Source="GivenQuietly" Destination="Wait" Condition="1" x="15059" y="5470" />
+      <ECTransition Source="Refused" Destination="Wait" Condition="1" x="7170" y="6175" />
+      <ECTransition Source="AbortIt" Destination="Wait" Condition="1" x="11579" y="4185" />
+      <ECTransition Source="OwnChange" Destination="AbortIt" Condition="[Mine AND ((OwnState = 8) OR (OwnState = 9))]" x="11884" y="4815" />
+      <ECTransition Source="OwnChange" Destination="Wait" Condition="1" x="11535" y="3280" />
+      <ECTransition Source="Look" Destination="Heard" Condition="[ReadOk]" x="8204" y="4840" />
+      <ECTransition Source="Look" Destination="Wait" Condition="1" x="8769" y="3305" />
+      <ECTransition Source="Heard" Destination="Decide" Condition="1" x="8505" y="6225" />
+      <ECTransition Source="Decide" Destination="DoOccupy" Condition="[Asked = 1]" x="4799" y="7510" />
+      <ECTransition Source="DoOccupy" Destination="Wait" Condition="1" x="2399" y="5470" />
+      <ECTransition Source="Decide" Destination="DoClear" Condition="[Asked = 2]" x="6576" y="7510" />
+      <ECTransition Source="DoClear" Destination="Wait" Condition="1" x="9476" y="5170" />
+      <ECTransition Source="Decide" Destination="DoReset" Condition="[Asked = 3]" x="7409" y="7510" />
+      <ECTransition Source="DoReset" Destination="Wait" Condition="1" x="4509" y="5470" />
+      <ECTransition Source="Decide" Destination="DoStart" Condition="[Asked = 4]" x="8241" y="7510" />
+      <ECTransition Source="DoStart" Destination="Wait" Condition="1" x="11641" y="5470" />
+      <ECTransition Source="Decide" Destination="DoStop" Condition="[Asked = 5]" x="9051" y="7510" />
+      <ECTransition Source="DoStop" Destination="Wait" Condition="1" x="5651" y="5470" />
+      <ECTransition Source="Decide" Destination="DoRelease" Condition="[Asked = 6]" x="5699" y="7510" />
+      <ECTransition Source="DoRelease" Destination="Wait" Condition="1" x="9839" y="5170" />
+      <ECTransition Source="Decide" Destination="DoAbort" Condition="[Asked = 7]" x="9861" y="7510" />
+      <ECTransition Source="DoAbort" Destination="Wait" Condition="1" x="5961" y="5470" />
+      <ECTransition Source="Decide" Destination="Taken" Condition="[Asked = 10]" x="10820" y="7535" />
+      <ECTransition Source="Decide" Destination="GivenQuietly" Condition="[(Asked = 11) AND Quiet]" x="13159" y="7510" />
+      <ECTransition Source="Decide" Destination="GivenBack" Condition="[Asked = 11]" x="11950" y="7535" />
+      <ECTransition Source="Decide" Destination="Refused" Condition="[Asked = 12]" x="13470" y="7915" />
+      <ECTransition Source="Decide" Destination="Wait" Condition="1" x="4670" y="4840" />
+    </ECC>
+    <Algorithm Name="Alg_Take">
+      <ST>Goal := 1;
+Quiet := FALSE;
+ErrorID := 0;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Give">
+      <ST>Goal := 2;
+Quiet := FALSE;
+ErrorID := 0;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Look">
+      <ST>Asked := 0;
+Connected := ReadOk;
+IF ReadOk THEN
+  State := MemberState;
+  Mine := MemberOwner = Session;
+  IF (Goal = 0) AND Mine AND (OwnState = 2) THEN
+    Goal := 2;
+    Quiet := TRUE;
+  END_IF;
+  IF Goal = 1 THEN
+    IF (MemberOwner &lt;&gt; "") AND NOT Mine THEN
+      Asked := 12;
+    ELSIF NOT Mine THEN
+      Asked := 1;
+    ELSIF State = 9 THEN
+      Asked := 2;
+    ELSIF State = 2 THEN
+      Asked := 3;
+    ELSIF State = 4 THEN
+      Asked := 4;
+    ELSIF State = 6 THEN
+      Asked := 10;
+    END_IF;
+  ELSIF Goal = 2 THEN
+    IF NOT Mine THEN
+      Asked := 11;
+    ELSIF (State = 2) OR (State = 9) THEN
+      Asked := 6;
+    ELSIF (State = 4) OR (State = 6) OR (State = 15) THEN
+      Asked := 5;
+    END_IF;
+  ELSIF Mine AND ((OwnState = 8) OR (OwnState = 9)) AND (State &lt;&gt; 8) AND (State &lt;&gt; 9) THEN
+    Asked := 7;
+  END_IF;
+END_IF;
+Ready := Connected AND Mine AND (State = 6);</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Reached">
+      <ST>Goal := 0;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Refused">
+      <ST>Goal := 0;
+ErrorID := 6;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_TooLong">
+      <ST>Goal := 0;
+IF Connected THEN
+  ErrorID := 3;
+ELSE
+  ErrorID := 10;
+END_IF;</ST>
+    </Algorithm>
+    <Algorithm Name="Alg_Silent">
+      <ST>Connected := FALSE;
+Ready := FALSE;</ST>
+    </Algorithm>
+  </BasicFB>
+</FBType>

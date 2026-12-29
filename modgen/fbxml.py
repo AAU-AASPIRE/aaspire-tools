@@ -2,7 +2,7 @@
 
 A :class:`Project` owns one generated 4diac project folder: it qualifies type names, records
 every written type in a manifest (read by validate.ps1) and declares the generic comm FBs
-(``SERVER_x_y``, ``PUBLISH_n``, ``SUBSCRIBE_n``) that FORTE instantiates at runtime.
+(``SERVER_x_y``, ``CLIENT_x_y``, ``PUBLISH_n``, ``SUBSCRIBE_n``) that FORTE instantiates at runtime.
 """
 from __future__ import annotations
 
@@ -34,12 +34,17 @@ STDTYPES = Path(__file__).resolve().parents[1] / "stdtypes"
 NET = "iec61499::net"
 
 
-GENERIC = re.compile(rf"{NET}::(SERVER|PUBLISH|SUBSCRIBE)_(\d+)(?:_(\d+))?")
+GENERIC = re.compile(rf"{NET}::(SERVER|CLIENT|PUBLISH|SUBSCRIBE)_(\d+)(?:_(\d+))?")
 
 
 def server(sds: int, rds: int) -> str:
     """SERVER_sds_rds: an OPC UA method with rds arguments in and sds results out."""
     return f"{NET}::SERVER_{sds}_{rds}"
+
+
+def client(sds: int, rds: int) -> str:
+    """CLIENT_sds_rds: a call of another controller's method with sds arguments and rds results, or a read of rds values."""
+    return f"{NET}::CLIENT_{sds}_{rds}"
 
 
 def publish(n: int) -> str:
@@ -280,9 +285,9 @@ class Project:
 
     def use(self, typ: str) -> str:
         """Declare ``typ`` in the project if it is a generic comm FB; return it."""
-        if m := GENERIC.fullmatch(typ):
+        if (m := GENERIC.fullmatch(typ)) and typ not in STD.values():      # CLIENT_1_0 and CLIENT_0_1 are vendored
             kind, a, b = m[1], int(m[2]), int(m[3] or 0)
-            self.generic.add({"SERVER": (kind, a, b), "PUBLISH": (kind, a, 0), "SUBSCRIBE": (kind, 0, a)}[kind])
+            self.generic.add({"SERVER": (kind, a, b), "CLIENT": (kind, a, b), "PUBLISH": (kind, a, 0), "SUBSCRIBE": (kind, 0, a)}[kind])
         return typ
 
     def record(self, name, kind, rel, exported):
@@ -292,12 +297,15 @@ class Project:
     def write_generic(self):
         """Write interface-only declarations of every generic comm FB used."""
         for kind, sds, rds in sorted(self.generic):
-            name = {"SERVER": f"SERVER_{sds}_{rds}", "PUBLISH": f"PUBLISH_{sds}", "SUBSCRIBE": f"SUBSCRIBE_{rds}"}[kind]
+            name = {"SERVER": f"SERVER_{sds}_{rds}", "CLIENT": f"CLIENT_{sds}_{rds}", "PUBLISH": f"PUBLISH_{sds}", "SUBSCRIBE": f"SUBSCRIBE_{rds}"}[kind]
             sd = {f"SD_{i}": "ANY" for i in range(1, sds + 1)}
             rd = {f"RD_{i}": "ANY" for i in range(1, rds + 1)}
             if kind == "SERVER":
                 ei = {"INIT": (["QI", "ID"], "EInit"), "RSP": ["QI", *sd]}
                 eo = {"INITO": (["QO", "STATUS"], "EInit"), "IND": ["QO", "STATUS", *rd]}
+            elif kind == "CLIENT":
+                ei = {"INIT": (["QI", "ID"], "EInit"), "REQ": ["QI", *sd]}
+                eo = {"INITO": (["QO", "STATUS"], "EInit"), "CNF": ["QO", "STATUS", *rd]}
             elif kind == "PUBLISH":
                 ei = {"INIT": (["QI", "ID"], "EInit"), "REQ": ["QI", *sd]}
                 eo = {"INITO": (["QO", "STATUS"], "EInit"), "CNF": ["QO", "STATUS"]}

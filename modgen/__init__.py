@@ -109,6 +109,12 @@ def specs() -> list[Path]:
     return sorted(SPECS.glob("*.yaml"))
 
 
+def combined_specs() -> list[Path]:
+    """The combined modules (``modules/combined``): software modules out of several of the cell's physical ones
+    (``modgen.members``). Generated and compiled into FORTE like the cell's, but no stations of the line."""
+    return sorted((SPECS / "combined").glob("*.yaml"))
+
+
 def library_specs() -> list[Path]:
     """The specifications of the generator's test modules: generated and compiled into FORTE
     like the cell's, but no module of the line."""
@@ -116,11 +122,12 @@ def library_specs() -> list[Path]:
 
 
 def spec_file(name: str) -> Path:
-    """A module's specification by its file name: the cell's (a Python module's in ``python/``), else a
+    """A module's specification by its file name: the cell's (a combined one's in ``combined/``, a Python
+    module's in ``python/``), else a
     test module's."""
-    found = (folder / f"{name}.yaml" for folder in (SPECS, SPECS / "python"))
+    found = (folder / f"{name}.yaml" for folder in (SPECS, SPECS / "combined", SPECS / "python"))
     return next((path for path in found if path.exists()), LIBRARY_SPECS / f"{name}.yaml")
 
 
 __all__ = ["ModuleSpec", "generate", "generate_library", "load", "manifest_path", "project_dir", "read_spec",
-           "spec_file", "specs", "system_file", "library_specs", "LIBRARY_PROJECT", "SPECS", "PROJECTS", "LIBRARY_SPECS"]
+           "spec_file", "specs", "system_file", "combined_specs", "library_specs", "LIBRARY_PROJECT", "SPECS", "PROJECTS", "LIBRARY_SPECS"]

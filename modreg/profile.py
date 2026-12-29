@@ -362,8 +362,7 @@ def result_input(spec: ModuleSpec, skill: str, result: str):
         step_name, _, inner = source.partition(".")
         step = next(s for s in walk(spec.composites[skill].execute) if s.name == step_name)
         return result_input(spec, step.skill, inner)
-    decl = spec.skills[skill]
-    return spec.equipment[decl.equipment].inputs[decl.results[result]]
+    return spec.result(skill, result)
 
 
 def judgements(spec: ModuleSpec, composite: str) -> dict[str, tuple[str, str, str]]:
@@ -1229,6 +1228,13 @@ class Describer:
                 key = self.property(f"Equipment_{item}_{s}", f"/Equipment/{item}/{s}", io.type, f"{item} {s}", io.unit)
                 self.observe(f"{item}_{s}", key, f"{BASE_URL}/variables/{item}/{s}",
                              f"{item} {s}" + (f" ({io.unit})" if io.unit else ""))
+        for name, member in spec.members.items():       # a module of its own, with its own AAS
+            nodes[name] = model.LocatedNode(entity_type="SelfManagedEntity", global_asset_id=identity(member)[2],
+                                            description=member.description or f"The module {member.module}")
+            for s, typ, about in (("State", "USINT", "PackML state"), ("Connected", "BOOL", "whether it answers"),
+                                  ("Ready", "BOOL", "whether this module holds it and it is in Execute")):
+                key = self.property(f"Member_{name}_{s}", f"/Members/{name}/{s}", typ, f"{name}: {about}")
+                self.observe(f"{name}_{s}", key, f"{BASE_URL}/variables/{name}/{s}", f"{name}: {about}")
         asset.hierarchical_structures = model.LocatedStructures(
             id_short="HierarchicalStructures", ArcheType=ArcheType(value="OneDown"),
             EntryNode=model.LocatedEntryNode(global_asset_id=asset_id, description=f"The {spec.module} module", Node=nodes))

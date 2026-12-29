@@ -1,0 +1,58 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="MOD_MethodLatch" Comment="Builds the method's OPC UA address, and takes over the answer. Technical: The ID of a method at another controller; types what it answers">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="INIT" Type="EInit" Comment="Initialise, once at start-up (the INIT chain); takes the values given with it">
+        <With Var="Endpoint" />
+        <With Var="Path" />
+      </Event>
+      <Event Name="REQ" Type="Event" Comment="An answer arrived">
+        <With Var="GotAnswer" />
+        <With Var="GotAccepted" />
+        <With Var="GotError" />
+      </Event>
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="INITO" Type="EInit" Comment="Initialised: the next block of the INIT chain goes on">
+        <With Var="IdCall" />
+      </Event>
+      <Event Name="CNF" Type="Event" Comment="The method answered, or could not be called (Answered)">
+        <With Var="Answered" />
+        <With Var="Accepted" />
+        <With Var="ErrorID" />
+      </Event>
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="Endpoint" Type="WSTRING" Comment="The member's controller: opc.tcp://&lt;host&gt;:&lt;port&gt;" />
+      <VarDeclaration Name="Path" Type="WSTRING" Comment="The method's OPC UA path, e.g. /Objects/Filling/Module/Reset" />
+      <VarDeclaration Name="GotAnswer" Type="BOOL" Comment="The call came through" />
+      <VarDeclaration Name="GotAccepted" Type="BOOL" Comment="Accepted, as answered" />
+      <VarDeclaration Name="GotError" Type="UINT" Comment="ErrorID, as answered" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="IdCall" Type="WSTRING" Comment="ID of the channel or OPC UA node of Call" />
+      <VarDeclaration Name="Answered" Type="BOOL" Comment="The method answered" />
+      <VarDeclaration Name="Accepted" Type="BOOL" Comment="The call was accepted" />
+      <VarDeclaration Name="ErrorID" Type="UINT" Comment="Error code: 0 none, 1 PreconditionViolated, 2 InvariantViolated, 3 Timeout, 4 NotReady, 5 NotPermitted, 6 Busy, 7 Interrupted, 8 OutOfRange, 9 WrongMode" />
+    </OutputVars>
+  </InterfaceList>
+  <SimpleFB>
+    <ECState Name="INIT">
+      <ECAction Algorithm="INIT" Output="INITO" />
+    </ECState>
+    <ECState Name="REQ">
+      <ECAction Algorithm="REQ" Output="CNF" />
+    </ECState>
+    <Algorithm Name="INIT">
+      <ST>IdCall := CONCAT(CONCAT(CONCAT(CONCAT(CONCAT("opc_ua[CALL_METHOD;", Endpoint), "#"), ";"), Path), "]");</ST>
+    </Algorithm>
+    <Algorithm Name="REQ">
+      <ST>Answered := GotAnswer;
+Accepted := GotAnswer AND GotAccepted;
+ErrorID := GotError;</ST>
+    </Algorithm>
+  </SimpleFB>
+</FBType>

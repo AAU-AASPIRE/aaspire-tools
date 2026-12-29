@@ -1,0 +1,48 @@
+<?xml version='1.0' encoding='utf-8'?>
+<FBType Name="SKILL_MemberIds" Comment="Builds the OPC UA addresses of a member's skill. Technical: Where a member's skill is">
+  <Identification Standard="61499-2" />
+  <VersionInfo Organization="AAU Smart Production Lab" Version="0.1" Author="Project contributors" Date="2026-09-28" />
+  <CompilerInfo packageName="modlib" />
+  <InterfaceList>
+    <EventInputs>
+      <Event Name="INIT" Type="EInit" Comment="Initialise, once at start-up (the INIT chain); takes the values given with it">
+        <With Var="Endpoint" />
+        <With Var="MemberRoot" />
+        <With Var="SkillPath" />
+      </Event>
+    </EventInputs>
+    <EventOutputs>
+      <Event Name="INITO" Type="EInit" Comment="Initialised: the next block of the INIT chain goes on">
+        <With Var="IdStart" />
+        <With Var="IdRead" />
+        <With Var="PathStop" />
+        <With Var="PathAbort" />
+        <With Var="PathReset" />
+      </Event>
+    </EventOutputs>
+    <InputVars>
+      <VarDeclaration Name="Endpoint" Type="WSTRING" Comment="The member's controller: opc.tcp://&lt;host&gt;:&lt;port&gt;" />
+      <VarDeclaration Name="MemberRoot" Type="WSTRING" Comment="The member's OPC UA folder, e.g. /Objects/Filling" />
+      <VarDeclaration Name="SkillPath" Type="WSTRING" Comment="The member's skill below MemberRoot, e.g. /Skills/Filling" />
+    </InputVars>
+    <OutputVars>
+      <VarDeclaration Name="IdStart" Type="WSTRING" Comment="ID of the channel or OPC UA node of Start" />
+      <VarDeclaration Name="IdRead" Type="WSTRING" Comment="ID of the channel or OPC UA node of Read" />
+      <VarDeclaration Name="PathStop" Type="WSTRING" Comment="OPC UA path of the member's Stop" />
+      <VarDeclaration Name="PathAbort" Type="WSTRING" Comment="OPC UA path of the member's Abort" />
+      <VarDeclaration Name="PathReset" Type="WSTRING" Comment="OPC UA path of the member's Reset" />
+    </OutputVars>
+  </InterfaceList>
+  <SimpleFB>
+    <ECState Name="INIT">
+      <ECAction Algorithm="INIT" Output="INITO" />
+    </ECState>
+    <Algorithm Name="INIT">
+      <ST>IdStart := CONCAT(CONCAT(CONCAT(CONCAT(CONCAT("opc_ua[CALL_METHOD;", Endpoint), "#"), ";"), CONCAT(CONCAT(MemberRoot, SkillPath), "/Start")), "]");
+IdRead := CONCAT(CONCAT(CONCAT(CONCAT(CONCAT(CONCAT(CONCAT("opc_ua[READ;", Endpoint), "#"), ";"), CONCAT(CONCAT(MemberRoot, SkillPath), "/State")), ";"), CONCAT(CONCAT(MemberRoot, SkillPath), "/ErrorID")), "]");
+PathStop := CONCAT(CONCAT(MemberRoot, SkillPath), "/Stop");
+PathAbort := CONCAT(CONCAT(MemberRoot, SkillPath), "/Abort");
+PathReset := CONCAT(CONCAT(MemberRoot, SkillPath), "/Reset");</ST>
+    </Algorithm>
+  </SimpleFB>
+</FBType>
