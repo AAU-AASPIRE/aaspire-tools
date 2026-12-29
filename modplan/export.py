@@ -24,8 +24,8 @@ action is given the value it replaces and deletes it; comparisons and sums are s
 problem's values (``(ge_0p5 v_2p0)``, ``(sum v_0p0 v_2p0 v_2p0)``), so adding is expressed for the
 values the problem holds. The tasks: a process capability, whose method reaches what its Post says;
 ``achieve_<property>`` (``achieve_not_<property>`` for false), whose methods are "it holds" and one
-per action that sets it, the action's own preconditions reached first (goal regression, as in
-``plan``); an amount is added in one dose or in several (the method calls itself). The problem's
+per action that sets it, the action's own preconditions reached first, in the order stated or the
+other way round (goal regression, as in ``plan``); an amount is added in one dose or in several (the method calls itself). The problem's
 task network: the capability, the needs of the results, the rest state.
 
 Not expressed: invariants (``unchanged`` matters only when a plan is lifted; a comparison is a
@@ -424,8 +424,8 @@ class _Hddl:
 
     # Methods ------------------------------------------------------------------------------------
 
-    def regress(self, cap: Capability, binding: dict[str, str]) -> list[str]:
-        """The tasks that reach the action's own preconditions (``=``; a comparison by its bound), then
+    def regress(self, cap: Capability, binding: dict[str, str]) -> tuple[list[str], str]:
+        """The tasks that reach the action's own preconditions (``=``; a comparison by its bound), and
         the action."""
         found = []
         for c in kept(cap.pre):
@@ -440,7 +440,17 @@ class _Hddl:
                 term = self.term(cap, c)
                 found.append(self.task(c.var, binding.get(term, term)))
         args = [binding.get(p, p) for p in self.head(cap)]
-        return [*found, f"({' '.join([ident(cap.name), *args])})"]
+        return found, f"({' '.join([ident(cap.name), *args])})"
+
+    def ways(self, name: str, task: str, params: list[str], precondition: list[str], cap: Capability,
+             binding: dict[str, str], after: tuple[str, ...] = ()) -> list[str]:
+        """The methods that reach ``task`` by ``cap``: its preconditions in the order they are stated, and the other
+        way round where there are several (as ``plan`` does: reaching one may undo another)."""
+        before, action = self.regress(cap, binding)
+        found = [self.method(name, task, params, precondition, [*before, action, *after])]
+        if len(before) > 1:
+            found.append(self.method(f"{name}_backwards", task, params, precondition, [*reversed(before), action, *after]))
+        return found
 
     def method(self, name: str, task: str, params: list[str], precondition: list[str], subtasks: list[str]) -> str:
         variables = sorted({*params, *(v for s in subtasks for v in re.findall(r"\?[a-z0-9_]+", s))},
@@ -463,8 +473,7 @@ class _Hddl:
                 found.append(self.method(f"m_{task[1:-1]}_holds", task, [], [holds], []))
                 for cap, c in setters:
                     if cap.operand(c.expression, {}) is value:
-                        found.append(self.method(f"m_{task[1:-1]}_{ident(cap.name)}", task, [], [other],
-                                                 self.regress(cap, {})))
+                        found += self.ways(f"m_{task[1:-1]}_{ident(cap.name)}", task, [], [other], cap, {})
             return found
         if kind != "number":
             return found
@@ -475,15 +484,14 @@ class _Hddl:
             if e.op == "=":
                 term = self.term(cap, c)
                 if term.startswith("?"):                         # the value the action is given
-                    found.append(self.method(name, task, ["?v"], [unlike], self.regress(cap, {term: "?v"})))
+                    found += self.ways(name, task, ["?v"], [unlike], cap, {term: "?v"})
                 else:
-                    found.append(self.method(name, task, ["?v"], [unlike, f"(= ?v {term})"], self.regress(cap, {})))
+                    found += self.ways(name, task, ["?v"], [unlike, f"(= ?v {term})"], cap, {})
             elif e.op == "given":
-                found.append(self.method(name, task, ["?v"], [unlike], self.regress(cap, {f"?{ident(c.prop)}": "?v"})))
+                found += self.ways(name, task, ["?v"], [unlike], cap, {f"?{ident(c.prop)}": "?v"})
             elif e.op == "+=":
-                found.append(self.method(name, task, ["?v"], [unlike], self.regress(cap, {f"?new_{f}": "?v"})))
-                found.append(self.method(f"{name}_more", task, ["?v"], [unlike],
-                                         [*self.regress(cap, {f"?new_{f}": "?mid"}), f"(achieve_{f} ?v)"]))
+                found += self.ways(name, task, ["?v"], [unlike], cap, {f"?new_{f}": "?v"})
+                found += self.ways(f"{name}_more", task, ["?v"], [unlike], cap, {f"?new_{f}": "?mid"}, (f"(achieve_{f} ?v)",))
         return found
 
     def capability(self, cap: Capability) -> tuple[str, str]:

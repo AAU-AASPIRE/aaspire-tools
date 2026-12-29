@@ -64,6 +64,15 @@ def test_the_hddl_has_the_tasks_and_methods(domains):
     assert "(t0 (filling v_15p0)) (t1 (achieve_product_weighed))" in problem
 
 
+def test_the_hddl_reaches_preconditions_in_either_order(domains):
+    """The head is lowered to press, and has to be up for the stopper to be loaded: only loading first works."""
+    text, _ = hddl(domains["stoppering"], "Stoppering", {})
+    methods = {m.split()[0]: m for m in text.split("(:method ")[1:]}
+    lower, load = "achieve_stopperinglinearaxis_position v_40p0", "achieve_stopperingarm_stopperloaded"
+    stated, other = (methods[f"m_achieve_product_stoppered_pressing{end}"] for end in ("", "_backwards"))
+    assert stated.index(lower) < stated.index(load) and other.index(load) < other.index(lower)
+
+
 def test_what_cannot_be_said_is_refused(domains):
     domain = copy.deepcopy(domains["filling"])
     domain.capabilities["Weighing"].pre.append(
