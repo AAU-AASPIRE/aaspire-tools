@@ -55,7 +55,7 @@ def copied(thing, base, name):
 def problem(line: dict) -> str:
     """Why this control does not run the line; "" if it does. The rest of a line is checked as for the agents' runs."""
     missing = [name for kind, (_, name) in KIND.items() if kind not in line["recipe"]]
-    if missing:
+    if missing and not line.get("product"):          # (a product's own process has the steps it has)
         return f"the lab's process has every step, and this line leaves out {', '.join(missing).lower()}"
     if any(m.get("faultEvery") for m in line["modules"]):       # D62, D66
         return ("after a fault this control leaves the vial on its shuttle for an operator to see to, and no operator is simulated: "
@@ -122,6 +122,10 @@ def describe(lab: dict, line: dict) -> dict:
     for m in line["modules"]:
         stands(modules[m["id"]], m["dock"])
         takes(modules[m["id"]], KIND[m["kind"]][1], m["seconds"])
+    for kind, (base, _) in KIND.items():            # a module the line has none of: its product has no such step
+        if kind not in used and AAS + base in shells:
+            drop(base)
+            hierarchy["statements"] = [s for s in hierarchy["statements"] if s["idShort"] not in (base, f"HasPart_{base}")]
     # The ends, where the agents' shuttles may stand turned as they like: as the way on needs them.
     first = next(m for k in line["recipe"][:1] for m in line["modules"] if m["kind"] == k)
     last = next(m for k in line["recipe"][-1:] for m in line["modules"] if m["kind"] == k)

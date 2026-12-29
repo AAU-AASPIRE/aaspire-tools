@@ -14,9 +14,10 @@ VOCABULARY = "https://smartproductionlab.aau.dk/state/vocabulary"
 NOT_NEEDED = ("AssetInterfacesDescription", "Nameplate")       # large, and the controller reads neither
 
 
-def read(basyx: str, store: str) -> dict:
+def read(basyx: str, store: str, product: str | None = None) -> dict:
     """{"shells", "submodels": {id: submodel}, "vocabulary": N-Triples, "routing", "order"}: the line's AASs with the newest
-    order whose process has every step, the state store's vocabulary and the table's routing. RuntimeError: why not."""
+    order whose process has every step, or, with ``product`` (its AAS id), the newest order of that product with a process; the state
+    store's vocabulary and the table's routing. RuntimeError: why not."""
     server = AasServer(basyx, timeout=30)
     shells = {s["id"]: s for s in server.listing("shells")}
     orders = sorted((int(m[1]) for s in shells.values() if (m := re.fullmatch(r"Order(\d+)", s.get("idShort", "")))), reverse=True)
@@ -24,11 +25,18 @@ def read(basyx: str, store: str) -> dict:
     get = lambda id_: server.get(f"submodels/{b64(id_)}")                                  # noqa: E731
     for number in orders:
         order = f"Order{number:04d}"
-        process = runs(next((get(id_) for id_ in of(shells.get(f"{AAS}{order}", {})) if id_.endswith("/OrderInformation")), None)) or f"{AAS}{order}Process"
+        information = next((get(id_) for id_ in of(shells.get(f"{AAS}{order}", {})) if id_.endswith("/OrderInformation")), None)
+        if product and named(information, "ProductType") != product:
+            continue
+        process = named(information, "Process") or f"{AAS}{order}Process"
         structures = f"{process}/submodels/ProcessStructures"
-        if f"{AAS}{order}" in shells and process in shells and structures in of(shells[process]) and whole(get(structures)):
+        if f"{AAS}{order}" in shells and process in shells and structures in of(shells[process]) \
+                and (steps(get(structures)) if product else whole(get(structures))):
             break
     else:
+        if product:
+            raise RuntimeError(f"no order of {product.rsplit('/', 1)[-1]} has a process yet: place one under New order (it need not run), or "
+                               "choose the quick model")
         raise RuntimeError("no order on the AAS server has a process with every step")
     mine = [s for s in shells.values() if (not re.fullmatch(r"Order\d+(Process)?|.+Process_[0-9a-f]{12}(_\d+)?", s.get("idShort", ""))
             or s["idShort"] == order or s["id"] == process)
@@ -40,19 +48,23 @@ def read(basyx: str, store: str) -> dict:
     return {"shells": mine, "submodels": submodels, "vocabulary": vocabulary(store), "routing": routing or {}, "order": order, "process": process}
 
 
-def runs(information: dict | None) -> str | None:
-    """The Process AAS an order names in its OrderInformation: its own, or one it shares with others (D95)."""
+def named(information: dict | None, what: str) -> str | None:
+    """The AAS an order names in its OrderInformation: its ``ProductType``, or its ``Process`` (its own, or one it shares with others,
+    D95)."""
     lines = next((e.get("value") for e in (information or {}).get("submodelElements") or [] if e.get("idShort") == "OrderLines"), None)
-    process = next((e.get("value") for e in (lines or [{}])[0].get("value") or [] if e.get("idShort") == "Process"), None)
-    return process["keys"][-1]["value"] if process else None
+    found = next((e.get("value") for e in (lines or [{}])[0].get("value") or [] if e.get("idShort") == what), None)
+    return found["keys"][-1]["value"] if found else None
+
+
+def steps(structures: dict | None) -> set[str]:
+    try:
+        return {p["idShort"] for p in child(structures or {}, "Main", "Processes")["value"]}
+    except (StopIteration, KeyError, TypeError):     # (no such graph, or an empty one)
+        return set()
 
 
 def whole(structures: dict | None) -> bool:
-    try:
-        found = {p["idShort"] for p in child(structures or {}, "Main", "Processes")["value"]}
-    except (StopIteration, KeyError, TypeError):     # (no such graph, or an empty one)
-        return False
-    return {capability for _, capability in KIND.values()} <= found
+    return {capability for _, capability in KIND.values()} <= steps(structures)
 
 
 def vocabulary(store: str) -> str:

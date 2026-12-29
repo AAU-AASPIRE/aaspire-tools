@@ -23,7 +23,9 @@ from .run import wall_for
 
 
 class Runs(simulation.Runs):
-    """The runs under bt-controller, each a process of its own, on the lab's AASs as they are when the runs are asked for."""
+    """The runs under bt-controller, each a process of its own, on the lab's AASs as they are when the runs are asked for. A line may
+    name the ``product`` it makes (its AAS id): its process is that of the product's newest order, with any step more than once."""
+    repeats = True
 
     def __init__(self, workers: int, basyx: str, store: str):
         super().__init__(workers)
@@ -33,7 +35,7 @@ class Runs(simulation.Runs):
         with tempfile.TemporaryDirectory(prefix="modsim-") as kept:
             line = {**line, "lab": f"{kept}/lab.json"}
             try:
-                found = await asyncio.to_thread(lab.read, self.basyx, self.store)
+                found = await asyncio.to_thread(lab.read, self.basyx, self.store, line.get("product"))
             except Exception as e:                    # noqa: BLE001  (the answer has begun: each run says why it is none)
                 for seed in seeds:
                     yield simulate.failed(seed, f"the lab's AASs could not be read: {e}"[:300])

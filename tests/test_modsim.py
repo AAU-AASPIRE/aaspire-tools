@@ -206,6 +206,7 @@ def test_a_call_that_is_not_simulated_fails_and_the_line_goes_on():
 def test_what_this_control_does_not_run():
     assert describe.problem(line()) == ""
     assert "leaves out capping" in describe.problem(line(recipe=["filling", "stoppering", "inspection"]))
+    assert describe.problem(line(recipe=["filling", "stoppering", "filling", "stoppering", "inspection"], product="urn:two-fills")) == ""
     faulty = line()
     faulty["modules"][0]["faultEvery"] = 5
     assert "operator" in describe.problem(faulty)
@@ -268,6 +269,14 @@ def test_the_newest_order_with_the_whole_process(monkeypatch):
     found = lab.read("http://x", "http://y")
     assert (found["order"], found["process"]) == ("Order0004", f"{aas}VialProcess_0123456789ab")
     assert {s["idShort"] for s in found["shells"]} == {"Order0004", "VialProcess_0123456789ab", "Vial2mL"}
+    # A product's own: the newest order of it, whatever steps its process has.
+    of = lambda name: {"idShort": "ProductType", "value": {"keys": [{"value": aas + name}]}}                  # noqa: E731
+    submodels[f"{aas}Order0003/submodels/OrderInformation"] = {"submodelElements": [{"idShort": "OrderLines", "value": [{"value": [of("TwoFills")]}]}]}
+    shells[0] = shell("Order0003", "OrderInformation")
+    assert lab.read("http://x", "http://y", f"{aas}TwoFills")["order"] == "Order0003" and lab.read("http://x", "http://y")["order"] == "Order0004"
+    with pytest.raises(RuntimeError, match="no order of Syringe has a process yet"):
+        lab.read("http://x", "http://y", f"{aas}Syringe")
+    shells[0] = shell("Order0003")
     del shells[-3:]
     submodels[f"{aas}Order0002Process/submodels/ProcessStructures"] = submodels[f"{aas}Order0001Process/submodels/ProcessStructures"] = None
     with pytest.raises(RuntimeError, match="every step"):
