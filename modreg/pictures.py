@@ -17,7 +17,7 @@ PRODUCTS = [("syringe", "syringe"), ("cartridge", "cartridge"), ("vial", "vial")
 # A component by its class, not by the module it belongs to; one without a picture gets none.
 COMPONENTS = {"LinearAxis": "axis", "CapCrimper": "crimper", "FillingPump": "pump", "Scale": "scale", "Camera": "camera",
               "StopperArm": "inserter", "StopperingPiston": "piston", "Robot": "robot", "Gripper": "gripper",
-              "PlanarShuttle": "shuttle", "Nest": "nest"}
+              "PlanarShuttle": "shuttle", "Nest": "nest", "Bin": "reject-box"}
 
 
 def _first(names: list[tuple[str, str]], text: str) -> str | None:
@@ -29,6 +29,9 @@ def thing_of(shell: dict) -> str | None:
     kind = (shell.get("assetInformation") or {}).get("assetType") or ""
     name = re.sub("(aas|type)$", "", (shell.get("idShort") or "").lower())
     parts = kind.split("/")
+    if "Hardware" in parts:                         # a part without skills: its kind says it
+        from .bom import known
+        return known()["kinds"].get(parts[-1], {}).get("thing")
     if parts[-1] in COMPONENTS or "Component" in parts:
         return COMPONENTS.get(parts[-1])
     if parts[-1] in ("Order", "ProductionOrder", "Batch"):

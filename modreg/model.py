@@ -276,6 +276,7 @@ def environment(model: AAS, global_asset_id: str | None = None) -> dict:
     env = json.loads(json.dumps(found, cls=AASToJsonEncoder))
     with_units(env["submodels"])
     typed_qualifiers(env["submodels"])
+    no_empty_ids(env)
     for sm in env["submodels"]:
         operation_paths(sm["id"], sm.get("submodelElements") or [])
     # A shell's references to its submodels are a set in BaSyx, which comes out in another order in every
@@ -318,6 +319,17 @@ def with_units(element) -> None:
 
 BOOLEAN_QUALIFIERS = ("CapabilityRoleQualifier/Required", "CapabilityRoleQualifier/Offered",
                       "CapabilityRoleQualifier/NotAssigned", "Derived")
+
+
+def no_empty_ids(data) -> None:
+    """BaSyx writes an entity without specific asset ids as an empty list of them, which the metamodel does not allow. In place."""
+    if isinstance(data, dict):
+        if data.get("specificAssetIds") == []:
+            del data["specificAssetIds"]
+        data = list(data.values())
+    if isinstance(data, list):
+        for item in data:
+            no_empty_ids(item)
 
 
 def typed_qualifiers(element) -> None:

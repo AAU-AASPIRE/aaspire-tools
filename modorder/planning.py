@@ -27,6 +27,7 @@ from pathlib import Path
 from aas_model.constants import (BASE_URL, BATCH_ASSET_TYPE, LINE_CONFIGURATION_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, RESOURCE_TYPE,
                                  TASK_ASSET_TYPE)
 from modreg.service import b64
+from modsync.aasjson import HARDWARE
 
 from . import eligibility
 from .aas import order_environment
@@ -67,9 +68,10 @@ NOT_THE_LINE = (BATCH_ASSET_TYPE, ORDER_ASSET_TYPE, PROCESS_ASSET_TYPE, TASK_ASS
 def line_environments(aas) -> list[dict]:
     """One AAS environment per shell on the server, without the orders and the Process AASs (what is planned on is the
     line, its products and nests). Only the submodels of these are read, each by its id: the server's listing has the
-    orders' and their processes' too, more with every order (26 Dec: 10 to 16 s on the lab, this 1 to 2 s)."""
-    shells = [shell for shell in aas.listing("shells")
-              if (shell.get("assetInformation") or {}).get("assetType") not in NOT_THE_LINE]
+    orders' and their processes' too, more with every order (26 Dec: 10 to 16 s on the lab, this 1 to 2 s). Nor are the
+    parts without skills read (an enclosure, a power supply), which are many and offer nothing."""
+    kind = lambda shell: (shell.get("assetInformation") or {}).get("assetType") or ""                      # noqa: E731
+    shells = [shell for shell in aas.listing("shells") if kind(shell) not in NOT_THE_LINE and not kind(shell).startswith(HARDWARE)]
     names = [[k for ref in shell.get("submodels") or [] if (k := (ref.get("keys") or [{}])[0].get("value"))] for shell in shells]
     ids = list(dict.fromkeys(k for held in names for k in held))
     with ThreadPoolExecutor(READ_AT_ONCE) as pool:

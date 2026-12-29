@@ -6,6 +6,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from modreg.service import AasServer, b64
+from modsync.aasjson import HARDWARE
 
 from .describe import AAS, KIND, LINE, child
 
@@ -29,8 +30,9 @@ def read(basyx: str, store: str) -> dict:
             break
     else:
         raise RuntimeError("no order on the AAS server has a process with every step")
-    mine = [s for s in shells.values() if not re.fullmatch(r"Order\d+(Process)?", s.get("idShort", ""))
-            or s["idShort"] in (order, f"{order}Process")]
+    mine = [s for s in shells.values() if (not re.fullmatch(r"Order\d+(Process)?", s.get("idShort", ""))
+            or s["idShort"] in (order, f"{order}Process"))
+            and not ((s.get("assetInformation") or {}).get("assetType") or "").startswith(HARDWARE)]    # (no part without skills)
     wanted = [id_ for s in mine for id_ in of(s) if id_.rsplit("/", 1)[-1] not in NOT_NEEDED]
     with ThreadPoolExecutor(8) as pool:
         submodels = {id_: found for id_, found in zip(wanted, pool.map(get, wanted)) if found}
