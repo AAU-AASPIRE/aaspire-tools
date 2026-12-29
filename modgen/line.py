@@ -37,7 +37,7 @@ SEATS = range(1, MOST + 1)
 ABORT, RESET = 1, 2                                 # what LINE_Batch says to every block
 # What a shuttle says of itself, a pool to a step, a station to its pool, a step to its pool, a unit to the batch.
 OUT, STANDS, MOVES = 0, 1, 2
-WAITING, GRANTED, PASSED_ON, WENT_WRONG = 0, 1, 2, 3
+WAITING, GRANTED, PASSED_ON, WENT_WRONG, NOT_BEGUN = 0, 1, 2, 3, 4
 FREE, WORKS = 0, 1
 NOTHING, WANTS, IS_THERE = 0, 1, 2
 GONE, AWAY, HOME, BUSY = 0, 1, 2, 3
@@ -73,7 +73,7 @@ PINS = {
     "OUT_CHG": "Whether it is out of the line has changed", "IsOut": "It is out of the line until somebody returns it",
     "COUNTED": "The counts have changed", "SAY": "Say Command to every block of the line", "OWNER_CHG": "Who occupies the line has changed",
     "RSP": "The answer", "TOLD": "The other side has said something", "SHUTTLE": "The shuttle has said where it stands",
-    "ForUnit": "The unit's number", "ForShuttle": "The shuttle at the dock", "Answer": "0 wait, 1 a station is yours, 2 done, 3 failed",
+    "ForUnit": "The unit's number", "ForShuttle": "The shuttle at the dock", "Answer": "0 wait, 1 a station is yours, 2 done, 3 failed, 4 not begun: ask again",
     "Why": "Why the skill failed", "Want": "0 nothing, 1 wants a station, 2 stands at the dock", "GoPlace": "The dock the shuttle is sent to",
     "GoX": "The dock, along the table (mm)", "GoY": "The dock, across the table (mm)", "GoRz": "How it is turned there (degrees)",
     "ToX": "Where to, along the table (mm)", "ToY": "Where to, across the table (mm)", "ToRz": "Turned to (degrees)",
@@ -89,10 +89,10 @@ PINS = {
 }
 PIN_PATTERNS = {
     "FROM": "What shuttle {0} says", "TELLS": "What station {0} says", "Want": "Shuttle {0}: 0 nothing, 1 wants a station, 2 stands at the dock",
-    "Unit": "Number {0}: the unit", "Able": "Station {0} takes part", "Phase": "Number {0}: 0 waiting or free, 1 granted or at work, 2 done, 3 failed",
+    "Unit": "Number {0}: the unit", "Able": "Station {0} takes part", "Phase": "Number {0}: 0 waiting or free, 1 granted or at work, 2 done, 3 failed, 4 not begun",
     "Passed": "Number {0}: the unit passed", "Error": "Number {0}: why it failed", "Name": "Station {0}: its name",
     "X": "Station {0}: its dock, along the table (mm)", "Y": "Station {0}: its dock, across the table (mm)",
-    "Rz": "Station {0}: how a shuttle is turned at its dock (degrees)", "Told": "Shuttle {0}: 0 wait, 1 a station is yours, 2 done, 3 failed",
+    "Rz": "Station {0}: how a shuttle is turned at its dock (degrees)", "Told": "Shuttle {0}: 0 wait, 1 a station is yours, 2 done, 3 failed, 4 not begun",
     "Place": "Shuttle {0}: the station that is its own", "ToX": "Shuttle {0}: the dock, along the table (mm)",
     "ToY": "Shuttle {0}: the dock, across the table (mm)", "ToRz": "Shuttle {0}: how it is turned there (degrees)",
     "WentWell": "Shuttle {0}: its unit passed", "Why": "Shuttle {0}: why its step failed", "Run": "Station {0}: a shuttle is there, do your skill",
@@ -233,7 +233,7 @@ class Blocks:
         e = ERRORS
         b = self.basic(
             "LINE_StationLogic", "A station of the line: takes its module and offers it to the step's pool (Able), runs the "
-            "skill when a shuttle is at the dock (Run) and says how it went (Phase: 0 free, 1 at work, 2 done, 3 failed) until the "
+            "skill when a shuttle is at the dock (Run) and says how it went (Phase: 0 free, 1 at work, 2 done, 3 failed, 4 not begun) until the "
             "shuttle is sent on. After a failure, or when the module is lost, it is out of the line until BACK",
             {"TAKE": [], "GIVE": [], "BACK": [], "M_TAKEN": [], "M_GIVEN": [], "M_FAILED": ["MemberError"],
              "M_CHG": ["Ready", "Connected"], "ORDER": ["Run", "ForUnit", "ForShuttle"], "S_SUCCESS": ["SkillPassed"],
@@ -263,7 +263,7 @@ class Blocks:
                 f"  IF ErrorID = 0 THEN\n    ErrorID := {e['ConnectionLost']};\n  END_IF;\nEND_IF;\nIsOut := NOT Able;", "PUB", ["OUT_CHG"])
         b.state("Fails", out + f"\nErrorID := {e['ConnectionLost']};", "PUB", ["OUT_CHG"])
         b.state("Out")
-        b.state("Refuse", f"Phase := {WENT_WRONG};\nPassed := FALSE;", "PUB")
+        b.state("Refuse", f"Phase := {NOT_BEGUN};\nPassed := FALSE;", "PUB")
         b.state("Halt", out + f"\nErrorID := {e['Interrupted']};", "S_ABORT", ["PUB", "OUT_CHG"])
         b.state("Again", "Able := Ready;\nIsOut := NOT Able;\nIF Able THEN\n  ErrorID := 0;\nEND_IF;", "S_RESET", ["PUB", "OUT_CHG"])
         b.state("Give", out.replace("TRUE", "FALSE") + "\nErrorID := 0;", "M_GIVE", ["PUB", "OUT_CHG"])
@@ -667,7 +667,9 @@ class Blocks:
         """LINE_Step: one step on a shuttle's way."""
         b = self.basic(
             "LINE_StepLogic", "One step of a unit: ask the step's pool for a station, send the shuttle there, let the station work, and end "
-            "as it ends. The station stays this shuttle's until the shuttle is sent on by the next step",
+            "as it ends. The station stays this shuttle's until the shuttle is sent on by the next step. A station that was out before it "
+            "began is given back and another asked for. A step cut off half way (aborted, or the module lost) leaves the shuttle where it "
+            "stands, LOST: nobody knows whether the module's tool is still in the unit",
             {"START": ["ForUnit"], "TOLD": ["Answer", "Place", "X", "Y", "Rz", "Passed", "Why"], "SHUTTLE": ["Where", "Phase"],
              "ALL": ["Command"]},
             {"PUB": ["Want", "Unit"], "GO": ["GoPlace", "GoX", "GoY", "GoRz"], "DONE": [], "REFUSED": [], "FAILED": ["ErrorID"],
@@ -686,6 +688,7 @@ class Blocks:
         b.state("Done", None, "DONE")
         b.state("Refused", None, "REFUSED")
         b.state("Failed", "ErrorID := Why;", "FAILED")
+        b.state("CutOff", "ErrorID := Why;", "LOST", algorithm="Failed")
         b.state("Stay")
         b.state("Leave", f"Want := {NOTHING};", "PUB")
         b.state("Lost", f"Want := {NOTHING};", "PUB", ["LOST"], algorithm="Leave")
@@ -703,8 +706,10 @@ class Blocks:
         b.trans("Arrive", "AtWork", "1")
         b.trans("AtWork", "Done", f"TOLD[(Answer = {PASSED_ON}) AND Passed]")
         b.trans("AtWork", "Refused", f"TOLD[Answer = {PASSED_ON}]")
+        b.trans("AtWork", "CutOff", f"TOLD[(Answer = {WENT_WRONG}) AND ((Why = {ERRORS['Interrupted']}) OR (Why = {ERRORS['ConnectionLost']}))]")
         b.trans("AtWork", "Failed", f"TOLD[Answer = {WENT_WRONG}]")
-        for s in ("Done", "Refused", "Failed"):
+        b.trans("AtWork", "Ask", f"TOLD[Answer = {NOT_BEGUN}]")
+        for s in ("Done", "Refused", "Failed", "CutOff"):
             b.trans(s, "Stay", "1")
         b.trans("Stay", "Leave", "SHUTTLE[Where <> Here]")
         b.trans("Leave", "Idle", "1")
@@ -718,7 +723,7 @@ class Blocks:
         iv = {"Module": "WSTRING", "Pool": "WSTRING", "Route": "WSTRING", "Unit": "UDINT"}
         c = self.composite("LINE_Step", "One step on a shuttle's way through the line. START: it asks the pool of the step for a "
                            "station, the shuttle goes there, the station works. DONE: the unit passed, REFUSED: it did not, "
-                           "FAILED: the step went wrong, LOST: the shuttle is out. The steps wired one after the other are the process",
+                           "FAILED: the step went wrong, LOST: it was cut off, or the shuttle is out. The steps wired one after the other are the process",
                            {"INIT": (["Module", "Pool", "Route"], "EInit"), "START": ["Unit"]},
                            {"INITO": ([], "EInit"), "DONE": [], "REFUSED": [], "FAILED": ["ErrorID"], "LOST": []}, iv, {"ErrorID": "UINT"})
         c.fb("Ids", self.q("LINE_StepIds"))
