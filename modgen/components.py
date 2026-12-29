@@ -29,6 +29,8 @@ What the member's specification says is written into them: its OPC UA folder and
 parameters and results, and what the member states of itself for the capabilities it now lends (the container it
 takes, the point it works at, moved by the member's ``location``), unless this specification states it.
 
+A module level skill may be a step of another; its steps are written into it (``modgen.nested``).
+
 ``read_spec`` gives the whole specification as plain data, as if it had been written out: nothing after it
 (the generator, modreg, modsync, modpy) knows of components. It is fail-closed as the specification is:
 an unknown component, parameter or skill is an error, not ignored.
@@ -208,5 +210,7 @@ def written(path: Path, seen: tuple = ()) -> dict:
 def read_spec(path: Path) -> dict:
     """The specification at ``path`` (YAML) as plain data, written out in full."""
     path = Path(path).resolve()
+    from .nested import flat                        # spec reads its files with this module
+
     data = expanded(written(path), path.parent)
-    return joined(data, path.parent, list(data.get("targets") or {"pc": None}))
+    return flat(joined(data, path.parent, list(data.get("targets") or {"pc": None})))

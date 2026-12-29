@@ -981,7 +981,8 @@ class ModuleSpec(Model):
             raise ValueError(f"{where}: a BOOL is compared by eq or ne, not {condition.op}")
 
     def check_steps(self, owner, seq: list[Step], parent_params: dict[str, Parameter], flow: bool = False):
-        """Steps name skill primitives (composites of composites come later), bind known parameters, are unique.
+        """Steps name skill primitives (a module level skill used as a step has been written out: ``modgen.nested``), bind
+        known parameters, are unique.
         What is bound to a step's parameter stays within its limits: a skill started by a parent does not
         check its values itself (only a Start over OPC UA is range checked). In a module level skill's flow
         (``flow``) a step may also be handed an earlier step's result or a formula (``modgen.binding``), which
