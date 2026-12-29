@@ -11,6 +11,6 @@ import refresh                                                              # no
 
 def test_the_fixture_cell_is_the_lines():
     need_line()
-    copies, line = refresh.texts(refresh.COPIES), refresh.texts(LINE / "modules")
+    copies, line = refresh.texts(refresh.COPIES), refresh.texts(LINE)
     behind = sorted(name for name in {**copies, **line} if copies.get(name) != line.get(name))
     assert not behind, f"{', '.join(behind)}: not as in the line; run python tests/fixtures/refresh.py"

@@ -6,7 +6,7 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import LIBRARY_PROJECT, generate, generate_library, load, manifest_path, project_dir, combined_specs, specs, library_specs
+from . import LIBRARY_PROJECT, generate, generate_library, line_specs, load_any, manifest_path, project_dir, combined_specs, specs, library_specs
 from .fbxml import laid_out_anew
 from .library import LIB
 
@@ -22,9 +22,9 @@ def main():
                              "gets another hash, so the IDE deploys it only to a FORTE built anew. "
                              "Default: keep everything where it is")
     args = parser.parse_args()
-    paths = [Path(p) for p in args.spec] or [*specs(), *combined_specs(), *library_specs()]
+    paths = [Path(p) for p in args.spec] or [*specs(), *combined_specs(), *line_specs(), *library_specs()]
     if args.list:
-        rows = [(LIBRARY_PROJECT, LIB)] + [(s.project, s.package) for s in map(load, paths)]
+        rows = [(LIBRARY_PROJECT, LIB)] + [(s.project, s.package) for s in map(load_any, paths)]
         for project, package in rows:
             print(project, project_dir(project), manifest_path(project), package, sep="|")
         return
@@ -38,7 +38,7 @@ def write(paths: list[Path]):
     library = generate_library()
     print(f"Generated {library.root} ({sum(e for *_, e in library.manifest)} exported types)")
     for path in paths:
-        project = generate(load(path))
+        project = generate(load_any(path))
         print(f"Generated {project.root} ({sum(e for *_, e in project.manifest)} exported types)")
 
 

@@ -1,0 +1,44 @@
+# The aseptic line controlled by one IEC 61499 program: the third way to run it, beside the agents (aaspire-mas) and the
+# central control (modorder in aaspire-tools). The modules and the planar table keep their own programs on their own
+# controllers; this one takes them over OPC UA and offers one skill, MakeBatch(Quantity, Volume). How it is made up is in
+# modgen/line.py (aaspire-tools); the process below becomes a drawing in 4diac, one block per step.
+#     python -m modgen                          # its 4diac project: cell/control/LineControl
+#     python cell/sim/run_line.py --units 6     # the whole line in simulation on this computer
+line: Line
+project: LineControl
+package: line
+description: loads, fills, stoppers, caps, inspects and unloads vials on the shuttles of the planar table
+opcua_root: /Objects/Line
+
+targets:
+  pc: {host: localhost}
+
+# The lab's table, 3 by 4 flyways of 240 mm. The docks are where the modules stand (planar-controller,
+# config/routes/lab-places.json); a shuttle carries its vial on its Y side, so it is turned towards the module.
+table:
+  endpoints: {pc: "opc.tcp://localhost:4850"}
+  shuttles: 3
+  parking: {ParkEast: [660, 600, 0], ParkSouth: [360, 120, 0], ParkMiddle: [300, 480, 0]}
+
+stations:
+  Loading: {module: loading, endpoints: {pc: "opc.tcp://localhost:4851"}, dock: [120, 120, 90]}
+  Filling: {module: filling, endpoints: {pc: "opc.tcp://localhost:4852"}, dock: [60, 360, 90]}
+  Stoppering: {module: stoppering, endpoints: {pc: "opc.tcp://localhost:4853"}, dock: [60, 600, 90]}
+  Stoppering2: {module: stoppering-2, endpoints: {pc: "opc.tcp://localhost:4854"}, dock: [120, 900, 0]}
+  Capping: {module: capping, endpoints: {pc: "opc.tcp://localhost:4855"}, dock: [360, 840, 0]}
+  Inspection: {module: inspection, endpoints: {pc: "opc.tcp://localhost:4856"}, dock: [600, 360, -90]}
+  Unloading: {module: unloading, endpoints: {pc: "opc.tcp://localhost:4857"}, dock: [600, 120, -90]}
+  Rejecting: {module: rejecting, endpoints: {pc: "opc.tcp://localhost:4858"}, dock: [600, 840, 0]}
+
+batch:
+  Volume: {unit: mL, minimum: 0.5, maximum: 10.0, default: 1.0, description: Fill volume}
+
+# What every unit goes through, in this order. A unit that does not pass a step, or whose step fails, goes to the reject.
+process:
+  - {step: Load, skill: Loading, stations: [Loading], with: {Slot: {cycle: 25}}}
+  - {step: Fill, skill: Filling, stations: [Filling], with: {Volume: Volume}}
+  - {step: Stopper, skill: Stoppering, stations: [Stoppering, Stoppering2]}
+  - {step: Cap, skill: Capping, stations: [Capping]}
+  - {step: Inspect, skill: Inspection, stations: [Inspection], passes: Passed}
+  - {step: Unload, skill: Unloading, stations: [Unloading], with: {Slot: {cycle: 25}}}
+reject: {step: Reject, skill: Rejecting, stations: [Rejecting]}

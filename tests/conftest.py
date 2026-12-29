@@ -20,16 +20,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT.parent
 
 # modgen's line: the fixture cell (fixtures/cell/modules), copied into a folder of its own and generated
-# there before modgen is imported, as a line's repository holds it (cell/modules, cell/control). Set
+# there before modgen is imported, as a line's repository holds it (cell/modules, cell/lines, cell/control). Set
 # MODGEN_CELL to run the tests on another line's specs.
 FIXTURE_CELL = None
 if not os.environ.get("MODGEN_CELL"):
     FIXTURE_CELL = Path(tempfile.mkdtemp(prefix="modgen-cell-")) / "cell"
-    shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "cell" / "modules", FIXTURE_CELL / "modules")
+    shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "cell", FIXTURE_CELL)
     os.environ["MODGEN_CELL"] = str(FIXTURE_CELL)
-    from modgen import combined_specs, generate, load, specs       # noqa: E402
-    for spec in [*specs(), *combined_specs()]:
-        generate(load(spec))
+    from modgen import combined_specs, generate, line_specs, load_any, specs       # noqa: E402
+    for spec in [*specs(), *combined_specs(), *line_specs()]:
+        generate(load_any(spec))
 
 # The lab's CAD (aaspire-internal/cad/aas, private) is not used, so the results are the same without it: the tests of the
 # pictures and 3D models make a small one (cad_folder.py).
