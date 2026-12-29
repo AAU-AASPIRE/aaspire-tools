@@ -35,7 +35,7 @@ def collection(name, *value):
 
 def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule", kept: bool = False) -> tuple[Line, dict]:
     """The line with one module per kind, and a batch of one vial as bt-controller sends its calls; ``rejects``: the module
-    that takes a rejected one; ``kept``: the run occupies the modules, from before the vial to after it (D93), not the vial."""
+    that takes a rejected one; ``kept``: the run occupies all of it, from before the vial to after it (D93, D94), not the vial."""
     names = {m["id"]: describe.KIND[m["kind"]][0] for m in line_["modules"]}
     env = {"modules": names, "ends": list(dict.fromkeys(("LoadingModule", "UnloadingModule", rejects)))}
     sim = Line(line_, env, Store(""), seed)
@@ -45,7 +45,7 @@ def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule", kep
 
     def call(at: str, skill: str, **given) -> dict:
         submodel = base64.urlsafe_b64encode(f"{describe.AAS}{at}/submodels/Skills".encode()).decode().rstrip("=")
-        body = {"inoutputArguments": [], "inputArguments": [{"value": {"idShort": k, "value": str(v)}} for k, v in {"Uuid": RUN if kept and not at.startswith("PlanarShuttle") else UNIT, **given}.items()]}
+        body = {"inoutputArguments": [], "inputArguments": [{"value": {"idShort": k, "value": str(v)}} for k, v in {"Uuid": RUN if kept else UNIT, **given}.items()]}
         sim.call({"id": next(ids), "url": f"http://x/submodels/{submodel}/submodel-elements/{skill}.Start/invoke", "body": json.dumps(body)})
         answer = sim.go_on(sim.now + 60)
         assert answer, f"{at} {skill} is not answered"
@@ -68,6 +68,10 @@ def controlled(line_: dict, seed: int = 1, rejects: str = "RejectingModule", kep
         said[skill] = call(at, skill)
         if not kept:
             call(at, "Release")
+    if kept:
+        assert sim.seen[(1, "KeepsPlace")] is True
+        call("PlanarShuttle1", "Dismiss")
+        assert sim.seen[(1, "KeepsPlace")] is False
     call("PlanarShuttle1", "Release")
     for at in env["ends"] + list(names.values()) if kept else ():
         call(at, "Release")
@@ -95,7 +99,7 @@ def test_a_run_is_told_as_the_agents_runs_are():
     assert told["messages"] == len(log["messages"]) and "log" not in run.told(given, 1, "", env, sim, False)
 
 
-def test_a_module_the_run_keeps_is_told_with_the_vial_that_stands_there():
+def test_what_the_run_keeps_is_told_with_the_vial_it_is_under_way_for():
     told = run.told(line(), 1, "", *reversed(controlled(line(), kept=True)), True)
     assert told["ok"] and [u["n"] for u in told["log"]["units"]] == [1], "the run's own calls are of no vial"
     assert [s["at"] for s in told["log"]["units"][0]["steps"]] == ["Filling", "Stoppering", "Capping", "Inspection"]

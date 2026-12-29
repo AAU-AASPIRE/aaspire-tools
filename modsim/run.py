@@ -32,7 +32,7 @@ from .line import SEM, Line, Store, handler, serve
 
 BRIDGE = "172.17.0.1"                # docker's bridge: where a container finds this process
 LOADING, UNLOADING, REJECTING = "LoadingModule", "UnloadingModule", "RejectingModule"
-CLAIMS = ("Occupy", "Release")
+CLAIMS = ("Occupy", "Release", "Dismiss")
 EVERY_S = 0.5                        # wall seconds between two tellings of a run that is followed
 SHARE = 0.05                         # and the part of its computing that they may take
 PLENTY = 1e6                         # of a material, in whatever unit: more than any batch takes
@@ -212,7 +212,7 @@ def batch(ask, process: str, quantity: int, wall: float, broke: list) -> dict:
 
 def told(line: dict, seed: int, why: str, env: dict, sim: Line, log: bool, partial: bool = False) -> dict:
     """The run as ``simulate.one`` tells one, from the calls the line took and the table's moves. A vial's time begins with its
-    first call, the claim of a shuttle: the agents release a vial when a shuttle is free for it. ``partial``: it is not over;
+    first call, the claim of a shuttle or its first move: the agents release a vial when a shuttle is free for it. ``partial``: it is not over;
     a step under way is told with the end it will have (``open``)."""
     at = lambda t: round(t - sim.came_up, 3)                                     # noqa: E731
     page = {name: id_ for id_, name in env["modules"].items()}                   # the modules as the line names them

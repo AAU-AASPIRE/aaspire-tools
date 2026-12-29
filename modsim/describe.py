@@ -81,7 +81,7 @@ def describe(lab: dict, line: dict) -> dict:
         if submodel["idShort"] != "Variables":
             continue
         for learned in [e for e in submodel.get("submodelElements", []) if e.get("idShort") == "LearnedVariables"]:
-            learned["value"] = [e for e in learned["value"] if e["idShort"] in ("Occupying", "Releasing")
+            learned["value"] = [e for e in learned["value"] if e["idShort"] in ("Occupying", "Releasing", "Dismissing")
                                 or (line.get("landing") and e["idShort"] in ("Landing", "Levitating"))]
             if not learned["value"]:
                 submodel["submodelElements"].remove(learned)

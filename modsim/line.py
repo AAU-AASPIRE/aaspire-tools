@@ -37,7 +37,7 @@ TICK = 0.02                          # s: the table's control period
 START_NS = 1_800_000_000 * 10**9
 #: A call's delay through the AAS server and the DMP, [median, 95th percentile] in s: orders 67 and 68, 24 Dec 2026
 DELAY = {"module": [0.06, 0.107], "shuttle": [0.025, 0.037]}
-RUN = "/runs/"                      # in the session a run's own calls are made in, and those to the modules it keeps
+RUN = "/runs/"                      # in the session of a run that occupies the line's resources for all its units
 AT_DOCK = 30.0                       # mm: how near a module's dock the shuttle it works on stands
 IRI = ox.NamedNode
 log = logging.getLogger("modsim")
@@ -167,6 +167,7 @@ class Line:
                                       line_spec=parse(json.dumps(line["routing"])) if line.get("routing") else None,
                                       plan_timeout=0.3)
         self.running: list[tuple] = []                # (skill, its call's end)
+        self.trips, self.trip = itertools.count(1), {}        # shuttle -> the unit it is under way for, where a run is told, not which
         self.came_up, self.stand = 0.0, {}            # when the controller says hello, and where the shuttles stand then
         self.seen: dict = {}
         self.ticks = 0
@@ -198,7 +199,7 @@ class Line:
             xb = self.driver.xbots[xid]
             x, y, yaw = describe.place((xb.x * 1000, xb.y * 1000, xb.rz * 180 / math.pi))
             now = {"AbsoluteX": x, "AbsoluteY": y, "AbsoluteYaw": yaw, "Landed": self.seen.get((xid, "set down"), xb.landed),
-                   "OccupiedBy": shuttle.occupation.holder or None, "PackMLState": SEM + "PackML" + shuttle.state.name.capitalize(),
+                   "KeepsPlace": self.table.keeps_place(xid), "OccupiedBy": shuttle.occupation.holder or None, "PackMLState": SEM + "PackML" + shuttle.state.name.capitalize(),
                    "UnitMode": SEM + "ProductionMode"}
             for name, value in now.items():
                 if self.seen.get((xid, name), self) != value:
@@ -272,6 +273,8 @@ class Line:
         def begin():
             entry["t0"] = self.now
             if name.startswith("PlanarShuttle"):
+                if entry["unit"] is None:
+                    entry["unit"] = self.under_way(int(name[13:]), skill)
                 self.shuttle(int(name[13:]), skill, session, given, end)
             else:
                 self.module(name, skill, session, given, end, entry)
@@ -296,6 +299,10 @@ class Line:
             ok, error = getattr(shuttle.occupation, skill.lower())(session)
             self.poses()
             return end(ok, error)
+        if skill == "Dismiss":
+            ok, error = self.table.dismiss(xid, session)
+            self.poses()
+            return end(ok, error)
         if skill in ("Land", "Levitate") and not self.landing:       # (as in the agents' runs: the shuttles stay up)
             self.seen[(xid, "set down")] = skill == "Land"
             self.poses()
@@ -312,13 +319,21 @@ class Line:
         extra = {"Outcome": 0, "ProductID": given.get("ProductID")} if skill == "MoveToPosition" else {}
         self.running.append((shuttle.skills[skill], lambda ok, error: end(ok, error, **extra)))
 
-    def there(self, name: str) -> str | None:
-        """Whose shuttle stands at the module: a module the run keeps is told the run, not which of its units it works on (D93)."""
+    def under_way(self, xid: int, skill: str) -> str | None:
+        """The unit a shuttle's call is for, told apart as somebody watching the table would: one from the shuttle's first move until
+        it is dismissed, or its unit is taken off it."""
+        if skill == "MoveToPosition" and xid not in self.trip:
+            self.trip[xid] = f"{next(self.trips)}"
+        return self.trip.pop(xid, None) if skill == "Dismiss" else self.trip.get(xid)
+
+    def there(self, name: str) -> tuple[int, str | None] | None:
+        """The shuttle that stands at the module, and the unit it is under way for: a module is told the run, not which of its units it
+        works on (D93)."""
         dock = self.steps[name]["id"] if name in self.steps else "Infeed" if name == "LoadingModule" else "Outfeed"
         x, y, *_ = self.docks[dock]["point"]
         near = min(self.driver.xbots, key=lambda k: math.dist((x, y), (self.driver.xbots[k].x * 1000, self.driver.xbots[k].y * 1000)))
         at = (self.driver.xbots[near].x * 1000, self.driver.xbots[near].y * 1000)
-        return self.table.shuttles[near].occupation.holder or None if math.dist((x, y), at) < AT_DOCK else None
+        return (near, self.trip.get(near)) if math.dist((x, y), at) < AT_DOCK else None
 
     def module(self, name, skill, session, given, end, entry) -> None:
         held = self.modules[name]
@@ -356,7 +371,9 @@ class Line:
             seconds = self.line.get("load" if name == "LoadingModule" else "unload", 2)
             if skill == "Loading":
                 outputs = {"Outcome": 1}
-        entry["until"], entry["unit"] = self.now + seconds, entry["unit"] or self.there(name)
+        entry["until"] = self.now + seconds
+        if entry["unit"] is None and (there := self.there(name)):
+            entry["unit"] = there[1]
         self.at(entry["until"], lambda: end(True, **outputs))
 
 
