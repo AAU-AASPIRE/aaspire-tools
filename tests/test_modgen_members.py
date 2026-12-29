@@ -126,7 +126,6 @@ def test_a_combined_module_is_no_member_of_another():
 def test_its_aas_names_the_members_as_modules_of_their_own():
     pytest.importorskip("aas_model")
     from modreg import model, profile
-    from modsync.described import NotDescribed, described
     spec = load(FILL_STOP)
     module, *components = [model.build(p) for p in profile.describe_all(spec, "pi")]
     assert components == []                              # no equipment of its own
@@ -134,6 +133,3 @@ def test_its_aas_names_the_members_as_modules_of_their_own():
     nodes = {n["idShort"]: n for n in structure["submodelElements"][0]["statements"] if n["modelType"] == "Entity"}
     assert {n: (e["entityType"], e["globalAssetId"].rpartition("/")[2]) for n, e in nodes.items()} == {
         "Filler": ("SelfManagedEntity", "FillingModule"), "StopperPress": ("SelfManagedEntity", "StopperingModule")}
-    # Which member carries out a skill is not in it, so the program is kept in step with the specification only.
-    with pytest.raises(NotDescribed, match="one of its members carries it out"):
-        described(module, components, spec.module, spec.package, spec.opcua_root)

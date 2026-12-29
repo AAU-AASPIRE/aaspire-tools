@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("aas_model")
 
-from modgen import SPECS, library_specs, load, read_spec, specs             # noqa: E402
+from modgen import SPECS, combined_specs, library_specs, load, read_spec, specs             # noqa: E402
 from modgen.spec import ModuleSpec                                           # noqa: E402
 from modreg import model, profile as profiles                                # noqa: E402
 from modsync import desired                                                  # noqa: E402
@@ -70,6 +70,13 @@ def test_the_aas_describes_what_the_module_spec_states(path):
     spec = load(path)
     found = described(*aas(spec, next(iter(spec.targets))), spec.module, spec.package, spec.opcua_root)
     assert stated(found) == stated(spec)
+
+
+def test_a_combined_modules_aas_does_not_say_which_member_carries_a_skill_out():
+    """So its program is kept in step with its specification, not with its AAS, and that is said."""
+    spec = load(combined_specs()[0])
+    with pytest.raises(desired.NotDescribed, match="one of its members carries it out"):
+        described(*aas(spec), spec.module, spec.package, spec.opcua_root)
 
 
 def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
