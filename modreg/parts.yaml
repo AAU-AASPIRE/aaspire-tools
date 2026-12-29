@@ -77,6 +77,8 @@ kinds:
   # the robot modules
   RobotController: {title: Robot controller, about: "Runs the robot's program; the line reaches it over the network", maker: KUKA, thing: null}
   NestHolder: {title: Holder of a nest, about: "Printed; stands on the table's mounting plate and holds a nest of 25 places", thing: nest-holder, bulk: {RobotModule: A module that loads or unloads with a robot}}
+  NestPlate: {title: "Nest, 25 places", about: "Printed; slides into a holder with 25 products; there is one for each product (big and small vial, cartridge, syringe), and which stands where changes", thing: nest-plate, bulk: {RobotModule: A module that loads or unloads with a robot}}
+  BoxFixture: {title: Brackets of the box for rejects, about: "Four brackets round the box's foot, screwed to the mounting plate; designed, not printed yet", thing: reject-fixture}
   GripperFinger: {title: Finger of the gripper, about: "Printed; the CAD is the finger for all products of 28 Dec 2026, not printed yet", thing: gripper-finger, bulk: {Gripper: The gripper of a robot}}
   # the table and its shuttles
   TableFrame: {title: Frame of the table, about: "The table's profiles, panels and emergency stops", maker: not known, thing: table-frame}
@@ -127,10 +129,12 @@ made_of:
   loading: &robot
     RobotController: {kind: RobotController, about: "A KR C4: runs the robot's program; the line reaches it over the network"}
     NestHolder: {kind: NestHolder, count: 2}
+    Nest: {kind: NestPlate, count: 2}
   unloading: *robot
   rejecting:
     RobotController: RobotController
     RejectBin: {asset: RejectBin, about: "The box the rejected products go into, 300 x 200 x 75 mm"}
+    BoxFixture: BoxFixture
   axis:
     Stage: LinearStage
     StepperMotor: StepperMotor
