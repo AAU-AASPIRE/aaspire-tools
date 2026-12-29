@@ -7,14 +7,13 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("aas_model")
 pytest.importorskip("rdflib")
 
 from aas_model.constants import LAB                                         # noqa: E402
 from aas_model.resource_template import Resource, Module, mqtt_contract      # noqa: E402
-from modgen import SPECS, library_specs, load                               # noqa: E402
+from modgen import SPECS, library_specs, load, read_spec                   # noqa: E402
 from modgen.spec import ModuleSpec                                          # noqa: E402
 from modreg import model, profile as profiles                               # noqa: E402
 from modreg.ontology import Blueprint, check                                # noqa: E402
@@ -363,7 +362,7 @@ def test_a_step_is_connected_to_the_variables_of_its_command():
 def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_after():
     """A composite's result may be computed from its steps' outputs and its parameters (here a volume read from the weight,
     which the line's filling module no longer answers: plan 4.14 step 6f)."""
-    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "filling.yaml")
     data["composites"]["Filling"]["results"]["ContentVolume"] = "Weigh.Weight / Volume"
     found = described(ModuleSpec.model_validate(data))
     module_aas = found["FillingModule"]
@@ -376,7 +375,7 @@ def test_a_result_that_is_a_formula_is_computed_in_the_unit_of_what_it_is_named_
 
 
 def test_a_skill_the_module_does_not_offer_has_a_start_nothing_calls():
-    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "filling.yaml")
     data["skills"]["Dispensing"]["offered"] = False
     found = described(ModuleSpec.model_validate(data))
     pump = at(submodel(found["FillingPump"], "Skills"), "Dispensing")
@@ -461,7 +460,7 @@ def test_the_modules_own_commands_are_skills_of_a_kind_of_their_own(stoppering, 
     assert "Steps" not in names(at(skills, "Start", "Start"))
     assert ids(children(at(skills, "Reset", "Start", "Steps"))[0])[1] == f"{BASE}/procedures/Resetting/RetractPiston"
     # A skill of the module cannot be called like one of its own commands.
-    data = yaml.safe_load((SPECS / "stoppering.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "stoppering.yaml")
     data["composites"]["Stop"] = data["composites"].pop("Stoppering")
     data["capabilities"] = {}
     with pytest.raises(ValueError, match="Stop is a command of the module itself"):
@@ -550,7 +549,7 @@ def test_offered_capabilities_are_realized_by_skills_as_a_planner_reads_them():
 def test_capabilities_are_derived_from_the_skills_and_the_spec_adds_the_facts():
     """Without the facts the spec states, Filling still offers Filling with the range of its
     Volume: what a skill sets is derived (marked so), the machine's facts are not."""
-    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "filling.yaml")
     data.pop("capabilities")
     [bare] = offered_capabilities(model.build(profiles.describe(ModuleSpec.model_validate(data), "pi")))
     # What its skill sets; the state of the product its terms are about (ContentVolume) is no property of the capability.
@@ -572,7 +571,7 @@ def test_a_module_whose_skills_offer_nothing_has_no_capability_description():
 
 
 def test_a_capability_the_spec_states_that_no_skill_offers_is_refused():
-    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "filling.yaml")
     data["capabilities"]["Capping"] = {"properties": {"CapDiameter": {"minimum": 13.0, "maximum": 20.0, "unit": "mm"}}}
     with pytest.raises(ValueError, match=r"states the capabilities \['Capping'\], which none of its skills offers"):
         profiles.describe(ModuleSpec.model_validate(data), "pi")

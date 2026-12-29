@@ -22,9 +22,9 @@ import re
 from typing import Iterator, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-import yaml
 
 from . import binding
+from .components import read_spec
 
 IDENT = r"^[A-Za-z][A-Za-z0-9_]*$"
 Ident = Field(pattern=IDENT)
@@ -1020,8 +1020,8 @@ class ModuleSpec(Model):
 
 
 def load(path: Path) -> ModuleSpec:
-    """Read and validate a module specification (YAML)."""
-    return ModuleSpec.model_validate(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
+    """Read and validate a module specification (YAML), its components written out."""
+    return ModuleSpec.model_validate(read_spec(path))
 
 
 AllOf.model_rebuild()

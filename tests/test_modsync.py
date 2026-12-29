@@ -5,12 +5,11 @@ FORTE is replaced by FakeForte, which answers the management requests from a pro
 """
 
 import pytest
-import yaml
 
 from iec61499_mgmt.bootfile import boot_file, deployment
 from iec61499_mgmt.protocol import ManagementError, ProtocolError, Response
 from iec61499_mgmt.sysfile import FlatApplication, load_application
-from modgen import SPECS, library_specs, load, specs, system_file
+from modgen import SPECS, library_specs, load, read_spec, specs, system_file
 from modgen.library import STATES
 from modgen.module import app_name
 from modgen.spec import ModuleSpec
@@ -133,7 +132,7 @@ DOUBLE_DOSE = {"description": "Needle down, two doses, needle up, weigh",
 
 def composed(target="pi", first=False) -> Candidate:
     """The filling module with DoubleDose added (``first``: before Filling, else after it)."""
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     new = {"DoubleDose": DOUBLE_DOSE}
     data["composites"] = {**new, **data["composites"]} if first else {**data["composites"], **new}
     return Candidate(FILLING, ModuleSpec.model_validate(data), target)

@@ -4,9 +4,8 @@ them, and the constraints of every capability, as the vocabulary and the module 
 import re
 
 import pytest
-import yaml
 
-from modgen import load
+from modgen import load, read_spec
 from modgen.spec import ModuleSpec
 from modsync.aasjson import at, children, submodel
 
@@ -182,7 +181,7 @@ def test_a_state_of_a_component_is_the_property_of_its_subject_whichever_capabil
 
 
 def test_a_condition_on_a_state_no_item_publishes_is_refused():
-    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "filling.yaml")
     data["skills"]["Dispensing"]["capability"]["precondition"] = {"Scale.Tared": "= true"}
     with pytest.raises(ValueError, match="Scale publishes no Tared"):
         profiles.describe(ModuleSpec.model_validate(data), "pi")

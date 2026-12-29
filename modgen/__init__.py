@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from .components import read_spec
 from .fbxml import STD, Project, elem, save, wstr
 from .library import LIB, make_library
 from .module import make_module
@@ -121,5 +122,5 @@ def spec_file(name: str) -> Path:
     return next((path for path in found if path.exists()), LIBRARY_SPECS / f"{name}.yaml")
 
 
-__all__ = ["ModuleSpec", "generate", "generate_library", "load", "manifest_path", "project_dir", "spec_file",
-           "specs", "system_file", "library_specs", "LIBRARY_PROJECT", "SPECS", "PROJECTS", "LIBRARY_SPECS"]
+__all__ = ["ModuleSpec", "generate", "generate_library", "load", "manifest_path", "project_dir", "read_spec",
+           "spec_file", "specs", "system_file", "library_specs", "LIBRARY_PROJECT", "SPECS", "PROJECTS", "LIBRARY_SPECS"]

@@ -3,11 +3,10 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import pytest
-import yaml
 
 from iec61499_mgmt.sysfile import load_application
 from modgen import (LIBRARY_PROJECT, LIBRARY_SPECS, SPECS, generate, generate_library, library_specs, load,
-                    manifest_path, project_dir, specs, system_file)
+                    manifest_path, project_dir, read_spec, specs, system_file)
 from modgen.module import app_name
 from modgen.spec import ModuleSpec
 
@@ -17,7 +16,7 @@ ALL = [*specs(), *library_specs()]                 # the line's modules and the 
 
 def raw(path=FILLER):
     """A spec as plain data, for mutation."""
-    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return read_spec(path)
 
 
 @pytest.mark.parametrize("mutate, message", [
@@ -781,7 +780,7 @@ def test_a_skill_added_later_gets_a_free_place_in_its_group(tmp_path):
     path = project / f"{spec.project}.sys"
     app = lambda: next(a for a in ET.parse(path).getroot().iter("Application") if a.get("Name") == "Filler")  # noqa: E731
     before = {el.get("Name"): (el.get("x"), el.get("y")) for el in app().find("SubAppNetwork") if el.tag in ("FB", "SubApp")}
-    data = yaml.safe_load(FILLER.read_text(encoding="utf-8"))
+    data = read_spec(FILLER)
     data["composites"]["FillTwice"] = {**next(iter(data["composites"].values()))}
     generate(ModuleSpec.model_validate(data), project, tmp_path / "manifest.json")
     net = app().find("SubAppNetwork")

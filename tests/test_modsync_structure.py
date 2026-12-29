@@ -5,9 +5,8 @@ The program is the one modgen generates (what a FORTE that runs it reports) and 
 of the committed project.
 """
 import pytest
-import yaml
 
-from modgen import SPECS, library_specs, load, project_dir, specs
+from modgen import SPECS, library_specs, load, project_dir, read_spec, specs
 from modgen.spec import ModuleSpec
 from modsync.compare import expected
 from modsync.structure import formulas_of, read_primitives, stated, structure
@@ -33,7 +32,7 @@ def test_the_program_tells_what_the_spec_states(path):
 def test_the_unit_modes_a_client_may_start_a_skill_in_are_read_back():
     """A skill's ``modes`` become its Modes input (Production 1, Maintenance 2, Manual 4); all of them
     leave it at its default, 7."""
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["skills"]["Tare"]["modes"] = ["Maintenance", "Manual"]
     data["composites"]["Filling"]["modes"] = ["Production"]
     spec = ModuleSpec.model_validate(data)
@@ -73,7 +72,7 @@ def test_what_a_module_is_made_of():
 
 def test_a_skill_added_to_the_program_is_read_like_the_others():
     """A module level skill is instances and connections only, so the type files stay as they are."""
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["composites"]["DoubleDose"] = {
         "parameters": {"Dose": {"unit": "mL", "minimum": 0.5, "maximum": 10.0, "default": 0.5}},
         "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Dose", "FlowRate": 1.0}},
@@ -90,7 +89,7 @@ def test_a_skill_added_to_the_program_is_read_like_the_others():
 
 def test_a_primitive_the_module_does_not_offer_is_read_from_its_type_file():
     """It has no instance of its own in the program: only its type file tells of it."""
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["skills"]["Dispensing"]["offered"] = False
     spec = ModuleSpec.model_validate(data)
     found = read(spec)
@@ -105,7 +104,7 @@ def test_values_are_the_ones_the_module_runs_with():
     # A constant changed online shows; a limit that was never declared reads as the type's own.
     found = read(spec, {f"Stoppering.Execute.{step.name}.Position": "35.0"})
     assert found["composites"]["Stoppering"]["execute"][0]["bind"]["Position"] == 35.0
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["composites"]["Settle"] = {"parameters": {"Rounds": {"minimum": 0.0, "default": 1.0}}, "execute": ["Tare"]}
     unlimited = ModuleSpec.model_validate(data)
     found = read(unlimited, {"Settle.Rounds.Upper": "1.0E308"})

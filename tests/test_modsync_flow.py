@@ -5,9 +5,8 @@ A flow is read from what FORTE reports of a program (instances, connections, val
 rules alone; it has to be what the spec states, for every shape a flow can take.
 """
 import pytest
-import yaml
 
-from modgen import SPECS
+from modgen import SPECS, read_spec
 from modgen.spec import ModuleSpec, always, walk
 from modsync.compare import Candidate
 from modsync.structure import canonical, formulas_of, shape, stated, structure
@@ -44,7 +43,7 @@ FLOWS = {
 
 def composed(flow: list) -> ModuleSpec:
     """The filling module with one more skill, Flow, running ``flow``."""
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["composites"]["Flow"] = {"parameters": {"Volume": {"unit": "mL", "minimum": 0.5, "maximum": 5.0, "default": 1.0}},
                                   "execute": flow, "stop": ["Home"]}
     return ModuleSpec.model_validate(data)
@@ -93,7 +92,7 @@ def test_a_flow_the_module_cannot_run_is_refused():
 def test_results_come_from_steps_on_every_path():
     flow = FLOWS["decision"]
     assert [s.name for s in always(composed(flow).composites["Flow"].execute)] == ["NeedleDown", "Dispensing", "Weigh", "Home"]
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["composites"]["Flow"] = {"execute": flow, "parameters": {"Volume": {"minimum": 0.5, "maximum": 5.0, "default": 1.0}},
                                   "results": {"Weight": "Reweigh.Weight"}}
     with pytest.raises(ValueError, match="runs on every path"):
@@ -124,7 +123,7 @@ def test_a_flow_described_in_the_aas_is_read_and_created_online():
     found = desired.described(module, components, spec.module, spec.package, spec.opcua_root)
     assert stated(found)["composites"]["Flow"] == stated(spec)["composites"]["Flow"]
 
-    delivered, _ = aas(Candidate(None, ModuleSpec.model_validate(yaml.safe_load(FILLING.read_text(encoding="utf-8"))), "pi").spec)
+    delivered, _ = aas(Candidate(None, ModuleSpec.model_validate(read_spec(FILLING)), "pi").spec)
     wanted, components = wanting(spec, delivered)
     forte = FakeForte(filling())
     assert desired.read(forte, "pi", 61499, wanted, components).differences.create == ["Flow"]

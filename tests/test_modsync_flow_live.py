@@ -7,11 +7,10 @@ the other does not.
 import time
 
 import pytest
-import yaml
 
 pytest.importorskip("aas_model")
 
-from modgen import SPECS                                                     # noqa: E402
+from modgen import SPECS, read_spec                                         # noqa: E402
 from modgen.library import SKILL_STATES, STATES                              # noqa: E402
 from modgen.spec import ModuleSpec                                           # noqa: E402
 from modsync.desired import read, reconfigure, record                        # noqa: E402
@@ -32,7 +31,7 @@ def seen(states: list, state: int, within: float = 3.0) -> bool:
 def flow_spec() -> ModuleSpec:
     """The filling module with two skills more. The simulated scale reads 2.0 g whatever was filled,
     so TopUp (below 2.5 g) runs and Again (below 1.0 g) does not; Ready homes and tares at once."""
-    data = yaml.safe_load((SPECS / "filling.yaml").read_text(encoding="utf-8"))
+    data = read_spec(SPECS / "filling.yaml")
     volume = {"unit": "mL", "minimum": 0.5, "maximum": 5.0, "default": 1.0}
     data["composites"]["Checked"] = {
         "parameters": {"Volume": volume}, "results": {"Weight": "Weigh.Weight"}, "stop": ["Home"],

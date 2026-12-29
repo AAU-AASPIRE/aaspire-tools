@@ -10,11 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("aas_model")
 
-from modgen import SPECS, library_specs, load, specs                         # noqa: E402
+from modgen import SPECS, library_specs, load, read_spec, specs             # noqa: E402
 from modgen.spec import ModuleSpec                                           # noqa: E402
 from modreg import model, profile as profiles                                # noqa: E402
 from modsync import desired                                                  # noqa: E402
@@ -76,7 +75,7 @@ def test_the_aas_describes_what_the_module_spec_states(path):
 def test_a_step_handed_a_formula_or_an_earlier_result_is_read_back_as_written():
     """D40: a step's Binding is a Value, a SourceElement (a parameter, or an earlier step's Output) or a Formula over those;
     read from the AAS alone, each is what the module spec writes."""
-    data = yaml.safe_load(FILLING.read_text())
+    data = read_spec(FILLING)
     data["composites"]["Filling"]["execute"] = [
         {"MoveAxis": {"Position": "max(0.0, InsertPosition - 1.0)"}, "as": "NeedleDown"},
         {"Dispensing": {"Volume": "Volume", "FlowRate": "min(5.0, Volume / 2)"}},
@@ -392,7 +391,7 @@ def test_a_skill_written_in_the_skill_editor_is_built(delivered):
     done, after = reconfigure(forte, "pi", 61499, module, components)
     assert done[0].startswith("create DoubleDose: ") and after.differences.empty
     # The program is the one the generator makes from the same skill in a module spec.
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     data["composites"]["DoubleDose"] = {
         "parameters": {"Volume": {"unit": "mL", "minimum": 0.5, "maximum": 5.0, "default": 0.5}},
         "execute": [{"MoveAxis": {"Position": 40.0}, "as": "NeedleDown"}, {"Dispensing": {"Volume": "Volume", "FlowRate": 1.0}},
@@ -486,7 +485,7 @@ def test_a_description_the_module_cannot_carry_out_is_refused(delivered):
         described(module, components)
     module, components = copy.deepcopy(delivered)
     at(step_of(module, "Step_0002"), "Bindings", "Binding_0001", "Value")["value"] = "7.5"
-    data = yaml.safe_load(FILLING.read_text(encoding="utf-8"))
+    data = read_spec(FILLING)
     assert data["skills"]["Dispensing"]["parameters"]["FlowRate"]["maximum"] == 5.0
     with pytest.raises(desired.NotDescribed, match="outside"):
         described(module, components)
