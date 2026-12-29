@@ -843,3 +843,11 @@ def test_a_skills_start_answers_when_its_run_has_ended_with_its_results():
     assert at(mapping, "InvocationTimeout")["value"] == "PT15M"
     [stop] = [c for c in configs if c["displayName"][0]["text"] == "Filling_Stop"]
     assert "InvocationTimeout" not in names(stop)
+
+
+def test_a_shell_lists_its_submodels_in_their_own_order(stoppering_all):
+    """BaSyx keeps the references in a set, whose order changes from process to process: the same module then gave
+    another file every time it was built."""
+    for name, env in stoppering_all.items():
+        [shell] = env["assetAdministrationShells"]
+        assert [ref["keys"][-1]["value"] for ref in shell["submodels"]] == [sm["id"] for sm in env["submodels"]], name

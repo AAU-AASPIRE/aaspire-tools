@@ -278,7 +278,12 @@ def environment(model: AAS, global_asset_id: str | None = None) -> dict:
     typed_qualifiers(env["submodels"])
     for sm in env["submodels"]:
         operation_paths(sm["id"], sm.get("submodelElements") or [])
+    # A shell's references to its submodels are a set in BaSyx, which comes out in another order in every
+    # process: in the order of the submodels themselves, the same module always gives the same file.
+    place = {sm["id"]: i for i, sm in enumerate(env["submodels"])}
     for shell in env["assetAdministrationShells"]:
+        if shell.get("submodels"):
+            shell["submodels"].sort(key=lambda ref: place.get(ref["keys"][-1]["value"], len(place)))
         if global_asset_id:
             shell["assetInformation"]["globalAssetId"] = global_asset_id
         if getattr(model, "ASSET_KIND", None):
