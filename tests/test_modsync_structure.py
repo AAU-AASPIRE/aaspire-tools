@@ -6,7 +6,7 @@ of the committed project.
 """
 import pytest
 
-from modgen import SPECS, library_specs, load, project_dir, read_spec, specs
+from modgen import SPECS, combined_specs, library_specs, load, project_dir, read_spec, specs
 from modgen.spec import ModuleSpec
 from modsync.compare import expected
 from modsync.structure import formulas_of, read_primitives, stated, structure
@@ -23,7 +23,7 @@ def read(spec: ModuleSpec, values: dict | None = None) -> dict:
                      read_primitives(project_dir(spec.project) / "Type Library"), formulas_of(spec))
 
 
-@pytest.mark.parametrize("path", [*specs(), *library_specs()], ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", [*specs(), *combined_specs(), *library_specs()], ids=lambda p: p.stem)
 def test_the_program_tells_what_the_spec_states(path):
     spec = load(path)
     assert read(spec) == stated(spec)

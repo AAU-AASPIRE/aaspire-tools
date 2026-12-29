@@ -207,7 +207,9 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
                 continue
             skill = (target(at(step, "Skill")) or [None])[-1]
             if skill not in skills:
-                raise NotDescribed(f"step {name_} runs {skill}, which no component of the module has")
+                raise NotDescribed(f"step {name_} runs {skill}, which no component of the module has" + (
+                    " (a skill of the module itself without steps: in a combined module one of its members carries it out, which "
+                    "the AAS does not say; keep such a module in step with its specification)" if skill in own else ""))
             bind = {}
             for given in children(at(step, "Bindings")):
                 key = get(given, "Name")
@@ -256,6 +258,7 @@ def described(module: dict, components: list[dict], name: str = "Module", packag
         return found
 
     composites, procedures = {}, {}
+    own = {skill["idShort"] for skill in skills_in(skills_)}
     for skill in skills_in(skills_):
         kinds, steps_ = also(skill), at(skill, "Start", "Steps")
         if CONTROL in kinds:

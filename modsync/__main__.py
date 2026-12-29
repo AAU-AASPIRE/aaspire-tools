@@ -31,7 +31,7 @@ import sys
 import time
 
 from iec61499_mgmt.protocol import Client, Command, ManagementError
-from modgen import load, spec_file, specs
+from modgen import combined_specs, load, spec_file, specs
 
 from . import desired
 from .project import write_project
@@ -162,8 +162,8 @@ def against_the_aas(args) -> int:
 
 
 def matching(args, cand) -> list:
-    """The programs a module may run: the chosen spec's (for ``--target`` only), else every spec's."""
-    return [c for c in candidates([cand.path]) if not args.target or c.target == args.target] if cand else candidates(specs())
+    """The programs a module may run: the chosen spec's (for ``--target`` only), else every spec's (the combined modules' too)."""
+    return [c for c in candidates([cand.path]) if not args.target or c.target == args.target] if cand else candidates([*specs(), *combined_specs()])
 
 
 def deployer_for(host: str, port: int, user: str | None):
@@ -283,7 +283,7 @@ def main():
             report(status)
             publish(status, args)
     else:
-        paths = [spec_path(s) for s in args.spec] or specs()
+        paths = [spec_path(s) for s in args.spec] or [*specs(), *combined_specs()]
         endpoints: dict[tuple[str, int], list[Candidate]] = {}
         for c in candidates(paths):
             if args.target and c.target != args.target:

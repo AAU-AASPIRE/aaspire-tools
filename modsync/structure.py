@@ -15,8 +15,9 @@ below, with numbers as numbers and durations in milliseconds, so the two compare
 
     module, package, opcua_root
     equipment:  [item]
+    members:    {member: OPC UA folder}, of a combined module only (modgen.members)
     skills:     {skill: offered, equipment, parameters {p: type, default, minimum, maximum},
-                 results [r], timeout, modes}
+                 results [r], timeout, modes; of a member's skill also member and skill, its at the member}
     composites: {skill: offered, parameters, execute [node], stop [node], results {r: step.result}, modes}
     modes:      the unit modes a client may start the skill in, as its Modes mask (7: all; a primitive
                 not offered has no instance, so all)
@@ -48,12 +49,15 @@ from .device import BOOT, literal
 
 CORE = q("SKILL_Core")
 LATCH = q("SKILL_Param_")
+MEMBER = q("MOD_Member")
 JOIN, CONDITION, MERGE = q("SKILL_Join"), q("SKILL_Condition_"), q("SKILL_Merge")
 FORMULA = "::BF_"                       # a block that computes a formula a step is handed (D40, modgen.module.formula_type)
 # Where a block of a flow goes on when it is done, or a condition has been evaluated.
 ONWARD = (".SUCCESS", ".DONE", ".EO", ".YES", ".NO")
+# Where a combined module's member is, and its skill (modgen.members): the wiring of a member's skill.
+REMOTE = ("Endpoint", "MemberRoot", "SkillPath", "MemberSession")
 # The inputs every skill primitive has (rule 2.3); its other inputs are its parameters.
-STANDARD = ("Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAfter", "Modes", "Timeout")
+STANDARD = ("Module", "UaRoot", "UaPath", "UaEnable", "Methods", "Holder", "ReleaseAfter", "Modes", "Timeout", *REMOTE)
 PROCEDURES = ("Resetting", "Stopping")
 
 
@@ -298,12 +302,22 @@ def structure(fbs: dict[str, str], connections, value: Callable[[str], str | Non
             unreadable[name] = f"{type(exc).__name__}: {exc}"
 
     offered = [n for n in order if fbs.get(n) == f"{primitive}{n}"]
+    members = {n: literal(value(f"{n}.MemberRoot")) for n in order if fbs.get(n) == MEMBER}
+
+    def at_member(skill: str) -> dict:
+        """Which member carries the skill out, and as which skill: from any instance of it."""
+        instance = next((n for n, t in fbs.items() if t == f"{primitive}{skill}"), None) if members else None
+        root = literal(value(f"{instance}.MemberRoot")) if instance and value(f"{instance}.MemberRoot") else None
+        return {} if root is None else {"member": next((m for m, r in members.items() if r == root), root),
+                                        "skill": literal(value(f"{instance}.SkillPath")).rpartition("/")[2]}
+
     return {
         "module": literal(value("Occupation.Module")), "package": package,
         "opcua_root": literal(value("Occupation.UaRoot")),
         "equipment": [n for n in order if fbs.get(n) == f"{package}::EQ_{n}"],
+        **({"members": members} if members else {}),
         "skills": {n: {"offered": n in offered, **{k: v for k, v in p.items() if k != "package"},
-                       "modes": mask(value(f"{n}.Modes")) if n in offered else ALL_MODES}
+                       "modes": mask(value(f"{n}.Modes")) if n in offered else ALL_MODES, **at_member(n)}
                    for n, p in primitives.items() if p["package"] == package},
         "composites": composites,
         "procedures": {n: steps(n) for n in order if n in PROCEDURES and n not in composites},
@@ -412,10 +426,12 @@ def stated(spec: ModuleSpec) -> dict:
     return {
         "module": spec.module, "package": spec.package, "opcua_root": spec.opcua_root,
         "equipment": list(spec.equipment),
+        **({"members": {n: m.opcua_root for n, m in spec.members.items()}} if spec.members else {}),
         "skills": {n: {"offered": s.offered, "equipment": s.equipment, "parameters": parameters(s.parameters),
                        "results": list(s.results),
                        "timeout": literal(tlit(s.timeout))[1] if s.postcondition is not None else None,
-                       "modes": mode_mask(s.modes) if s.offered else ALL_MODES}
+                       "modes": mode_mask(s.modes) if s.offered else ALL_MODES,
+                       **({"member": s.member, "skill": s.skill} if s.member else {})}
                    for n, s in spec.skills.items()},
         "composites": {n: {"offered": c.offered, "parameters": parameters(c.parameters), "execute": steps(c.execute),
                            "stop": steps(c.stop), "results": dict(c.results), "modes": mode_mask(c.modes)}

@@ -100,9 +100,15 @@ def running_spec(client: Client, status: Status) -> tuple[ModuleSpec, list[str]]
         changes.append(f"Modbus server: {server.host}:{server.port} unit {server.unit} (the spec's: "
                        f"{(target.modbus or spec.modbus).host}:{(target.modbus or spec.modbus).port})")
         target = target.model_copy(update={"modbus": server})
+    moved = {}                                           # a combined module's members at another controller
+    for name, member in spec.members.items():
+        at = literal(value(f"{name}.Endpoint") or "")
+        if at and at != member.endpoints[cand.target]:
+            changes.append(f"{name}: at {at} (the spec's: {member.endpoints[cand.target]})")
+            moved[name] = member.model_copy(update={"endpoints": {**member.endpoints, cand.target: at}})
     made = spec.model_copy(update={"composites": composites, "skills": skills,
                                    "procedures": {n: steps(s) for n, s in found["procedures"].items()},
-                                   "targets": {**spec.targets, cand.target: target}})
+                                   "members": {**spec.members, **moved}, "targets": {**spec.targets, cand.target: target}})
     if found["equipment"] != list(spec.equipment):
         changes.append(f"equipment: the program has {found['equipment']}, the spec {list(spec.equipment)}")
     return made, changes
