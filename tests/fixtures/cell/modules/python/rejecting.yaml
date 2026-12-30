@@ -22,7 +22,11 @@ equipment:
     commands:
       PickReject: [{Job: 2, for: 200ms}, {Job: 2, Start: true}]
       CarryToBin: [{Job: 3, for: 200ms}, {Job: 3, Start: true}]
-    sim: {robot: {seconds: {3: 2.0}}}
+    inputs:
+      # How many containers the robot has lifted clear of a shuttle: one more while CarryToBin still runs,
+      # and the shuttle may go. 0: the robot does not answer.
+      Taken: {type: LREAL, var: AAS_TAKEN}
+    sim: {robot: {seconds: {3: 2.0}, takes: {3: 1.0}}}
   Gripper:
     use: Gripper                 # components/Gripper.yaml: GripperOpen and GripperClose
     with: {OpenPin: 2, ClosePin: 11}      # gripper 1

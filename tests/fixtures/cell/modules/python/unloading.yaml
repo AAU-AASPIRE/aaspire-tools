@@ -19,6 +19,11 @@ equipment:
   Robot:
     use: KukaRobot               # components/KukaRobot.yaml: its contract, and Home, TestMove and AwaitJob
     with: {Robot: KUKA4 (KR C4), Program: AaspireOutfeed, Host: 172.20.100.14}
+    inputs:
+      # How many containers the robot has lifted clear of a shuttle: one more while PlaceInTray still runs,
+      # and the shuttle may go. 0: the robot does not answer.
+      Taken: {type: LREAL, var: AAS_TAKEN}
+    sim: {robot: {takes: {3: 1.0}}}
     outputs:
       # The nest and the slot of a pick or place, as the nest's number times 100 plus the slot (from 1);
       # 0 none given: the program counts the slots. Written in the job's phases, so no other command

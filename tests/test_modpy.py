@@ -87,6 +87,21 @@ def test_resetting_homes_the_robot_and_a_skill_runs_its_jobs_in_order():
         ("Gripper.Open", True), ("Robot.Start", True)]
 
 
+@pytest.mark.parametrize("name, skill, job", [("unloading", "Unloading", "PlaceInTray"), ("rejecting", "Rejecting", "CarryToBin")])
+def test_the_robot_says_that_the_product_is_off_the_shuttle_while_it_carries_it_on(name, skill, job):
+    robot = Robot(name)
+    robot.ready()
+    assert robot.points.read("Robot", "Taken") == 1.0
+    assert robot.skills[skill].start("a", {}) == (True, 0)
+    while robot.points.read("Robot", "Taken") == 1.0:
+        assert robot.skills[skill].state == S["Running"]
+        robot.run(0.05)
+    assert robot.jobs == [1, 2, 3] and robot.points.read("Robot", "Busy") is True
+    assert robot.rt.skills[f"Skills/{skill}/Execute/{job}"].state == S["Running"]
+    robot.run(10.0)
+    assert robot.jobs == [1, 2, 3, 1] and robot.points.read("Robot", "Taken") == 2.0      # and home, one taken
+
+
 def test_a_failing_job_fails_the_skill_and_its_reason_stays_readable():
     robot = Robot("loading", fails={3: 17})
     robot.ready()

@@ -33,26 +33,33 @@ class SimRobot:
     job's time, then Done with JobDone, the job's number (or Error with ErrorCode, for a job made to
     fail). While Start is off and no job runs, Done, JobDone and Error are cleared: a job started
     and then left (Start off) is finished all the same. ErrorCode says why the last job failed until
-    the next one starts. Ready while the program runs.
+    the next one starts. Ready while the program runs. Taken counts the products lifted off a shuttle, from 1:
+    one more so long after the start of a job of ``takes``.
 
-    ``sim: {robot: {seconds: {<job>: <s>}, default: <s>, fails: {<job>: <ErrorCode>}}}``"""
+    ``sim: {robot: {seconds: {<job>: <s>}, default: <s>, fails: {<job>: <ErrorCode>}, takes: {<job>: <s>}}}``"""
 
     def __init__(self, cfg: dict, speed: float = 1.0):
         self.seconds = {int(job): float(s) / speed for job, s in (cfg.get("seconds") or {}).items()}
         self.default = float(cfg.get("default", 2.0)) / speed
         self.fails = {int(job): float(code) for job, code in (cfg.get("fails") or {}).items()}
-        self.inputs = {"Ready": True, "Busy": False, "Done": False, "JobDone": 0.0, "Error": False, "ErrorCode": 0.0}
+        self.takes = {int(job): float(s) / speed for job, s in (cfg.get("takes") or {}).items()}
+        self.inputs = {"Ready": True, "Busy": False, "Done": False, "JobDone": 0.0, "Error": False, "ErrorCode": 0.0,
+                       "Taken": 1.0}
         self.outputs = {"Job": 0.0, "Start": False}
         self.jobs: list[int] = []            # the jobs started, in order
-        self._start, self._job, self._ends = False, 0, 0.0
+        self._start, self._job, self._ends, self._lifts = False, 0, 0.0, None
 
     def tick(self, now: float) -> None:
         start = bool(self.outputs["Start"])
         if start and not self._start and not self.inputs["Busy"] and int(self.outputs["Job"]) > 0:
             self._job = int(self.outputs["Job"])
             self._ends = now + self.seconds.get(self._job, self.default)
+            self._lifts = now + self.takes[self._job] if self._job in self.takes and self._job not in self.fails else None
             self.jobs.append(self._job)
             self.inputs.update(Busy=True, Done=False, JobDone=0.0, Error=False, ErrorCode=0.0)
+        if self._lifts is not None and now >= self._lifts:
+            self._lifts = None
+            self.inputs["Taken"] += 1.0
         if self.inputs["Busy"] and now >= self._ends:
             self.inputs["Busy"] = False
             if self._job in self.fails:
