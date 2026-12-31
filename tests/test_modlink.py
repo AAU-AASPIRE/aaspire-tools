@@ -59,6 +59,24 @@ def test_a_method_answers_only_on_its_own_object(filling):
     run(calls())
 
 
+def test_a_call_that_the_client_gives_up_is_one_without_an_answer():
+    """asyncua 2 raises an Exception of no kind of its own where its own time limit is up before the link's."""
+    class Owner:
+        def __init__(self, cause):
+            self.cause = cause
+
+        async def call_method(self, *_):
+            raise Exception("Unhandled exception while sending request to OPC UA server") from self.cause
+
+    class Method:
+        nodeid = None
+
+    link = Link("opc.tcp://localhost:1", [])
+    assert run(link._answer(Owner(TimeoutError()), Method, [])).transport_error == "no answer from the controller"
+    with pytest.raises(Exception, match="Unhandled"):
+        run(link._answer(Owner(ValueError()), Method, []))
+
+
 def test_the_link_calls_methods_on_their_object_and_sees_the_change(filling):
     async def scenario():
         link = await connected(filling.endpoint, prof.interface(prof.FILLING))

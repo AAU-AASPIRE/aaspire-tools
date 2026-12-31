@@ -289,6 +289,10 @@ class Link:
             return Answer(transport_error="no answer from the controller")
         except (UaError, OSError, ConnectionError) as exc:
             return Answer(transport_error=f"{type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 (asyncua 2 gives up by itself too, with an Exception of no kind)
+            if not isinstance(exc.__cause__, asyncio.TimeoutError):
+                raise
+            return Answer(transport_error="no answer from the controller")
         accepted, error_id = _unpack(answers)
         return Answer(ok=True, accepted=accepted, error_id=error_id)
 
