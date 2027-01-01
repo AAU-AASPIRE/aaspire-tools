@@ -26,6 +26,9 @@ equipment:
     use: LinearAxis              # components/LinearAxis.yaml: its IO, position and simulation, and Home and MoveAxis
     with: {Carries: Lift of the stoppering head}
     location: {x: 300.0}           # the head at home, over the press point
+    # This module's TB6600 stands at 32 microsteps, not 4 (its switches cannot be reached): 8 times the steps
+    # per second, 16 kHz, give the same 12.5 mm/s. Measured with a ruler on 30 Dec: 30 mm is 30 mm.
+    outputs: {Step: {pwm: {period_ns: 62500}}}
   Arm:
     kind: StopperArm
     description: Servo arm that takes a stopper from the magazine to the head, a hobby servo on a 50 Hz PWM channel (0 degrees back, 180 out under the head)

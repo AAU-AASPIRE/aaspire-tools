@@ -19,3 +19,5 @@ equipment:
       # Pi pin 13, DIR, not inverted, unlike the other modules: homed at the bench on 22 Dec 2026, where the
       # inverted line drove the head down, away from the switch. Up (homing) drives it low, Down high.
       Down: {gpio: {active_low: false}}
+      # 2 kHz, for 4 microsteps: the first module's 16 kHz is for its own driver. Not measured here yet.
+      Step: {pwm: {period_ns: 500000}}
