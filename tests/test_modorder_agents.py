@@ -162,9 +162,6 @@ def test_agents_started_again_no_longer_have_the_order(manager, line):
 
 def test_what_the_agents_do_not_do_is_refused_or_said(manager, line, aas):
     assert ordered(manager).warnings == []
-    structures = next(s for s in aas.submodels.values() if s["idShort"] == "ProcessStructures")
-    structures["description"] = [{"language": "en", "text": "https://smartproductionlab.aau.dk/Capability/Landing"}]
-    assert "do not land" in ordered(manager).warnings[0]
     assert "sampling All only" in ordered(manager, sampling={"kind": "Every", "every": 2}).reasons[0]
     assert "AllUnitsEnded only" in ordered(manager, goal={"target": "GoodUnits"}).reasons[0]
     o = ordered(manager)

@@ -21,7 +21,6 @@ from modreg.service import AasServer, b64
 from .backends import PROCESS_INFORMATION, PROCESS_STRUCTURES, Checked, NoAnswer, elements, reference_value, submodel_of
 from .order import MAS, Order
 
-LANDING = "/Landing"                        # the capability, by the end of its IRI (plan D81)
 GOES = ("Idle", "Execute")                  # the line's states an order is given to the agents in
 
 
@@ -91,8 +90,6 @@ class Agents:
         structures = submodel_of(self.aas, shell, PROCESS_STRUCTURES)
         if structures is None:
             found.reasons.append(f"{order.process} holds no process graph")
-        elif f'{LANDING}"' in json.dumps(structures):
-            found.warnings.append("the agents do not land the shuttles: it hovers where the process has it land")
         if order.sampling.kind != "All":
             found.reasons.append("the agents cannot take sampled units yet: sampling All only")
         if order.goal.target == "GoodUnits":
