@@ -86,7 +86,7 @@ def test_a_shuttle_lands_and_levitates_as_its_type_says():
     landed = next(c for c in configured if c["displayName"][0]["text"] == "Landed")
     assert "Landed" in knowledge and b"XBOT_LANDED" in base64.b64decode(at(landed, "Transformation")["value"])
     height = at(submodel(env, "Skills"), "Levitate", "Start", "Start")["inputVariables"]
-    assert [(v["value"]["idShort"], v["value"].get("value")) for v in height][1:] == [("Z", "1.0")]
+    assert [(v["value"]["idShort"], v["value"].get("value")) for v in height][1:] == [("Z", "3.0")]
 
 
 def free_port() -> int:

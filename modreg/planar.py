@@ -75,7 +75,7 @@ TRAVEL_TIME = "Route * TravelSlack + TravelOverhead"
 POSE = {"X": ("mm", 0.0, 10000.0, "Where to go along the table's X axis"),
         "Y": ("mm", 0.0, 10000.0, "Where to go along the table's Y axis"),
         "Rz": ("deg", -180.0, 180.0, "How the shuttle is to be turned about Z")}
-HEIGHT = (0.5, 4.0, 1.0)           # mm: the least and the most a shuttle levitates, and where it does unless told (planar/driver.py)
+HEIGHT = (0.5, 4.0, 3.0)           # mm: the least and the most a shuttle levitates, and where it does unless told (planar/driver.py)
 # The capabilities that change how high a shuttle stands, and the skill that realizes each (D81).
 HEIGHTS = {"Landing": "Land", "Levitating": "Levitate"}
 SHUTTLE_TYPE = type_id("PlanarShuttle")
