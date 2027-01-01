@@ -1,6 +1,7 @@
 """The planar table's AASs (H3): the table and each shuttle described as modules of the planar
 controller, with the flyway layout; a shuttle run from its AAS alone on the controller's simulation."""
 import asyncio
+import base64
 import json
 from pathlib import Path
 import socket
@@ -14,7 +15,7 @@ from modsync.aasjson import at, children, submodel
 from modreg import model
 from modreg.frames import chain, coordinates, where
 from modreg.ontology import Blueprint, check
-from modreg.planar import NotShown, Table, _read, describe_all
+from modreg.planar import ERRORS, NotShown, Table, _read, describe_all
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROLLER = ROOT / "planar-controller"                # beside this repository; no dependency: skipped without it
@@ -63,6 +64,29 @@ def test_the_table_lists_its_shuttles_and_its_flyways_with_where_they_are():
     blueprint = Blueprint(ROOT / "ontologies" / "ARSO")
     for name, env in envs.items():
         assert check(env, blueprint).ok, name
+
+
+def test_a_shuttle_lands_and_levitates_as_its_type_says():
+    """Landing and Levitating (D81) for a planner: what they need and change is aas-model's PlanarShuttle's, the call the
+    shuttle's own skill; its state Landed is observed from the xbot's."""
+    from aas_model.id_injector import inject_ids
+    from aas_model.resource_instances.transport.planar_shuttle import planar_shuttle_1
+    from modplan.execution.read import read
+    typed = planar_shuttle_1()
+    inject_ids(typed)
+    env = envs_of(SIM)["PlanarShuttle1"]
+
+    def heights(environment) -> dict:
+        found = {c.path.rsplit("/", 1)[-1]: c.to_canonical() for c in read(environment).capabilities}
+        return {name: {k: v for k, v in found[name].items() if k != "aas"} for name in ("Landing", "Levitating")}
+    ours = heights(env)
+    assert ours == heights(model.environment(typed)) and ours["Landing"] != ours["Levitating"]
+    knowledge = {v["idShort"] for v in children(at(submodel(env, "Variables"), "Knowledge"))}
+    configured = at(submodel(env, "AssetInterfacesMappingConfiguration"), "MappingConfigurations")["value"]
+    landed = next(c for c in configured if c["displayName"][0]["text"] == "Landed")
+    assert "Landed" in knowledge and b"XBOT_LANDED" in base64.b64decode(at(landed, "Transformation")["value"])
+    height = at(submodel(env, "Skills"), "Levitate", "Start", "Start")["inputVariables"]
+    assert [(v["value"]["idShort"], v["value"].get("value")) for v in height][1:] == [("Z", "1.0")]
 
 
 def free_port() -> int:
@@ -180,7 +204,7 @@ async def _to_execute(table) -> None:
 
 async def _move(endpoint: str):
     from modlink.codes import ModuleState
-    from modlink.module import Module
+    from modlink.module import Module, Refused
     resources = resources_of(envs_of(Table(SIM.columns, SIM.rows, SIM.shuttles, SIM.holes, endpoint)))
     assert set(resources) == {"PlanarTable", "PlanarShuttle1", "PlanarShuttle2"}
     await _to_execute(resources["PlanarTable"])
@@ -194,6 +218,11 @@ async def _move(endpoint: str):
         run = await moved.run("MoveToPosition", 780.0, 660.0, 90.0, timeout=60)
         assert run.succeeded, run
         assert run.results["ReachedX"] == 780.0 and run.results["ReachedY"] == 660.0
+        assert (await moved.run("Land", timeout=10)).succeeded              # set down, it does not move until it is lifted
+        with pytest.raises(Refused, match=f"ErrorID {ERRORS['XbotLanded']}"):
+            await moved.run("MoveToPosition", 120.0, 120.0, 90.0, timeout=10)
+        assert (await moved.run("Levitate", 3.0, timeout=10)).succeeded
+        assert (await moved.run("MoveToPosition", 120.0, 120.0, 90.0, timeout=60)).succeeded
         await moved.release()
 
 

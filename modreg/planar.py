@@ -10,7 +10,11 @@ describes a FORTE module, from a module spec made here:
   degrees is its own, not a component's (no AAS of the xbot apart from the shuttle's); where the
   xbot is, is data (Equipment/Xbot/X, Y, Rz). It offers Transporting (its Capability Description),
   realized by MoveToPosition, to any pose on the table: its parameters mean TargetX, TargetY and
-  TargetRz, so that the lab's agents bid with the shuttle as with a module.
+  TargetRz, so that the lab's agents bid with the shuttle as with a module. It is set down where it stands by
+  its skill Land and lifted again by Levitate(Z): the capabilities Landing and Levitating, which a planner puts
+  before and after a step that needs the shuttle down (a module's condition), so that nothing but the process
+  graph says where a shuttle lands (plan D81). What they need and change is the type's (aas-model's
+  PlanarShuttle): they need and set its state Landed, observed from the xbot's state.
 - ``PlanarTable``, the table: its own commands (its Reset, Start, Stop, Abort and Clear reach the
   shuttles), whether the PMC is connected, and in its Hierarchical Structures the shuttles (each
   found by its asset id) and the flyways (co-managed, meaning Flyway). Its coordinates (ARSO 0.13)
@@ -41,14 +45,20 @@ from aas_pydantic.submodel_templates.nameplate import ModelNameOfProduct
 
 from modgen.spec import Location, ModuleSpec, Parameter, Skill
 
-from . import model
+from . import model, typed
 from .authoring import put
 from aas_model.submodel_templates.arso import parameters as settings
 from aas_model.submodel_templates.arso import skills as arso
+from aas_model.submodel_templates.capability_description import AUXILIARY_CAPABILITIES
 from aas_model.submodel_templates.coordinates import Coordinates
+from aas_model.submodel_templates.execution import SkillInvocation, TermValue, name_capability_terms
+from aas_model.types import type_id
+from aas_pydantic import Capability, Key, ModelReference
 from .derive import Offer, Property
-from .profile import (Describer, capability_description, coordinate, coordinate_ref, identity, meaning, prop,
-                      record_field_ref, text)
+from .execution_form import skill_start
+from .profile import (AID, CAPABILITIES, CAPABILITY, DATA, OPCUA_STATE_INTERVAL_S, SKILLS, SMC, Describer, capability_description,
+                      coordinate, coordinate_ref, identity, mapping_configuration, meaning, path, prop, record_field_ref, sink,
+                      source, text)
 
 NAMESPACE = "urn:aau:smartproductionlab:planar"
 TABLE = "PlanarTable"
@@ -56,7 +66,8 @@ FLYWAY = 240.0                     # mm, a flyway's side
 # The controller's own reasons beside the module rules' (planar/statemachines.py, ErrorID).
 ERRORS = {"Blocked": 20, "XbotFault": 21, "PmcError": 22, "MotionTimeout": 23, "ProcedureFailed": 24,
           "NotOnTable": 25, "AngleNotAllowed": 26, "PmcNotConnected": 27, "XbotNotDetected": 28,
-          "XbotCrooked": 29, "MotionDeviated": 30}
+          "XbotCrooked": 29, "MotionDeviated": 30, "LineLayoutInvalid": 31, "MastershipLost": 32, "ZoneClosed": 33,
+          "ZonesInvalid": 34, "XbotLanded": 35}
 # A leg's expected time: the route graph's time from dock to dock (``Route``: its moves at Speed and Acceleration,
 # its turns at TurnSpeed and TurnAcceleration) with slack (the transport agent's learned factor stands for
 # TravelSlack between two modules it has moved between).
@@ -64,6 +75,11 @@ TRAVEL_TIME = "Route * TravelSlack + TravelOverhead"
 POSE = {"X": ("mm", 0.0, 10000.0, "Where to go along the table's X axis"),
         "Y": ("mm", 0.0, 10000.0, "Where to go along the table's Y axis"),
         "Rz": ("deg", -180.0, 180.0, "How the shuttle is to be turned about Z")}
+HEIGHT = (0.5, 4.0, 1.0)           # mm: the least and the most a shuttle levitates, and where it does unless told (planar/driver.py)
+# The capabilities that change how high a shuttle stands, and the skill that realizes each (D81).
+HEIGHTS = {"Landing": "Land", "Levitating": "Levitate"}
+SHUTTLE_TYPE = type_id("PlanarShuttle")
+XBOT_STATE = "Equipment_Xbot_XbotState"
 
 
 @dataclass(frozen=True)
@@ -123,9 +139,16 @@ def shuttle_spec(n: int) -> ModuleSpec:
                                     meaning=f"Target{name}")
                     for name, (unit, low, high, about) in POSE.items()},
         results={name: name for name in POSE})
+    land = Skill.model_construct(
+        description="Set the shuttle down on the table where it stands, still switched on, so that what it carries rests on what "
+                    "is under it; it moves again only once levitated", equipment="Xbot", command="Land")
+    low, high, height = HEIGHT
+    levitate = Skill.model_construct(
+        description="Lift the shuttle off the table, or change its height", equipment="Xbot", command="Levitate",
+        parameters={"Z": Parameter(unit="mm", minimum=low, maximum=high, default=height, description="How high it levitates")})
     return spec(shuttle(n), {"Xbot": {"kind": "PlanarXbot", "description": f"Xbot {n}: a mover of the planar table",
-                                      "inputs": pose, "commands": {"Stop": {}, "Move": {}}}},
-                {"MoveToPosition": move})
+                                      "inputs": pose, "commands": {"Stop": {}, "Move": {}, "Land": {}, "Levitate": {}}}},
+                {"MoveToPosition": move, "Land": land, "Levitate": levitate})
 
 
 def table_spec() -> ModuleSpec:
@@ -146,6 +169,8 @@ class PlanarDescriber(Describer):
         self.namespace = table.namespace
         self.derive = False                    # no capabilities derived from a program
         self.designation = designation
+        if "Land" in spec.skills:              # a shuttle: what its xbot is doing, in the PMC's words (XBOT_LANDED)
+            self.property(XBOT_STATE, "/Equipment/Xbot/XbotState", "WSTRING", "The xbot's state")
 
     def argument(self, n: int, name: str, out: bool = False) -> str:
         """The controller names a method's arguments by what they are (Session, X, Accepted, ...)."""
@@ -166,7 +191,7 @@ class PlanarDescriber(Describer):
         """A shuttle offers Transporting, realized by MoveToPosition, to any pose on the table (no
         program to derive it from: it is the controller's); and Receiving and Releasing a container,
         one at a time, which no skill realizes: they change only what the shuttle has in its custody.
-        It has no components."""
+        Beside what it offers, Landing and Levitating (``height``). It has no components."""
         if "MoveToPosition" not in self.spec.skills:
             return None, {}
         reach = {"X": (0.0, self.table.columns * self.table.flyway), "Y": (0.0, self.table.rows * self.table.flyway),
@@ -179,7 +204,42 @@ class PlanarDescriber(Describer):
                    Offer(meaning("Releasing"), "", True)]
         from .execution_form import Execution
         self.written = Execution(frozenset(), identity(self.spec)[1])        # Holding and Occupancy are declared in the shuttle's AAS
-        return capability_description([offer, *custody], {}, execution=self.written), {}
+        description = capability_description([offer, *custody], {}, execution=self.written)
+        description.CapabilitySet[AUXILIARY_CAPABILITIES] = model.ModuleCapabilitySet(
+            id_short=AUXILIARY_CAPABILITIES, CapabilityContainer={name: self.height(name, skill) for name, skill in HEIGHTS.items()})
+        return description, {}
+
+    def height(self, name: str, skill: str) -> model.ModuleCapabilityContainer:
+        """Landing or Levitating, realized by ``skill``: what it needs and changes as the type has it, called for the task the
+        shuttle serves."""
+        at = lambda *steps: path(CAPABILITIES, (SMC, AUXILIARY_CAPABILITIES), (SMC, name), *steps)                 # noqa: E731
+        start = lambda v: ModelReference(key=(*skill_start(skill), Key(type_="Property", value=v)))                # noqa: E731
+        made = model.ModuleCapabilityContainer(
+            id_short=name,
+            Capability=Capability(id_short="Capability", semantic_id=CAPABILITY, supplemental_semantic_ids=[meaning(name)],
+                                  display_name={"en": name}, description=f"{name}, realized by {skill}"),
+            CapabilityRelations=model.ModuleCapabilityRelations(
+                id_short="CapabilityRelations",
+                CapabilityRealizedBy={"RealizedBy": model.RealizedBySkill(id_short="RealizedBy", first=at(("Capability", "Capability")),
+                                                                          second=path(SKILLS, (SMC, skill)))}))
+        typed.give(made, (name, typed.auxiliary(SHUTTLE_TYPE)[name]), None, AUXILIARY_CAPABILITIES, placed=True)
+        height = [(start("Z"), TermValue(value=text(HEIGHT[2]), value_type="xs:double"))] if "Z" in self.spec.skills[skill].parameters else []
+        made.CapabilityRelations.SkillInvocation = SkillInvocation.of(
+            [(start("Session"), at((SMC, "SubjectSet"), (SMC, "Task"))), *height], error_code=start("ErrorID"))
+        name_capability_terms(made.CapabilityRelations, made.SubjectSet)
+        return made
+
+    def mappings(self):
+        """Besides a module's: whether the shuttle is set down, as the PMC reads it, kept in the state store."""
+        made = super().mappings()
+        if XBOT_STATE in self.properties:
+            state = path(AID, (SMC, "interface_opcua"), (SMC, "InteractionMetadata"), (SMC, "properties"), (SMC, XBOT_STATE))
+            made.MappingConfigurations.value.append(mapping_configuration(
+                id_short="Landed", sources=[source("XbotState", state, interval=OPCUA_STATE_INTERVAL_S)],
+                sinks=[sink("Landed", path(DATA, (SMC, "Knowledge"), (SMC, "Landed")))],
+                transformation=("-- Whether the shuttle is set down on the table, as the PMC reads it\n"
+                                "function aimc_main(sources)\n    return { Landed = sources.XbotState == \"XBOT_LANDED\" }\nend\n")))
+        return made
 
     def errors(self, held: arso.Errors) -> None:
         super().errors(held)
@@ -191,6 +251,8 @@ class PlanarDescriber(Describer):
         module = built[0][0]
         module.skills.RuleSet = None
         module.nameplate.ModelNameOfProduct = ModelNameOfProduct(value={"en": self.designation})
+        if XBOT_STATE in self.properties:
+            module.variables.Knowledge.variable["Landed"] = typed.knowledge(SHUTTLE_TYPE)["Landed"]
         return built
 
 

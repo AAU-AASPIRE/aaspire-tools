@@ -17,7 +17,8 @@ from typing import Callable, Iterable
 
 from aas_model.constants import LAB
 from aas_model.resource_template.resources import load_mapping
-from aas_model.submodel_templates.capability_description import MODULE_CONTROL_CAPABILITIES, OFFERED_CAPABILITIES
+from aas_model.submodel_templates.capability_description import (AUXILIARY_CAPABILITIES, MODULE_CONTROL_CAPABILITIES,
+                                                                 OFFERED_CAPABILITIES)
 from aas_model.submodel_templates.execution import ExecutionSubject, RequirementSubject, name_capability_terms
 from aas_model.types import TYPES, content, type_id
 from aas_pydantic import Key, ModelReference
@@ -116,9 +117,10 @@ def states(relations, term) -> bool:
                                     for t in phase.term.values())
 
 
-def give(container, source, at: str | None, capability_set: str = OFFERED_CAPABILITIES) -> None:
+def give(container, source, at: str | None, capability_set: str = OFFERED_CAPABILITIES, placed: bool = False) -> None:
     """Give ``container`` who takes part, what is needed and changed, and how long it nominally takes, as the type's capability
-    ``source`` (its idShort, its container) has them. ``at``: the module's point for it."""
+    ``source`` (its idShort, its container) has them. ``at``: the module's point for it; ``placed``: what it says of a shuttle's
+    place and height stays without one (a shuttle's own capability)."""
     name, stated = source
     subjects, relations = stated.SubjectSet.model_copy(deep=True), stated.CapabilityRelations.model_copy(deep=True)
     for held in subjects.SubjectContainer.values():
@@ -126,7 +128,7 @@ def give(container, source, at: str | None, capability_set: str = OFFERED_CAPABI
         # classes apart. What a product requires is told by its semantic id.
         if not isinstance(held.Subject, RequirementSubject):
             held.Subject = ExecutionSubject(id_short="Subject", value=held.Subject.value, description=held.Subject.description)
-    if at is None:
+    if at is None and not placed:
         for group, phases in PHASES:
             _keep(getattr(relations, group), phases, lambda term: not of_the_place(term))
 
@@ -159,3 +161,8 @@ def _keep(group, phases: tuple[str, ...], kept: Callable) -> None:
 def control(identifier: str | None) -> dict:
     """The type's module control, by idShort: Occupying and Releasing; the plain Module's for a type that has none."""
     return _held(identifier, MODULE_CONTROL_CAPABILITIES) or _held(None, MODULE_CONTROL_CAPABILITIES)
+
+
+def auxiliary(identifier: str | None) -> dict:
+    """What the type does to help others' steps, by idShort: a shuttle's moves, its landing and levitating."""
+    return _held(identifier, AUXILIARY_CAPABILITIES)
